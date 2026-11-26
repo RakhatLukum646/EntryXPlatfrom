@@ -71,7 +71,7 @@ aside h2{margin:0;font-size:18px}
 <header>
   <div class="brand"><span class="logo">E</span><div><b>ENTRYX · трекер проектов</b><span>Где каждая сделка, на ком она и что дальше. Данные из CRM и процесса.</span></div></div>
   <div class="sp"></div>
-  <a href="http://localhost:3000/objects/opportunities" target="_blank" rel="noopener">Открыть CRM</a>
+  <a id="crm-link" target="_blank" rel="noopener" hidden>Открыть CRM</a>
   <span class="upd" id="upd">загрузка…</span>
 </header>
 <main>
@@ -133,6 +133,9 @@ function render(){ if (!DATA) return; kpi(); board(); detail(); }
 async function load(){
   try {
     const r = await fetch('/api/tracker'); DATA = await r.json();
+    const crmLink = document.getElementById('crm-link');
+    crmLink.href = DATA.crm_url;
+    crmLink.hidden = false;
     if (!SEL && DATA.deals.length) SEL = DATA.deals[0].id;
     document.getElementById('upd').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
     render();

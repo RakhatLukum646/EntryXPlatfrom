@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 
 from chat_views import clean_title
@@ -24,6 +25,7 @@ def _person(role: str) -> dict:
 
 
 def tracker(crm: Twenty, engine: Engine) -> dict:
+    crm_public_url = os.getenv("TWENTY_PUBLIC_URL", "http://localhost:3000").rstrip("/")
     now = datetime.now(timezone.utc)
     store = engine.store
     deals_out = []
@@ -83,11 +85,12 @@ def tracker(crm: Twenty, engine: Engine) -> dict:
             "now": now_items, "side": side_items, "next": nxt,
             "next_stage": STAGES[stage["next"]]["label"] if stage.get("next") else None,
             "events": [{"at": a, "kind": k, "text": t} for a, k, t in store.events(deal["id"])],
-            "crm_url": f"http://localhost:3000/object/opportunity/{deal['id']}",
+            "crm_url": f"{crm_public_url}/object/opportunity/{deal['id']}",
         })
     active = [d for d in deals_out if d["status"] not in ("closed", "service")]
     in_transit = [d for d in active if d["phase"] is not None and PHASES[d["phase"]]["name"] == "В пути"]
     return {
+        "crm_url": f"{crm_public_url}/objects/opportunities",
         "generated_at": now.isoformat(timespec="seconds"),
         "phases": [p["name"] for p in PHASES],
         "kpi": {
