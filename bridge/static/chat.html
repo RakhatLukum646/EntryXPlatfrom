@@ -271,6 +271,8 @@ $("file").addEventListener("change", e => addDocs(e.target.files));
 const docLink = d => `<a class="doc-chip" href="/files/${esc(d.id)}" target="_blank" rel="noopener">${ic("doc", 16)}<span class="doc-n">${esc(d.name)}</span><span class="doc-s">${esc(fsize(d.size))}</span></a>`;
 const readB64 = f => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok({name: f.name, data: String(r.result).split(",")[1] || ""}); r.onerror = () => bad(new Error("не прочитал файл " + f.name)); r.readAsDataURL(f); });
 const checked = t => t.checks.filter((c, i) => S.draft[`ck:${t.id}:${i}`]);
+// Чипы подписантов как в прототипе: подписал — голубой с галочкой, ждём — пунктир.
+const sgHTML = list => `<div class="sgs">${list.map(s => `<span class="sg${s.done ? " on" : ""}">${s.done ? ic("check", 13, 3) : ""}${esc(s.person)}</span>`).join("")}</div>`;
 const fieldVal = (t, f) => S.draft[`fld:${t.id}:${f.key}`] ?? f.value ?? "";
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
@@ -280,7 +282,7 @@ function v5HTML(t) {
   if (t.docs.length) h += `<div class="doc-list">${t.docs.map(docLink).join("")}</div>`;
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span><input data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
-  if (t.signers.length) h += `<div class="sgs">${t.signers.map(s => `<span class="sg${s.done ? " on" : ""}">${esc(s.person)}${s.done ? " ✓" : ""}</span>`).join("")}</div>`;
+  if (t.signers.length) h += sgHTML(t.signers);
   if (rsn !== undefined) {
     const o = t.opts[rsn];
     h += `<label class="sr" for="rsn-${t.id}">Что случилось</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="«${esc(o.label)}»: что случилось и что известно — уйдёт в задачу следующему">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
@@ -303,6 +305,7 @@ function logHTML(a) {
     : `<div class="bub">${esc(a.label)}${a.reason ? "\n" + esc(a.reason) : ""}</div>`;
   h += `<div class="m me">${mine}</div>`;
   let bot = a.reply ? `<p>${esc(a.reply)}</p>` : "";
+  if (a.signers && a.signers.length) bot += sgHTML(a.signers);
   if (a.fields.length) bot += `<div class="fcard">${a.fields.map(f => `<div><span>${esc(f.label)}</span><b>${esc(f.value)}</b></div>`).join("")}</div>`;
   if (a.files.length) bot += `<div class="btns"><a class="btn sm" href="/files/${esc(a.files[0].id)}" target="_blank" rel="noopener">Открыть документ</a></div>`;
   if (bot) h += `<div class="m">${bot}</div>`;

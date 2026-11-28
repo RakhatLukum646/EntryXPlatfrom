@@ -59,11 +59,14 @@ def chain_next(step: dict) -> dict | None:
     return {**{k: step[k] for k in INHERIT if k in step}, **chain[0], "chain": chain[1:]}
 
 
-PLACEHOLDER = re.compile(r"\{(\w+)\}")
+PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?\}")
 
 
 def fill(text: str, deal: dict) -> str | None:
-    """«{deal}: Данил, …» → «ЖК Атлант: Данил, …». Поля сделки — по имени. Нет значения — None."""
+    """«{deal}: Данил, …» → «ЖК Атлант: Данил, …». Поля сделки — по имени. Нет значения — None.
+
+    `{поле:first}` — только до первой запятой: «16 ноября, по письму завода» → «16 ноября».
+    """
     values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip()}
     missing = False
 
@@ -73,7 +76,7 @@ def fill(text: str, deal: dict) -> str | None:
         if v in (None, "", False):
             missing = True
             return ""
-        return str(v)
+        return str(v).split(",")[0].strip() if m.group(2) else str(v)
 
     out = PLACEHOLDER.sub(sub, text or "")
     return None if missing else out
@@ -621,6 +624,7 @@ class Engine:
             (folder / f"{doc_id}_{safe}").write_bytes(data)
             self.store.add_doc(doc_id, deal_id, task_id, opt.get("upload") or "other", name, len(data), role)
             saved.append({"id": doc_id, "name": name, "size": len(data)})
+            self._deal_note(deal_id, opt.get("upload") or "", name, f"{public_url}/files/{doc_id}", role)
         if values and opt.get("save"):
             self.crm.update("opportunities", deal_id, values)
             deal = {**deal, **values}
@@ -643,6 +647,17 @@ class Engine:
                 "files": saved, "sign": opt.get("sign"), "reason": reason or "", "pri": idx == 0}
         self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"]}
+
+    def _deal_note(self, deal_id: str, kind: str, name: str, url: str, role: str) -> None:
+        """Документ виден в самой сделке в CRM: заметка со ссылкой на файл (вкладка «Заметки» сделки)."""
+        try:
+            note = self.crm.create("notes", {
+                "title": f"{DOC_TYPES.get(kind, 'Документ')}: {name}"[:200],
+                "bodyV2": {"markdown": f"[{name}]({url})\n\nЗагрузил(а): {PROCESS['roles'][role]['person']}"},
+            })
+            self.crm.create("noteTargets", {"noteId": note["id"], "targetOpportunityId": deal_id})
+        except Exception as exc:  # файл уже сохранён у моста; заметка — только витрина в CRM
+            log.warning("deal %s: note for %s not created: %s", deal_id, name, exc)
 
     def apply_option(self, task_id: str, idx: int, reason: str | None = None, note_md: str = "") -> dict:
         """Человек выбрал вариант ответа: флаги в сделку, задача ветки, итог в задачу, задача закрыта.

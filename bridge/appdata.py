@@ -149,6 +149,10 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
             "fields": [{"label": f["label"], "value": a["data"].get("fields", {}).get(f["key"], "")}
                        for f in step.get("fields") or [] if a["data"].get("fields", {}).get(f["key"])],
             "reason": a["data"].get("reason") or "", "checks": a["data"].get("checks") or [],
+            # «Подписано. Дальше — подпись Жени. · Юлия ✓ · Женя»: кто уже подписал этот документ.
+            "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed}
+                        for signed in [views.engine.store.signed(deal["id"], a["data"]["sign"]) if a["data"].get("sign") else set()]
+                        for r in (step.get("signers") or [] if a["data"].get("sign") else [])],
         })
     return out
 

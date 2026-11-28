@@ -979,8 +979,6 @@ body{display:flex;flex-direction:column;overflow:hidden}
 .fld-r input:focus{outline:none;box-shadow:0 1px 0 var(--blue)}
 .fld-r a{color:var(--blue);font-size:13px}
 .sgs{display:flex;gap:8px;flex-wrap:wrap}
-.sg{display:inline-flex;align-items:center;height:30px;padding:0 12px;border-radius:15px;border:1.5px dashed #AEB2B8;font-size:14px;color:var(--mut)}
-.sg.on{border:1px solid var(--green);background:var(--green-s);color:var(--green);font-weight:600}
 .rsn{width:100%;border:1px solid var(--line);border-radius:14px;padding:10px 12px;font:inherit;font-size:15px;resize:vertical}
 .hint.bad{color:var(--st-stop,#B42318)}
 .fcard{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-top:4px}

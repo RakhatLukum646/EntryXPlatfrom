@@ -149,7 +149,7 @@ stages:
               title: "Вписать срок изготовления"
               ask: "{deal}: Юль, срок — из письма завода к счёту."
               fields: [{key: productionDue, label: "Срок для сделки", hint: "например: 16 ноября, по письму завода к счёту №152"}]
-              options: [{label: "Записать", save: true, reply: "Срок записал: {productionDue}.", group: "Подпись и запуск"}]
+              options: [{label: "Записать", save: true, reply: "Срок записал: {productionDue:first}.", group: "Подпись и запуск"}]
         - {role: buh, card: "1б", when: needCustomerAdvance, blocking: false, task: "Найти оплату аванса в выписке, прикрепить платёжку, поставить отметку «Аванс оплачен».", rules: ["Менеджеру напрямую не пишет: только в сделке"], opts: advance_pay}
 
   - key: PODPIS
