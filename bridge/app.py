@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import threading
@@ -20,13 +21,14 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 
 load_dotenv(Path(__file__).with_name(".env"))
 
 from engine import PROCESS, STAGES, Agents, Engine, Store, slim_deal  # noqa: E402
 from chat_views import (  # noqa: E402
-    CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, ChatViews, kick,
+    CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
 )
 from inbox import hot_count, inbox  # noqa: E402
 from tracker import tracker  # noqa: E402
@@ -180,6 +182,49 @@ async def chat_api(request: Request) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+MAX_FILE = 25 * 1024 * 1024
+
+
+@app.post("/api/answer")
+async def answer_api(request: Request) -> dict:
+    """Ответ из карточки задачи: кнопка, отметки, поля, файлы (base64). Следующая задача создаётся сразу."""
+    body = await request.json()
+    task_id, agent = body.get("task_id") or "", body.get("agent") or ""
+    row = engine.store.task_row(task_id)
+    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    files = []
+    for f in body.get("files") or []:
+        data = base64.b64decode(f.get("data") or "")
+        if len(data) > MAX_FILE:
+            raise HTTPException(413, f"Файл «{f.get('name')}» больше 25 МБ.")
+        files.append((f.get("name") or "file", data))
+
+    def run() -> dict:
+        with lock:
+            res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
+                                files, body.get("reason"), FILES_DIR, PUBLIC_URL)
+            engine.on_task_done(task_id)
+            return res
+
+    try:
+        res = await run_in_threadpool(run)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "label": res["option"]["label"], "reply": res["reply"], "files": res["files"],
+            "fields": res["fields"]}
+
+
+@app.get("/files/{doc_id}", include_in_schema=False)
+def file_api(doc_id: str) -> FileResponse:
+    doc = engine.store.doc(doc_id)
+    path = next((FILES_DIR / doc["deal_id"]).glob(f"{doc_id}_*"), None) if doc else None
+    if not path:
+        raise HTTPException(404, "Файл не найден")
+    return FileResponse(path, filename=doc["name"], content_disposition_type="inline")
 
 
 @app.get("/status", response_class=PlainTextResponse)

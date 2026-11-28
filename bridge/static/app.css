@@ -958,10 +958,32 @@ body{display:flex;flex-direction:column;overflow:hidden}
 .stage.app .hdr{padding-top:10px}
 .stage.app{width:100%;margin:0}
 /* документы в чате (заглушка загрузки) */
-.btn.up{border-style:dashed}
+.btn.up{border:1.5px dashed #8E949B}
 .doc-list{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
 .doc-chip{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:#fff;font-size:14px;color:var(--ink)}
 .doc-n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-weight:500}
 .doc-s{color:var(--mut);font-size:12px;flex:none}
 .doc-bub{display:flex;flex-direction:column;gap:6px;align-items:flex-end;white-space:normal}
 .doc-t{font-size:12px;color:var(--mut)}
+
+/* ---------- карточка задачи нового вида (flow-spec): чек-лист, поля, подписи ---------- */
+.m.task>.tk-meta{margin-top:-2px}
+.cks{display:flex;flex-direction:column;gap:2px}
+.ck{display:flex;align-items:flex-start;gap:12px;padding:7px 0;font-size:15.5px;line-height:1.35;cursor:pointer}
+.ck input{flex:none;width:22px;height:22px;margin:0;accent-color:var(--ink);cursor:pointer}
+.fld{border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.fld-r{display:grid;grid-template-columns:110px 1fr auto;gap:10px;align-items:center;padding:8px 12px;border-top:1px solid var(--line2);font-size:14.5px}
+.fld-r:first-child{border-top:0}
+.fld-l{color:var(--mut)}
+.fld-r input{min-width:0;border:0;background:transparent;font:inherit;color:var(--ink);padding:4px 0}
+.fld-r input:focus{outline:none;box-shadow:0 1px 0 var(--blue)}
+.fld-r a{color:var(--blue);font-size:13px}
+.sgs{display:flex;gap:8px;flex-wrap:wrap}
+.sg{display:inline-flex;align-items:center;height:30px;padding:0 12px;border-radius:15px;border:1.5px dashed #AEB2B8;font-size:14px;color:var(--mut)}
+.sg.on{border:1px solid var(--green);background:var(--green-s);color:var(--green);font-weight:600}
+.rsn{width:100%;border:1px solid var(--line);border-radius:14px;padding:10px 12px;font:inherit;font-size:15px;resize:vertical}
+.hint.bad{color:var(--st-stop,#B42318)}
+.fcard{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-top:4px}
+.fcard div{display:flex;flex-direction:column;gap:2px;padding:8px 12px;font-size:13px;color:var(--mut)}
+.fcard b{font-size:15px;color:var(--ink);font-weight:500}
+a.btn{text-decoration:none;color:var(--ink)}

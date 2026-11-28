@@ -74,7 +74,8 @@ const S = {
   done: {},           // id задачи → {label, at}: ответили отсюда
   picked: {},         // id задачи → выбранный вариант (ждём, когда мост закроет задачу)
   draft: {}, busy: false, scroll: {},
-  docs: {},           // ЗАГЛУШКА: id задачи или сделки → [{name, size, at}]; файлы никуда не уходят, живут до перезагрузки
+  docs: {},           // ЗАГЛУШКА (старые карточки): id задачи или сделки → [{name, size, at}]
+  err: {},            // id задачи → почему ответ не принят («отметьте пункты», «загрузите файл»)
 };
 const meAgent = () => S.agents.find(a => a.key === S.agent) || {people: [], roles: [], title: ""};
 const tasksOf = pid => (S.me ? S.me.tasks : []).filter(t => t.deal_id === pid);
@@ -248,6 +249,11 @@ function pickFiles(deal, task) {
 }
 function addDocs(files) {
   if (!docTarget || !files.length) return;
+  if (docTarget.opt !== undefined) { // карточка нового вида: файл сохраняется в сделке, задача закрывается
+    const t = (S.me ? S.me.tasks : []).find(x => x.id === docTarget.task);
+    if (t) answer(t, docTarget.opt, files);
+    docTarget = null; return;
+  }
   const {deal, task} = docTarget, now = Date.now();
   const list = [...files].map(f => ({name: f.name, size: f.size, at: now}));
   const k = task || deal;
@@ -261,11 +267,80 @@ function addDocs(files) {
 }
 $("file").addEventListener("change", e => addDocs(e.target.files));
 
+/* ---------- карточка нового вида (как в прототипе): шапка шага, чек-лист, поля, файлы, подписи ---------- */
+const docLink = d => `<a class="doc-chip" href="/files/${esc(d.id)}" target="_blank" rel="noopener">${ic("doc", 16)}<span class="doc-n">${esc(d.name)}</span><span class="doc-s">${esc(fsize(d.size))}</span></a>`;
+const readB64 = f => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok({name: f.name, data: String(r.result).split(",")[1] || ""}); r.onerror = () => bad(new Error("не прочитал файл " + f.name)); r.readAsDataURL(f); });
+const checked = t => t.checks.filter((c, i) => S.draft[`ck:${t.id}:${i}`]);
+const fieldVal = (t, f) => S.draft[`fld:${t.id}:${f.key}`] ?? f.value ?? "";
+function v5HTML(t) {
+  const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
+  const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : ""}`;
+  let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
+  if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
+  if (t.docs.length) h += `<div class="doc-list">${t.docs.map(docLink).join("")}</div>`;
+  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span><input data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
+  if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
+  if (t.signers.length) h += `<div class="sgs">${t.signers.map(s => `<span class="sg${s.done ? " on" : ""}">${esc(s.person)}${s.done ? " ✓" : ""}</span>`).join("")}</div>`;
+  if (rsn !== undefined) {
+    const o = t.opts[rsn];
+    h += `<label class="sr" for="rsn-${t.id}">Что случилось</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="«${esc(o.label)}»: что случилось и что известно — уйдёт в задачу следующему">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
+      <div class="btns"><button class="btn pri" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>Отправить</button><button class="btn" data-rsnx="${t.id}"${wait ? " disabled" : ""}>Отмена</button></div>`;
+  } else {
+    const up = t.opts.find(o => o.upload);
+    h += `<div class="btns">${t.opts.map(o => o.upload
+      ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
+      : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.opts.some(o => o.sign) ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">Открыть</a>` : ""}</div>`;
+    if (up) h += '<span class="hint">или перетащите файл в чат</span>';
+  }
+  if (wait) h += `<span class="hint">«${esc(wait)}» — отправляю…</span>`;
+  if (err) h += `<span class="hint bad">${esc(err)}</span>`;
+  return `<div class="m task${t.branch ? " is-prob" : ""}" id="t-${t.id}">${h}</div>`;
+}
+function logHTML(a) {
+  const at = new Date(a.at).getTime(), now = Date.now();
+  let h = `<div class="m task is-done"><div class="tk-top"><span class="pill done">${ic("check", 12, 3)}Сделано · ${esc(relDay(at, now).toLowerCase())}, ${hm(at)}</span><span class="tk-meta">${esc(a.head)}</span></div><p class="tk-ask">${esc(a.ask || a.title)}</p></div>`;
+  const mine = a.files.length ? `<div class="bub doc-bub">${a.files.map(docLink).join("")}</div>`
+    : `<div class="bub">${esc(a.label)}${a.reason ? "\n" + esc(a.reason) : ""}</div>`;
+  h += `<div class="m me">${mine}</div>`;
+  let bot = a.reply ? `<p>${esc(a.reply)}</p>` : "";
+  if (a.fields.length) bot += `<div class="fcard">${a.fields.map(f => `<div><span>${esc(f.label)}</span><b>${esc(f.value)}</b></div>`).join("")}</div>`;
+  if (a.files.length) bot += `<div class="btns"><a class="btn sm" href="/files/${esc(a.files[0].id)}" target="_blank" rel="noopener">Открыть документ</a></div>`;
+  if (bot) h += `<div class="m">${bot}</div>`;
+  return {at, html: h};
+}
+async function answer(t, i, files) {
+  const o = t.opts[i];
+  if (!o || S.picked[t.id]) return;
+  const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: S.draft[`rsn:${t.id}:txt`] || ""};
+  for (const f of t.fields) body.fields[f.key] = fieldVal(t, f);
+  S.picked[t.id] = o.label; delete S.err[t.id]; renderPhone();
+  try {
+    if (files) body.files = await Promise.all([...files].map(readB64));
+    const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
+    delete S.draft["rsn:" + t.id];
+    S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
+  } catch (e) {
+    delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone(); return;
+  }
+  await loadMe(); delete S.picked[t.id]; renderPhone(); loadInbox();
+}
+function clickAnswer(t, i) {
+  const o = t.opts[i];
+  if (o.reason && S.draft["rsn:" + t.id] === undefined) { S.draft["rsn:" + t.id] = i; delete S.err[t.id]; renderPhone(); return; }
+  const need = !o.reason && t.checks.length && checked(t).length < t.checks.length;
+  if (need) { S.err[t.id] = "Сначала отметьте все пункты проверки."; renderPhone(); return; }
+  if (o.upload) { docTarget = {deal: t.deal_id, task: t.id, opt: i}; const f = $("file"); f.value = ""; f.click(); return; }
+  answer(t, i);
+}
+const uploadTask = pid => tasksOf(pid).filter(t => t.v5 && t.opts.some(o => o.upload));
+
 function taskHTML(t) {
+  if (t.v5) return v5HTML(t);
   const d = S.done[t.id], now = Date.now();
   const pill = d ? `<span class="pill done">${ic("check", 12, 3)}${esc(d.label)} · ${esc(relDay(d.at, now).toLowerCase())}, ${hm(d.at)}</span>`
-    : t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>'
-    : t.by_bot ? `<span class="pill act">${ic("spark", 11, 2.4)}Подготовил бот · подтвердите</span>` : '<span class="pill act">Нужно действие</span>';
+    : t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>';
   const meta = `Шаг ${esc(t.card)} · ${esc(t.stage)}${d ? "" : t.due_date ? " · до " + esc(t.due_date) : ""}`;
   let h = `<div class="tk-top">${pill}<span class="tk-meta">${meta}</span></div><p class="tk-ask">${esc(t.title)}</p>`;
   if (t.body && !d) {
@@ -277,7 +352,7 @@ function taskHTML(t) {
   if (!d && needsDoc(t)) h += `<div class="btns"><button class="btn up" data-upload="${t.id}" data-deal="${t.deal_id}">${ic("up", 18)}${docs.length ? "Добавить ещё" : "Загрузить документ"}</button></div>`;
   if (!d) {
     const wait = S.picked[t.id];
-    h += `<div class="btns">${t.options.map(o => `<button class="btn${o.pri ? " pri" : ""}" data-opt="${t.id}" data-q="${esc(o.cmd)}" data-l="${esc(o.label)}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}<button class="btn" data-q="${esc(t.draft)}" data-l="Черновик"${wait ? " disabled" : ""}>Черновик</button></div>`;
+    h += `<div class="btns">${t.options.map(o => `<button class="btn${o.pri ? " pri" : ""}" data-opt="${t.id}" data-q="${esc(o.cmd)}" data-l="${esc(o.label)}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}</div>`;
     if (wait) h += `<span class="hint">Ответ «${esc(wait)}» принят${S.chats[t.deal_id] && /причин/i.test(lastBot(t.deal_id)) ? " — напишите причину в строке ниже" : ", бот передаёт карточку дальше…"}</span>`;
   }
   return `<div class="m task${d ? " is-done" : ""}${t.branch && !d ? " is-prob" : ""}" id="t-${t.id}">${h}</div>`;
@@ -306,21 +381,25 @@ function pchatHTML() {
   const p = projectOf(S.pid), now = Date.now();
   const name = p ? p.name : "Сделка";
   const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div><button class="ib" data-go="achat" aria-label="Ассистент">${ic("chat", 22, 1.8)}</button></div>`;
-  const turn = p && p.turn ? `<div class="turn">${ic("pin", 15)}<span>${p.turn.startsWith("Сейчас шаг:") ? `<b>Сейчас шаг:</b> ${esc(p.turn.slice(12))}` : `<b>${esc(p.turn)}</b>`}</span></div>` : "";
+  const tm = p && p.turn ? p.turn.match(/^(Сейчас шаг[^:]*:)\s*(.*)$/) : null;
+  const turn = p && p.turn ? `<div class="turn">${ic("pin", 15)}<span>${tm ? `<b>${esc(tm[1])}</b> ${esc(tm[2])}` : `<b>${esc(p.turn)}</b>`}</span></div>` : "";
   let chat = "";
   if (p) {
-    chat += `<div class="m"><p>Чат по <b>${esc(p.full || p.name)}</b>: ваши задачи по сделке, ход процесса и вопросы агенту.</p>${miniBar(p.phase)}</div>`;
-    const ev = p.events.filter(e => ["stage", "answer", "problem", "held", "task"].includes(e.kind)).slice(-12);
-    let prev = null;
-    for (const e of ev) {
-      if (prev === null || ddiff(e.at, prev) !== 0) chat += `<div class="sep">${esc(relDay(e.at, now))}, ${hm(e.at)}</div>`;
-      prev = e.at;
+    chat += `<div class="m"><p>Здесь всё по <b>${esc(p.full || p.name)}</b>: задачи по шагам поставки, документы и статус. Спросите «Где груз?» в любой момент.</p>${miniBar(p.phase)}</div>`;
+    // Лента: ход процесса (этапы, сообщения в группу, проблемы) и сделанные задачи — по времени.
+    const items = p.events.filter(e => ["stage", "problem", "held", "group"].includes(e.kind)).slice(-20).map(e => {
       const txt = e.kind === "stage" ? `<b>${esc(e.text)}</b>` : esc(e.text);
-      chat += `<div class="m"><p class="jr${e.kind === "problem" ? " prob" : ""}">${e.kind === "problem" ? "⚠️ " : ""}${txt}</p></div>`;
+      return {at: new Date(e.at).getTime(), ev: 1, html: `<div class="m"><p class="jr${e.kind === "problem" ? " prob" : ""}">${e.kind === "problem" ? "⚠️ " : ""}${txt}</p></div>`};
+    }).concat((p.log || []).map(logHTML)).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
+    let prev = null;
+    for (const it of items) {
+      if (prev === null || ddiff(it.at, prev) !== 0) chat += `<div class="sep">${esc(relDay(it.at, now))}, ${hm(it.at)}</div>`;
+      prev = it.at;
+      chat += it.html;
     }
   }
   const open = tasksOf(S.pid), ids = new Set(open.map(t => t.id));
-  const closed = Object.values(S.seen).filter(t => t.deal_id === S.pid && !ids.has(t.id) && S.done[t.id]);
+  const closed = Object.values(S.seen).filter(t => t.deal_id === S.pid && !t.v5 && !ids.has(t.id) && S.done[t.id]);
   chat += closed.concat(open).map(taskHTML).join("");
   chat += messagesHTML(S.pid);
   const ph = /причин/i.test(lastBot(S.pid)) && /Отмена/.test(lastBot(S.pid)) ? "Напишите причину — запишу в сделку" : "Спросить по " + name;
@@ -488,8 +567,13 @@ document.addEventListener("click", e => {
   if (ds.more) { S.draft["open:" + ds.more] = !S.draft["open:" + ds.more]; renderPhone(); return; }
   if (ds.fresh) { store.set(convKey("a"), ""); loadChat("a", "new"); return; }
   if (ds.upload) { pickFiles(ds.deal, ds.upload); return; }
+  if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
+  if (ds.rsnx) { delete S.draft["rsn:" + ds.rsnx]; renderPhone(); return; }
   if (ds.attach) {
     if (S.scr !== "pchat") { toast("Документ прикладывается в чате сделки: откройте проект и нажмите «+»."); return; }
+    const ups = uploadTask(S.pid);
+    if (ups.length === 1) { const t = ups[0]; clickAnswer(t, t.opts.find(o => o.upload).i); return; }
+    if (ups.length > 1) { toast("Файл ждут несколько задач — нажмите «Загрузить» в нужной."); return; }
     const open = tasksOf(S.pid).filter(needsDoc);
     pickFiles(S.pid, open.length === 1 ? open[0].id : ""); return; // одна задача с документом — прикрепляем к ней
   }
@@ -497,6 +581,25 @@ document.addEventListener("click", e => {
   if (ds.q) { const key = S.scr === "pchat" ? S.pid : "a"; if (S.scr !== "pchat" && S.scr !== "achat") go("achat"); send(key, ds.q, ds.l, ds.opt); }
 });
 document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.k; if (k) S.draft[k] = e.target.value; });
+document.addEventListener("change", e => {
+  const ck = e.target.dataset && e.target.dataset.ck;
+  if (!ck) return;
+  // Без перерисовки: иначе карточка прыгает под пальцем и следующий пункт не отмечается.
+  S.draft["ck:" + ck] = e.target.checked;
+  const id = ck.split(":")[0], t = (S.me ? S.me.tasks : []).find(x => x.id === id);
+  if (S.err[id] && t && checked(t).length === t.checks.length) { delete S.err[id]; const el = document.querySelector(`#t-${id} .hint.bad`); if (el) el.remove(); }
+});
+// Перетащили файл в чат сделки: отдаём его задаче, которая ждёт файл (если она одна).
+document.addEventListener("dragover", e => { if (S.scr === "pchat" && e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
+document.addEventListener("drop", e => {
+  if (S.scr !== "pchat" || !e.dataTransfer || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  const ups = uploadTask(S.pid);
+  if (ups.length !== 1) { toast(ups.length ? "Файл ждут несколько задач — нажмите «Загрузить» в нужной." : "Сейчас по сделке файл не нужен."); return; }
+  const t = ups[0], o = t.opts.find(x => x.upload);
+  if (t.checks.length && checked(t).length < t.checks.length) { S.err[t.id] = "Сначала отметьте все пункты проверки."; renderPhone(); return; }
+  answer(t, o.i, e.dataTransfer.files);
+});
 document.addEventListener("submit", e => {
   e.preventDefault();
   const f = e.target.closest("form"); if (!f) return;

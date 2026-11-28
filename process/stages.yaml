@@ -8,17 +8,18 @@
 # `blocking: false` — задача не держит переход (параллельная дорожка, например монтаж).
 
 roles:
-  manager:  {name: "Менеджер",            person: "Данил",     agent: manager}
-  yulia:    {name: "Закупщик",            person: "Юлия",      agent: zakupka}
-  zhenya:   {name: "Опердир",             person: "Женя",      agent: rukovoditel}
-  madina:   {name: "Финдир",              person: "Мадина",    agent: finance}
-  anara:    {name: "Бухгалтер, СНТ",      person: "Анара",     agent: finance}
-  sveta:    {name: "Бухгалтер, договоры", person: "Светлана",  agent: logistika}
-  buh:      {name: "Бухгалтерия",         person: "Бухгалтерия", agent: finance}
-  ruslan:   {name: "Логист",              person: "Руслан",    agent: logistika}
-  erkanat:  {name: "Приёмка",             person: "Ерканат",   agent: priemka}
-  alex:     {name: "Монтаж",              person: "Александр", agent: montazh}
-  sultan:   {name: "ПТО",                 person: "Султан",    agent: montazh}
+  # gen — в плашке «Сейчас шаг Данила: …»
+  manager:  {name: "Менеджер",            person: "Данил",     gen: "Данила",     agent: manager}
+  yulia:    {name: "Закупщик",            person: "Юлия",      gen: "Юлии",       agent: zakupka}
+  zhenya:   {name: "Опердир",             person: "Женя",      gen: "Жени",       agent: rukovoditel}
+  madina:   {name: "Финдир",              person: "Мадина",    gen: "Мадины",     agent: finance}
+  anara:    {name: "Бухгалтер, СНТ",      person: "Анара",     gen: "Анары",      agent: finance}
+  sveta:    {name: "Бухгалтер, договоры", person: "Светлана",  gen: "Светланы",   agent: logistika}
+  buh:      {name: "Бухгалтерия",         person: "Бухгалтерия", gen: "бухгалтерии", agent: finance}
+  ruslan:   {name: "Логист",              person: "Руслан",    gen: "Руслана",    agent: logistika}
+  erkanat:  {name: "Приёмка",             person: "Ерканат",   gen: "Ерканата",   agent: priemka}
+  alex:     {name: "Монтаж",              person: "Александр", gen: "Александра", agent: montazh}
+  sultan:   {name: "ПТО",                 person: "Султан",    gen: "Султана",    agent: montazh}
 
 agents:
   zakupka:     {title: "Агент закупки",           roles: [yulia]}
@@ -48,6 +49,16 @@ fields:
   readyDate:     "Готовность (план)"
   borderDate:    "Граница (план)"
   paymentDue:    "Оплата до"
+  gisLink:       "Ссылка 2ГИС"
+  ourCompany:    "Наша ТОО"
+  paymentDays:   "Оплата, дней после поставки"
+  productionDue: "Срок изготовления (от завода)"
+
+# Документы сделки: какой файл загрузили в задаче (`upload: <ключ>`) и что открывает кнопка «Открыть» (`docs`).
+doc_types:
+  contract:   "Договор с заказчиком"
+  spec:       "Спецификация заказчика"
+  spec_final: "Спецификация финальная, сверенная"
 
 # Уведомления (страница «🔔 Уведомления» из чата): напоминание исполнителю за `remind_days` до срока и в день срока;
 # задача просрочена на `after_days` и больше — эскалация роли `to`. Сделка стоит на шлюзе — тоже эскалация.
@@ -74,7 +85,46 @@ stages:
     label: "Договор с заказчиком"
     next: SVERKA
     waves:
-      - - {role: manager, card: "1", task: "Прикрепить договор (и допик) и подписанную спецификацию заказчика. Заполнить адрес объекта со ссылкой 2ГИС и телефон начальника участка. Подписать спецификацию.", rules: ["Без подписанного договора и спецификации сделка в «Сверку» не идёт"]}
+      - - role: manager
+          card: "1"
+          id: "1/1"
+          head: "Шаг 1 · Запуск"
+          title: "Загрузить договор и спецификацию заказчика"
+          ask: "{deal}: Данил, загрузи подписанный договор с заказчиком (и допик, если есть). Спецификацию — следующим файлом."
+          checks:
+            - "Подписи обеих сторон"
+            - "Печать заказчика"
+            - {t: "{doorsCount} дверей по спецификации", alt: "Количество дверей — как в спецификации"}
+            - {t: "Без аванса, оплата по факту", unless: needCustomerAdvance}
+            - {t: "Аванс — как в договоре", when: needCustomerAdvance}
+            - {t: "Оплата в течение {paymentDays} дней", alt: "Срок оплаты — как в договоре"}
+          options: [{label: "Загрузить", upload: contract, reply: "Договор принят."}]
+          chain:
+            - id: "1/2"
+              title: "Прикрепить документы заказчика: договор и спецификация"
+              ask: "{deal}: Данил, загрузи спецификацию, подписанную заказчиком."
+              checks: ["Подпись и печать заказчика"]
+              options: [{label: "Загрузить", upload: spec, reply: "Спецификация принята."}]
+            - id: "1/3"
+              title: "Заполнить карточку сделки"
+              fields:
+                - {key: objectAddress, label: "Адрес объекта"}
+                - {key: gisLink, label: "Ссылка 2ГИС", link: true}
+                - {key: siteChief, label: "Начальник участка"}
+                - {key: ourCompany, label: "Наша ТОО"}
+              options: [{label: "Сохранить", save: true, reply: "Сохранено."}]
+            - id: "1/2a"
+              title: "Перевести спецификацию в формат Гладиум"
+              ask: "{deal}: Данил, спецификация не в формате Гладиум. Перевести?"
+              options:
+                - {label: "Да, перевести", reply: "Записал: нужна версия Гладиум."}
+                - {label: "Нет", reply: "Принято."}
+            - id: "1/4"
+              title: "Подписать спецификацию"
+              ask: "{deal}: Данил, подпиши спецификацию заказчика."
+              docs: [spec]
+              signers: [manager]
+              options: [{label: "Подписать", sign: spec, reply: "Подписано. Дальше — сверка у Юли.", group: "Сделка в «Сверке»"}]
         - {role: manager, card: "1б", when: needCustomerAdvance, task: "Выставить счёт на аванс по договору, отправить снабженцу, вписать срок оплаты.", rules: ["Сверка аванс не ждёт: аванс держит только переход в «Подпись и запуск»"]}
 
   - key: SVERKA
@@ -82,15 +132,49 @@ stages:
     next: PODPIS
     gate: {flag: customerAdvancePaid, when: needCustomerAdvance, message: "По договору нужен аванс, а отметки «Аванс оплачен» нет"}
     waves:
-      - - {role: yulia, card: "1", due_days: 3, task: "Вписать срок производства от завода. Сверить спецификацию и счёт завода с подписанной спецификацией заказчика. Прикрепить итоговые сверенные спецификации.", rules: ["Вопросы по расхождениям — с менеджером", "Технические двери: прописать цвет доводчика", "BI Group: сверить со стандартами BI (размер, стекло, решётка, цвет, противопожарность)"], opts: sverka}
+      - - role: yulia
+          card: "1"
+          id: "1/7"
+          head: "Шаг 1 · Запуск"
+          due_days: 3
+          title: "Сверить и загрузить спецификацию"
+          ask: "{deal}: Юль, сверь счёт и спецификацию завода со спецификацией заказчика. Загрузи финальную версию, которую ты утверждаешь."
+          checks: ["Позиции и количество", "Размеры, открывание, комплектация", "Цены и сумма — как в счёте"]
+          docs: [spec]
+          options:
+            - {label: "Загрузить", upload: spec_final, reply: "Принято."}
+            - {label: "Есть расхождения", reason: true, then: sverka_fix}
+          chain:
+            - id: "1/20"
+              title: "Вписать срок изготовления"
+              ask: "{deal}: Юль, срок — из письма завода к счёту."
+              fields: [{key: productionDue, label: "Срок для сделки", hint: "например: 16 ноября, по письму завода к счёту №152"}]
+              options: [{label: "Записать", save: true, reply: "Срок записал: {productionDue}.", group: "Подпись и запуск"}]
         - {role: buh, card: "1б", when: needCustomerAdvance, blocking: false, task: "Найти оплату аванса в выписке, прикрепить платёжку, поставить отметку «Аванс оплачен».", rules: ["Менеджеру напрямую не пишет: только в сделке"], opts: advance_pay}
 
   - key: PODPIS
     label: "Подпись и запуск"
     next: AVANS_ZAVOD
     waves:
-      - - {role: yulia, card: "1", task: "Подписать сверенные спецификации заказчика и завода (первая подпись)."}
-      - - {role: zhenya, card: "1", due_days: 1, task: "Подписать спецификации заказчика и завода (вторая подпись)."}
+      - - role: yulia
+          card: "1"
+          id: "1/13"
+          head: "Шаг 1 · Запуск"
+          title: "Подписать спецификации"
+          ask: "{deal}: Юль, подпиши спецификации заказчика и завода."
+          docs: [spec, spec_final]
+          signers: [yulia, zhenya]
+          options: [{label: "Подписать", sign: specs, reply: "Подписано. Дальше — подпись Жени."}]
+      - - role: zhenya
+          card: "1"
+          id: "1/15"
+          head: "Шаг 1 · Запуск"
+          due_days: 1
+          title: "Подписать спецификации (вторая подпись)"
+          ask: "{deal}: Жень, Юля сверила и подписала. Подпиши вторым."
+          docs: [spec, spec_final]
+          signers: [yulia, zhenya]
+          options: [{label: "Подписать", sign: specs, reply: "Подписано."}]
       - - {role: yulia, card: "1", task: "Отправить заводу письмо «Готов к запуску». После подтверждения завода — статус «На изготовлении».", rules: ["Если завод требует аванс — поставить флаг «Завод требует аванс»"], opts: launch}
 
   - key: AVANS_ZAVOD

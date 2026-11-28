@@ -207,6 +207,13 @@ class ChatViews:
         return self.apply(agent, row, pend[1], text.strip()[:1000])
 
     def apply(self, agent: str, row: tuple, idx: int, reason: str | None = None) -> str:
+        opts = options_of(step_of(row))
+        opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
+        if opt.get("upload") or opt.get("save"):
+            # Карточка нового вида ждёт файл или поля: из чата агента их не передать.
+            need = "файл" if opt.get("upload") else "заполнить поля карточки"
+            return (f"Эту задачу закрывают в приложении: нужен {need}. "
+                    f"[Открыть карточку]({PUBLIC_URL}/app?agent={agent}#deal={row[1]})\n\n{self.menu(agent)}")
         res = self.engine.apply_option(row[0], idx, reason)
         self.kick_sync()
         opt, title = res["option"], clean_title(res["title"])

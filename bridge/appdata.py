@@ -10,7 +10,7 @@ import re
 from datetime import datetime, timezone
 
 from chat_views import CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, ChatViews, clean_title
-from engine import PROCESS, STAGES, options_of, step_of
+from engine import DOC_TYPES, PROCESS, STAGES, checks_of, fill, options_of, step_of
 
 COLORS = ["#2457D6", "#7C3AED", "#0E7490", "#15803D", "#B45309", "#BE185D", "#4338CA", "#16181D"]
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -72,8 +72,8 @@ def options(row: tuple, title: str) -> list[dict]:
     ]
 
 
-def turn_line(views: ChatViews, deal: dict) -> str:
-    """«Сейчас шаг Данила: подтвердить деньги…» — на ком держится сделка."""
+def turn_line(views: ChatViews, deal: dict, roles: list[str] | None = None) -> str:
+    """«Сейчас шаг Данила: загрузить договор…» — на ком держится сделка. Свой шаг смотрящего — первым."""
     key = deal.get("stage")
     cur_stage, wave, held = views.engine.store.deal(deal["id"])
     if held:
@@ -83,6 +83,15 @@ def turn_line(views: ChatViews, deal: dict) -> str:
     ).fetchall()
     if not rows:
         return "Бот переводит сделку дальше" if key in STAGES and STAGES[key].get("next") else ""
+    own = [r for r in rows if r[1] in (roles or [])]
+    if own:
+        task_id, role, card = own[0]
+        try:
+            title = clean_title(views.crm.get("tasks", task_id).get("title"))
+        except RuntimeError:
+            title = f"карточка {card}"
+        r = PROCESS["roles"][role]
+        return f"Сейчас шаг {r.get('gen') or r['person']}: {title[:1].lower() + title[1:]}"
     parts = []
     for task_id, role, card in rows[:3]:
         try:
@@ -91,6 +100,57 @@ def turn_line(views: ChatViews, deal: dict) -> str:
             title = f"карточка {card}"
         parts.append(f"{PROCESS['roles'][role]['person']} — {title[:1].lower() + title[1:]}")
     return "Сейчас шаг: " + "; ".join(parts)
+
+
+def doc_out(d: dict) -> dict:
+    return {"id": d["id"], "name": d["name"], "size": d["size"], "kind": DOC_TYPES.get(d["kind"], d["kind"])}
+
+
+def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
+    """Карточка нового вида (как в прототипе): шапка шага, короткий текст, чек-лист, поля, документы, подписи."""
+    store = views.engine.store
+    opts = options_of(step)
+    docs = []
+    for kind in step.get("docs") or []:
+        have = store.docs(deal.get("id") or row[1], kind)
+        if have:
+            docs.append(doc_out(have[-1]))  # последняя версия документа этого вида
+    signed = set()
+    for o in opts:
+        if o.get("sign"):
+            signed |= store.signed(row[1], o["sign"])
+    return {
+        "v5": True,
+        "head": step.get("head") or f"Шаг {row[5]}",
+        "title": step["title"],
+        "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
+        "checks": checks_of(step, deal),
+        "fields": [{**f, "value": deal.get(f["key"]) or ""} for f in step.get("fields") or []],
+        "docs": docs,
+        "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
+        "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
+        "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
+                  "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
+                  "pri": i == 0 and not o.get("upload")} for i, o in enumerate(opts)],
+    }
+
+
+def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
+    """Сделанные задачи нового вида: серая строка «СДЕЛАНО», ответ человека пузырём, ответ бота."""
+    out = []
+    for a in views.engine.store.answers(deal["id"], roles):
+        step = a["step"]
+        if not step.get("title"):
+            continue
+        out.append({
+            "task_id": a["task_id"], "at": a["at"], "head": step.get("head") or "", "title": step["title"],
+            "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
+            "label": a["label"], "reply": a["reply"], "files": a["data"].get("files") or [],
+            "fields": [{"label": f["label"], "value": a["data"].get("fields", {}).get(f["key"], "")}
+                       for f in step.get("fields") or [] if a["data"].get("fields", {}).get(f["key"])],
+            "reason": a["data"].get("reason") or "", "checks": a["data"].get("checks") or [],
+        })
+    return out
 
 
 def me(views: ChatViews, agent: str) -> dict:
@@ -112,6 +172,7 @@ def me(views: ChatViews, agent: str) -> dict:
             "due": lab, "due_date": day_month(task.get("dueAt")), "hot": hot, "holds": holds,
             "branch": bool(step.get("branch")), "options": options(row, title), "by_bot": "Подготовил бот" in raw,
             "draft": f"{CMD_DRAFT} {title[:50]} [{row[0][:8]}]",
+            **(card_of(views, step, deal, row) if step.get("title") else {}),
         })
     mine = {d for (d,) in views.engine.store.db.execute(
         f"select distinct deal_id from task where role in ({','.join('?' * len(roles)) or 'null'})", tuple(roles))} if roles else set()
@@ -126,8 +187,9 @@ def me(views: ChatViews, agent: str) -> dict:
         projects.append({
             "id": deal["id"], "name": short_name(deal.get("name")), "full": deal.get("name") or "",
             "color": color_of(deal["id"]), "letter": letter_of(deal.get("name")),
-            "stage": STAGES[key]["label"], "phase": phase_of(key), "turn": turn_line(views, deal),
+            "stage": STAGES[key]["label"], "phase": phase_of(key), "turn": turn_line(views, deal, roles),
             "events": [{"at": at, "kind": kind, "text": text} for at, kind, text in reversed(events)],
+            "log": answers_of(views, deal, roles),
         })
     projects.sort(key=lambda p: p["name"])
     return {

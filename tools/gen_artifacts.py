@@ -180,6 +180,10 @@ def page(process: dict, agent_key: str, yml_text: str) -> str:
 
 def main() -> None:
     process = yaml.safe_load((ROOT / "process" / "stages.yaml").read_text(encoding="utf-8"))
+    for st in process["stages"]:  # шаг нового вида пишет `title` вместо `task`
+        for w in st.get("waves", []):
+            for sp in w:
+                sp.setdefault("task", sp.get("title", ""))
     OUT.mkdir(exist_ok=True)
     for key in process["agents"]:
         src = ROOT / "dify-apps" / f"entryx-{key}.yml"
