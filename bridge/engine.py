@@ -41,7 +41,7 @@ def _normalize(step: dict) -> None:
     """Шаг нового вида (карточка как в прототипе) пишет `title`; старый код и генераторы читают `task`."""
     if step.get("title") and not step.get("task"):
         step["task"] = step["title"]
-    for item in step.get("chain") or []:
+    for item in (step.get("chain") or []) + (step.get("spawn") or []):
         _normalize(item)
 
 
@@ -59,13 +59,19 @@ def chain_next(step: dict) -> dict | None:
     return {**{k: step[k] for k in INHERIT if k in step}, **chain[0], "chain": chain[1:]}
 
 
-PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?\}")
+def spawned(step: dict) -> list[dict]:
+    """Задачи, которые открываются параллельно после этой (например, «договор подписан → Саше и Султану»)."""
+    return [{**{k: step[k] for k in INHERIT if k in step}, **item} for item in step.get("spawn") or []]
+
+
+PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?(?:\|([^}]*))?\}")
 
 
 def fill(text: str, deal: dict) -> str | None:
     """«{deal}: Данил, …» → «ЖК Атлант: Данил, …». Поля сделки — по имени. Нет значения — None.
 
     `{поле:first}` — только до первой запятой: «16 ноября, по письму завода» → «16 ноября».
+    `{поле|текст}` — если поле пустое, подставить текст (тогда None не будет).
     """
     values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip()}
     missing = False
@@ -74,6 +80,8 @@ def fill(text: str, deal: dict) -> str | None:
         nonlocal missing
         v = values.get(m.group(1), deal.get(m.group(1)))
         if v in (None, "", False):
+            if m.group(3) is not None:
+                return m.group(3)
             missing = True
             return ""
         return str(v).split(",")[0].strip() if m.group(2) else str(v)
@@ -442,14 +450,18 @@ class Engine:
         stage_label = STAGES.get(stage_key, {}).get("label", stage_key)
         self.store.log(deal_id, "done", f"{person} подтвердил(а) задачу, карточка {card} · «{stage_label}»")
         known_stage, current_wave, _ = self.store.deal(deal_id)
+        # Цепочка и вилка задач: продолжаются и после смены этапа (дорожка монтажа идёт параллельно),
+        # но не у отменённой или отложенной сделки.
+        step = step_of(self.store.task_row(task_id)) or {}
+        nxt = chain_next(step)
+        more = ([nxt] if nxt else []) + spawned(step)
+        if more and known_stage in STAGES and not STAGES[known_stage].get("service") and stage_key in STAGES:
+            deal = self.crm.get("opportunities", deal_id)
+            self.create_tasks(deal, STAGES[stage_key], wave, more)
         if known_stage != stage_key or current_wave != wave:
             return  # закрыли неблокирующую задачу прошлого этапа
-        nxt = chain_next(step_of(self.store.task_row(task_id)) or {})
-        if nxt and known_stage in STAGES:
-            deal = self.crm.get("opportunities", deal_id)
-            self.create_tasks(deal, STAGES[stage_key], wave, [nxt])  # следующая задача цепочки — тому же человеку
-            if nxt.get("blocking", True):
-                return
+        if any(s.get("blocking", True) for s in more):
+            return
         if self.store.wave_open_blocking(deal_id, stage_key, wave) == 0:
             deal = self.crm.get("opportunities", deal_id)
             self.on_deal(deal)
@@ -628,8 +640,9 @@ class Engine:
         if values and opt.get("save"):
             self.crm.update("opportunities", deal_id, values)
             deal = {**deal, **values}
-        if opt.get("group"):
-            self.store.log(deal_id, "group", f"В группу: {fill(opt['group'], deal) or opt['group']}")
+        groups = opt.get("group") or []
+        for g in [groups] if isinstance(groups, str) else groups:
+            self.store.log(deal_id, "group", f"В группу: {fill(g, deal) or g}")
 
         lines = []
         if checks:

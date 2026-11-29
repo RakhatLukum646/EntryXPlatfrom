@@ -129,6 +129,10 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "docs": docs,
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
+        # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
+        "info": [{"label": i["label"], "value": v} for i in step.get("info") or []
+                 if (v := fill(i["value"], deal))],
+        "open": step.get("open") or ("Открыть" if any(o.get("sign") for o in opts) else ""),
         "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
                   "pri": i == 0 and not o.get("upload")} for i, o in enumerate(opts)],

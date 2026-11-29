@@ -280,6 +280,7 @@ function v5HTML(t) {
   let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
   if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
   if (t.docs.length) h += `<div class="doc-list">${t.docs.map(docLink).join("")}</div>`;
+  if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${esc(i.value)}</b></div>`).join("")}</div>`;
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span><input data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
   if (t.signers.length) h += sgHTML(t.signers);
@@ -291,7 +292,7 @@ function v5HTML(t) {
     const up = t.opts.find(o => o.upload);
     h += `<div class="btns">${t.opts.map(o => o.upload
       ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
-      : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.opts.some(o => o.sign) ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">Открыть</a>` : ""}</div>`;
+      : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
     if (up) h += '<span class="hint">или перетащите файл в чат</span>';
   }
   if (wait) h += `<span class="hint">«${esc(wait)}» — отправляю…</span>`;
@@ -479,7 +480,9 @@ async function loadChat(key, conv) {
     }
     c.list = list;
   } catch (e) {
-    c.list = [{from: "bot", text: "", err: "история не загрузилась (" + e.message + ")"}];
+    // У роли ещё нет агента в Dify (новые роли: Юрист, БиОТ): карточки работают, ассистента нет — не пугаем ошибкой.
+    if (/нет ключа|нет агента/.test(e.message)) { c.list = []; c.noagent = true; }
+    else c.list = [{from: "bot", text: "", err: "история не загрузилась (" + e.message + ")"}];
   }
   c.loaded = true;
   if (S.scr === "achat" && key === "a" || S.scr === "pchat" && key === S.pid) renderPhone();
@@ -490,6 +493,11 @@ async function send(key, query, label, opt) {
   if (!query || S.busy) return;
   if (!S.chats[key] || !S.chats[key].loaded) await loadChat(key);
   const c = S.chats[key];
+  if (c.noagent) {
+    c.list.push({from: "me", text: label || shown(query), at: Date.now(), fresh: true},
+      {from: "bot", text: "Ассистент для этой роли ещё не подключён. Задачи закрываются кнопками в карточках.", at: Date.now(), fresh: true});
+    renderPhone(); return;
+  }
   last = [key, query, label, opt];
   S.busy = true;
   if (opt) S.picked[opt] = label;
