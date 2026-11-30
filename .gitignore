@@ -26,3 +26,6 @@ dify/volumes/sandbox/dependencies/
 
 # Ссылки на опубликованные страницы агентов — свои у каждой установки
 artifacts/urls.json
+
+# Dify сам генерирует из шаблона при запуске
+dify/nginx/conf.d/default.conf
