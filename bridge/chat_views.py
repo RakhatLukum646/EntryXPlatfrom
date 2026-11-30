@@ -217,6 +217,12 @@ class ChatViews:
         res = self.engine.apply_option(row[0], idx, reason)
         self.kick_sync()
         opt, title = res["option"], clean_title(res["title"])
+        if res.get("kept"):
+            who = PROCESS["roles"][opt["notify"]]["person"] if opt.get("notify") in PROCESS["roles"] else ""
+            lines = [f"Записал: **{title}** — «{opt['label']}»."] + ([f"Причина: {reason}"] if reason else [])
+            lines += ([f"{who} получит уведомление."] if who else []) + [
+                "Задача остаётся у вас: когда решится, ответьте ещё раз.", "\n" + self.menu(agent)]
+            return "\n".join(lines)
         out = [f"Готово: **{title}** — «{opt['label']}»."]
         if reason:
             out.append(f"Причина записана: {reason}")
@@ -230,6 +236,9 @@ class ChatViews:
             out.append(f"Сделка переведена в «{STAGES[opt['stage']]['label']}». Новые задачи по ней не создаются.")
         if res["forecast"]:
             out.append(res["forecast"])
+        # Ответ на карточку старого вида — в ленту сделки «Сделано», как у карточек нового вида.
+        self.engine.store.save_answer(row[0], row[1], row[4], opt["label"], " ".join(out[1:]).replace("**", ""),
+                                      {"reason": reason or "", "pri": idx == 0})
         out.append("\n" + self.menu(agent))
         return "\n".join(out)
 

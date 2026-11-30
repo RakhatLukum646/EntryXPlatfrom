@@ -37,7 +37,7 @@ def _user(agent: str, scope: str = "") -> str:
     return f"web-{agent}" + (f"-{scope}" if scope else "")
 
 
-def _sse(payload: dict) -> str:
+def sse(payload: dict) -> str:
     return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 
 
@@ -54,7 +54,7 @@ def stream(agent: str, query: str, conversation_id: str = "", scope: str = "") -
     try:
         key = _key(agent)
     except KeyError as exc:
-        yield _sse({"event": "error", "message": str(exc)})
+        yield sse({"event": "error", "message": str(exc)})
         return
     for conv in ([conversation_id, ""] if conversation_id else [""]):
         body = {"inputs": {}, "query": query, "response_mode": "streaming", "user": _user(agent, scope), "conversation_id": conv}
@@ -65,14 +65,14 @@ def stream(agent: str, query: str, conversation_id: str = "", scope: str = "") -
                     continue  # разговор не найден — повторяем без него
                 if r.status_code >= 400:
                     r.read()
-                    yield _sse({"event": "error", "message": f"Dify {r.status_code}: {r.text[:300]}"})
+                    yield sse({"event": "error", "message": f"Dify {r.status_code}: {r.text[:300]}"})
                     return
                 for line in r.iter_lines():
                     if line.startswith("data:"):
                         yield line + "\n\n"
                 return
         except httpx.HTTPError as exc:
-            yield _sse({"event": "error", "message": f"Dify недоступен: {exc}"})
+            yield sse({"event": "error", "message": f"Dify недоступен: {exc}"})
             return
 
 

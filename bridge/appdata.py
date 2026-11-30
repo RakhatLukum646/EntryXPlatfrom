@@ -125,7 +125,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "title": step["title"],
         "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
         "checks": checks_of(step, deal),
-        "fields": [{**f, "value": deal.get(f["key"]) or ""} for f in step.get("fields") or []],
+        "fields": [{**f, "type": f.get("type") or "text", "value": deal.get(f["key"]) or ""} for f in step.get("fields") or []],
         "docs": docs,
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
@@ -151,10 +151,12 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
     out = []
     for a in views.engine.store.answers(deal["id"], roles):
         step = a["step"]
-        if not step.get("title"):
+        title = step.get("title") or (step.get("task") or "").split(".")[0]  # карточка старого вида — по тексту задачи
+        if not title:
             continue
         out.append({
-            "task_id": a["task_id"], "at": a["at"], "head": step.get("head") or "", "title": step["title"],
+            "task_id": a["task_id"], "at": a["at"], "title": title,
+            "head": step.get("head") or (f"Шаг {step['card']}" if step.get("card") else ""),
             "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
             "label": a["label"], "reply": a["reply"], "files": a["data"].get("files") or [],
             "fields": [{"label": f["label"], "value": a["data"].get("fields", {}).get(f["key"], "")}
@@ -165,6 +167,18 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
                         for signed in [views.engine.store.signed(deal["id"], a["data"]["sign"]) if a["data"].get("sign") else set()]
                         for r in (step.get("signers") or [] if a["data"].get("sign") else [])],
         })
+    return out
+
+
+def moves_of(views: ChatViews, deal_id: str) -> list[dict]:
+    """Смены этапа и кто их вызвал: этап переводит закрытая задача — последняя «done» перед сменой."""
+    out, by = [], ""
+    for at, kind, text in views.engine.store.db.execute(
+            "select at, kind, text from event where deal_id=? and kind in ('done','stage') order by id", (deal_id,)):
+        if kind == "done":
+            by = text.split(" подтвердил")[0]
+        else:
+            out.append({"at": at, "text": text, "by": by})
     return out
 
 
@@ -201,9 +215,13 @@ def me(views: ChatViews, agent: str) -> dict:
         ).fetchall()
         projects.append({
             "id": deal["id"], "name": short_name(deal.get("name")), "full": deal.get("name") or "",
+            # «Завершённые» на главной: оплаченные и отменённые — отдельным разделом под «Моими проектами».
+            "closed": key in ("OPLACHENO", "OTMENENA"),
             "color": color_of(deal["id"]), "letter": letter_of(deal.get("name")),
             "stage": STAGES[key]["label"], "phase": phase_of(key), "turn": turn_line(views, deal, roles),
             "events": [{"at": at, "kind": kind, "text": text} for at, kind, text in reversed(events)],
+            # Все смены этапа (их немного): строка «Бот перевёл сделку» под ответом, который её вызвал.
+            "moves": moves_of(views, deal["id"]),
             "log": answers_of(views, deal, roles),
             # Файлы, загруженные не ответом на карточку нового вида (чат, «+», старые карточки).
             "uploads": [{**doc_out(d), "at": d["at"], "task_id": d["task_id"], "task": task_name(views, d["task_id"])}

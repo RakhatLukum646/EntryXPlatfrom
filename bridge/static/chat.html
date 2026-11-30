@@ -6,7 +6,19 @@
 <title>Entryx AI</title>
 <!-- Интерфейс как в прототипе (claude.ai/artifact/AXfWhH1PyaJiRwKgyt8wCk): стили прототипа без изменений в /app.css.
      Данные живые: мост (/api/me, /api/inbox) и агенты Dify (/api/chat). -->
+<!-- Шрифт как в макете: Inter (в app.css он только назван — без загрузки iPhone показывал системный). -->
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="/app.css">
+<style>
+  /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px — экран «режется», нужен зум-аут. */
+  .cin input, .askbar input, .rsn, .fld-r input { font-size: 16px; }
+  html, body { overflow-x: hidden; }
+  .m, .md, .tk-ask, .tk-body { min-width: 0; overflow-wrap: anywhere; }
+  .fld-r input[type=date] { -webkit-appearance: none; appearance: none; min-height: 28px; }
+  .cap.cap-done { margin-top: 8px; }
+  .pr-row.done b { color: var(--mut); }
+</style>
 </head>
 <body>
 <header class="top" id="top"></header>
@@ -200,13 +212,15 @@ function todayHTML() {
   if (!me) return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1></div></div><div class="td-list"><div class="td-empty"><b>Загружаю дела…</b></div></div></div>${tabbarHTML()}`;
   const tasks = me.tasks, n = tasks.length, hotN = tasks.filter(t => t.hot).length;
   const row = t => `<button class="td-item" data-task="${t.id}"><span class="dot${t.hot ? " red" : ""}"></span><span class="td-t"><span class="td-o"><span class="td-pj"><i style="background:${t.color}"></i>${esc(t.deal)}</span><span class="td-u${t.hot ? " hot" : ""}">${esc(t.due)}</span></span><span class="td-a">${t.branch ? "⚠️ " : ""}${esc(t.title)}</span></span>${ic("chev", 20)}</button>`;
-  let empty = `<div class="td-empty"><b>${me.projects.length ? "На сегодня всё" : "Сделок в работе нет"}</b>`;
-  if (me.projects.length) empty += "<span>Новые задачи появятся здесь, когда сделка дойдёт до вашего шага.</span>";
-  for (const p of me.projects) if (p.turn) empty += `<span><b style="font-weight:600">${esc(p.name)}.</b> ${esc(p.turn)}</span>`;
+  // Оплаченные и отменённые — отдельным разделом «Завершённые» под «Моими проектами» (замечание босса).
+  const active = me.projects.filter(p => !p.closed || tasksOf(p.id).length), finished = me.projects.filter(p => p.closed && !tasksOf(p.id).length);
+  let empty = `<div class="td-empty"><b>${active.length ? "На сегодня всё" : "Сделок в работе нет"}</b>`;
+  if (active.length) empty += "<span>Новые задачи появятся здесь, когда сделка дойдёт до вашего шага.</span>";
+  for (const p of active) if (p.turn) empty += `<span><b style="font-weight:600">${esc(p.name)}.</b> ${esc(p.turn)}</span>`;
   empty += "</div>";
-  const prow = p => `<button class="pr-row" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}</span></span>${badge(tasksOf(p.id).length)}</button>`;
+  const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}</span></span>${badge(tasksOf(p.id).length)}</button>`;
   return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1><span class="td-n">${n ? n + " " + plural(n, "дело", "дела", "дел") + (hotN ? ` · ${hotN} срочно` : "") : "дел нет"}</span></div></div>
-  <div class="td-list">${tasks.map(row).join("") || empty}</div><div class="cap">Мои проекты</div>${me.projects.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок с вашими шагами.</p>'}<div style="height:12px"></div></div>
+  <div class="td-list">${tasks.map(row).join("") || empty}</div><div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
   <div class="td-ask"><div class="chips">${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
   <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="Спросите про любой проект" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
   ${tabbarHTML()}`;
@@ -282,6 +296,19 @@ const checked = t => t.checks.filter((c, i) => S.draft[`ck:${t.id}:${i}`]);
 // Чипы подписантов как в прототипе: подписал — голубой с галочкой, ждём — пунктир.
 const sgHTML = list => `<div class="sgs">${list.map(s => `<span class="sg${s.done ? " on" : ""}">${s.done ? ic("check", 13, 3) : ""}${esc(s.person)}</span>`).join("")}</div>`;
 const fieldVal = (t, f) => S.draft[`fld:${t.id}:${f.key}`] ?? f.value ?? "";
+// Поле-дата: календарь вместо текста (замечание босса: «20 ночбря» принималось). В сделку уходит «20 ноября».
+const isoOf = txt => { // «20 ноября» / «20 ноября 2027» → 2026-11-20 (ближайшая такая дата не раньше, чем месяц назад)
+  const m = String(txt || "").match(/^(\d{1,2}) ([а-я]+)(?: (\d{4}))?/); if (!m) return /^\d{4}-\d{2}-\d{2}$/.test(txt) ? txt : "";
+  const mo = MON.indexOf(m[2]); if (mo < 0) return "";
+  const now = new Date(); let y = +(m[3] || now.getFullYear());
+  if (!m[3] && new Date(y, mo, +m[1]) < new Date(now.getFullYear(), now.getMonth() - 1, 1)) y += 1;
+  return `${y}-${p2(mo + 1)}-${p2(+m[1])}`;
+};
+const textOf = iso => { const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) return iso || "";
+  return `${+m[3]} ${MON[+m[2] - 1]}${+m[1] !== new Date().getFullYear() ? " " + m[1] : ""}`; };
+const fieldInput = (t, f, wait) => f.type === "date"
+  ? `<input type="date" data-k="fld:${t.id}:${esc(f.key)}" value="${esc(isoOf(fieldVal(t, f)))}"${wait ? " disabled" : ""}>`
+  : `<input data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : ""}`;
@@ -289,7 +316,7 @@ function v5HTML(t) {
   if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
   if (t.docs.length) h += `<div class="doc-list">${t.docs.map(docLink).join("")}</div>`;
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${esc(i.value)}</b></div>`).join("")}</div>`;
-  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span><input data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
+  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
   if (t.signers.length) h += sgHTML(t.signers);
   if (rsn !== undefined) {
@@ -307,7 +334,7 @@ function v5HTML(t) {
   if (err) h += `<span class="hint bad">${esc(err)}</span>`;
   return `<div class="m task${t.branch ? " is-prob" : ""}" id="t-${t.id}">${h}</div>`;
 }
-function logHTML(a) {
+function logHTML(a, moved) {
   const at = new Date(a.at).getTime(), now = Date.now();
   let h = `<div class="m task is-done"><div class="tk-top"><span class="pill done">${ic("check", 12, 3)}Сделано · ${esc(relDay(at, now).toLowerCase())}, ${hm(at)}</span><span class="tk-meta">${esc(a.head)}</span></div><p class="tk-ask">${esc(a.ask || a.title)}</p></div>`;
   const mine = a.files.length ? `<div class="bub doc-bub">${a.files.map(docLink).join("")}</div>`
@@ -317,6 +344,8 @@ function logHTML(a) {
   if (a.signers && a.signers.length) bot += sgHTML(a.signers);
   if (a.fields.length) bot += `<div class="fcard">${a.fields.map(f => `<div><span>${esc(f.label)}</span><b>${esc(f.value)}</b></div>`).join("")}</div>`;
   if (a.files.length) bot += `<div class="btns"><a class="btn sm" href="/files/${esc(a.files[0].id)}" target="_blank" rel="noopener">Открыть документ</a></div>`;
+  // Этап сменился из-за этого ответа — говорим один раз здесь, а не отдельной строкой в ленте.
+  for (const m of moved || []) bot += `<p class="jr"><b>${esc(m)}</b></p>`;
   if (bot) h += `<div class="m">${bot}</div>`;
   return {at, html: h};
 }
@@ -324,7 +353,7 @@ async function answer(t, i, files) {
   const o = t.opts[i];
   if (!o || S.picked[t.id]) return;
   const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: S.draft[`rsn:${t.id}:txt`] || ""};
-  for (const f of t.fields) body.fields[f.key] = fieldVal(t, f);
+  for (const f of t.fields) body.fields[f.key] = f.type === "date" ? textOf(isoOf(fieldVal(t, f))) : fieldVal(t, f);
   S.picked[t.id] = o.label; delete S.err[t.id]; renderPhone();
   try {
     if (files) body.files = await Promise.all([...files].map(readB64));
@@ -341,8 +370,7 @@ async function answer(t, i, files) {
 function clickAnswer(t, i) {
   const o = t.opts[i];
   if (o.reason && S.draft["rsn:" + t.id] === undefined) { S.draft["rsn:" + t.id] = i; delete S.err[t.id]; renderPhone(); return; }
-  const need = !o.reason && t.checks.length && checked(t).length < t.checks.length;
-  if (need) { S.err[t.id] = "Сначала отметьте все пункты проверки."; renderPhone(); return; }
+  // Пункты проверки необязательные (замечание босса): отмеченные уходят в ответ, неотмеченные не мешают.
   if (o.upload) { docTarget = {deal: t.deal_id, task: t.id, opt: i}; const f = $("file"); f.value = ""; f.click(); return; }
   answer(t, i);
 }
@@ -357,7 +385,9 @@ function taskHTML(t) {
   let h = `<div class="tk-top">${pill}<span class="tk-meta">${meta}</span></div><p class="tk-ask">${esc(t.title)}</p>`;
   if (t.body && !d) {
     const open = S.draft["open:" + t.id];
-    h += `<div class="tk-body${open ? "" : " clip"}">${mdHTML(t.body)}</div>${t.body.length > 260 ? `<button class="more" data-more="${t.id}">${open ? "Свернуть" : "Показать полностью"}</button>` : ""}`;
+    // Текст обрезается по высоте, поэтому «Показать полностью» нужен и короткому тексту со списком правил.
+    const long = t.body.length > 120 || t.body.split("\n").filter(Boolean).length > 3;
+    h += `<div class="tk-body${open || !long ? "" : " clip"}">${mdHTML(t.body)}</div>${long ? `<button class="more" data-more="${t.id}">${open ? "Свернуть" : "Показать полностью"}</button>` : ""}`;
   }
   const pj = projectOf(t.deal_id), docs = ((pj && pj.uploads) || []).filter(x => x.task_id === t.id);
   if (docs.length) h += `<div class="doc-list">${docs.map(docLink).join("")}</div>`;
@@ -397,11 +427,17 @@ function pchatHTML() {
   let chat = "";
   if (p) {
     chat += `<div class="m"><p>Здесь всё по <b>${esc(p.full || p.name)}</b>: задачи по шагам поставки, документы и статус. Спросите «Где груз?» в любой момент.</p>${miniBar(p.phase)}</div>`;
-    // Лента: ход процесса (этапы, сообщения в группу, проблемы) и сделанные задачи — по времени.
-    const items = p.events.filter(e => ["stage", "problem", "held", "group"].includes(e.kind)).slice(-20).map(e => {
-      const txt = e.kind === "stage" ? `<b>${esc(e.text)}</b>` : esc(e.text);
-      return {at: new Date(e.at).getTime(), ev: 1, html: `<div class="m"><p class="jr${e.kind === "problem" ? " prob" : ""}">${e.kind === "problem" ? "⚠️ " : ""}${txt}</p></div>`};
-    }).concat((p.log || []).map(logHTML)).concat((p.uploads || []).map(u => ({at: new Date(u.at).getTime(),
+    // Лента: сделанные задачи и проблемы — по времени. Статусы бота («перевёл сделку», «в группу») живут в
+    // «Уведомлениях» (замечание босса); смену этапа после своего ответа человек видит один раз — под этим ответом.
+    // Только смены этапа, которые вызвал ответ самого человека (его задача закрылась последней перед сменой).
+    const stages = (p.moves || []).filter(e => S.me.people.includes(e.by)).map(e => ({at: new Date(e.at).getTime(), text: e.text}));
+    const log = p.log || [];
+    const items = p.events.filter(e => ["problem", "held"].includes(e.kind)).slice(-20).map(e =>
+      ({at: new Date(e.at).getTime(), ev: 1, html: `<div class="m"><p class="jr${e.kind === "problem" ? " prob" : ""}">${e.kind === "problem" ? "⚠️ " : ""}${esc(e.text)}</p></div>`})
+    ).concat(log.map((a, k) => {
+      const at = new Date(a.at).getTime(), next = k + 1 < log.length ? new Date(log[k + 1].at).getTime() : Infinity;
+      return logHTML(a, stages.filter(s => s.at >= at - 1000 && s.at < Math.min(next, at + 15000)).map(s => s.text));
+    })).concat((p.uploads || []).map(u => ({at: new Date(u.at).getTime(),
       html: `<div class="m me"><div class="bub doc-bub">${u.task ? `<span class="doc-t">К задаче: ${esc(u.task)}</span>` : ""}${docLink(u)}<span class="doc-t">сохранён в сделке</span></div></div>`}))).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
     let prev = null;
     for (const it of items) {
@@ -411,7 +447,9 @@ function pchatHTML() {
     }
   }
   const open = tasksOf(S.pid), ids = new Set(open.map(t => t.id));
-  const closed = Object.values(S.seen).filter(t => t.deal_id === S.pid && !t.v5 && !ids.has(t.id) && S.done[t.id]);
+  // Закрытая отсюда старая карточка видна, пока её ответ не появился в ленте «Сделано».
+  const inLog = new Set(((p && p.log) || []).map(a => a.task_id));
+  const closed = Object.values(S.seen).filter(t => t.deal_id === S.pid && !t.v5 && !ids.has(t.id) && S.done[t.id] && !inLog.has(t.id));
   chat += closed.concat(open).map(taskHTML).join("");
   chat += messagesHTML(S.pid);
   const ph = /причин/i.test(lastBot(S.pid)) && /Отмена/.test(lastBot(S.pid)) ? "Напишите причину — запишу в сделку" : "Спросить по " + name;
@@ -432,10 +470,15 @@ function renderPhone() {
   const nb = host.querySelector(".body"), sc = S.scroll[key], isChat = S.scr === "pchat" || S.scr === "achat";
   if (nb) {
     if (S.focus) {
-      const el = $("t-" + S.focus);
-      if (el) { nb.scrollTop = Math.max(0, el.offsetTop - 70); el.classList.add("hl"); setTimeout(() => el.classList.remove("hl"), 1800); }
-      else nb.scrollTop = nb.scrollHeight;
-      S.focus = null;
+      // Держим фокус, пока не догрузится история чата: она дописывается ниже карточки и раньше утаскивала
+      // экран в самый низ — к задаче прокручивало только со второго раза (замечание босса).
+      const el = $("t-" + S.focus), c = S.scr === "pchat" ? S.chats[S.pid] : null;
+      if (el) {
+        nb.scrollTop = Math.max(0, el.offsetTop - 70);
+        if (!S.focusLit) { S.focusLit = true; el.classList.add("hl"); setTimeout(() => el.classList.remove("hl"), 1800); }
+      } else nb.scrollTop = nb.scrollHeight;
+      S.scroll[key] = {top: nb.scrollTop, bottom: false};
+      if (!c || c.loaded) { S.focus = null; S.focusLit = false; }
     } else if (isChat) nb.scrollTop = !sc || sc.bottom || key !== S.key ? nb.scrollHeight : sc.top;
     else nb.scrollTop = sc && key === S.key ? sc.top : 0;
   }
@@ -483,6 +526,7 @@ async function loadChat(key, conv) {
     if (key === "a" && d.opening) list.push({from: "bot", text: d.opening});
     for (const m of d.messages) {
       const at = m.at ? m.at * 1000 : null;
+      if (CMD_RE.test(m.query || "")) continue; // старые ответы кнопками: теперь они в ленте «Сделано»
       if (m.query) list.push({from: "me", text: shown(m.query), at});
       list.push({from: "bot", text: m.answer, at});
     }
@@ -496,12 +540,15 @@ async function loadChat(key, conv) {
   if (S.scr === "achat" && key === "a" || S.scr === "pchat" && key === S.pid) renderPhone();
 }
 let last = null;
+// Кнопки карточек и причина после них отвечает сам мост (без Dify) — работают у любой роли.
+const CMD_RE = /^(Подтвердить:|Вариант:|Черновик:)/;
+const waitsReason = key => /причин/i.test(lastBot(key)) && /Отмена/.test(lastBot(key));
 async function send(key, query, label, opt) {
   query = String(query || "").trim();
   if (!query || S.busy) return;
   if (!S.chats[key] || !S.chats[key].loaded) await loadChat(key);
   const c = S.chats[key];
-  if (c.noagent) {
+  if (c.noagent && !CMD_RE.test(query) && !waitsReason(key)) {
     c.list.push({from: "me", text: label || shown(query), at: Date.now(), fresh: true},
       {from: "bot", text: "Ассистент для этой роли ещё не подключён. Задачи закрываются кнопками в карточках.", at: Date.now(), fresh: true});
     renderPhone(); return;
@@ -549,6 +596,12 @@ async function send(key, query, label, opt) {
   }, 20000);
   bot.pending = false; S.busy = false;
   cancelAnimationFrame(raf); raf = 0;
+  // Карточка закрыта кнопкой в чате сделки: ответ появится в ленте «Сделано» — пузыри «Подтвердить…/Готово…» не дублируем.
+  if (key !== "a" && !bot.err && /^Готово:/.test(bot.text)) {
+    const i = c.list.indexOf(bot); if (i > 0) c.list.splice(i - 1, 2);
+    const ask = c.list[c.list.length - 1]; // перед этим бот просил причину — тот обмен тоже уже в ленте
+    if (ask && ask.from === "bot" && /причин/i.test(ask.text || "") && /Отмена/.test(ask.text || "")) c.list.splice(-2, 2);
+  }
   renderPhone();
   // Ответ кнопкой закрывает задачу в CRM: мост двигает сделку за пару секунд — обновляем дела и уведомления.
   setTimeout(() => { loadMe(); loadInbox(); }, 1200);
@@ -616,7 +669,6 @@ document.addEventListener("drop", e => {
   const ups = uploadTask(S.pid);
   if (ups.length !== 1) { toast(ups.length ? "Файл ждут несколько задач — нажмите «Загрузить» в нужной." : "Сейчас по сделке файл не нужен."); return; }
   const t = ups[0], o = t.opts.find(x => x.upload);
-  if (t.checks.length && checked(t).length < t.checks.length) { S.err[t.id] = "Сначала отметьте все пункты проверки."; renderPhone(); return; }
   answer(t, o.i, e.dataTransfer.files);
 });
 document.addEventListener("submit", e => {
@@ -632,6 +684,18 @@ document.addEventListener("submit", e => {
   send(key, raw || !p ? v : `По сделке «${p.full || p.name}»: ${v}`, v);
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && S.pop) { S.pop = false; renderTop(); } });
+// Свайп слева направо — назад на главный экран (замечание босса). Не мешает прокрутке и полям ввода.
+let swipe = null;
+$("screen").addEventListener("touchstart", e => {
+  const t = e.touches[0];
+  swipe = e.touches.length === 1 && !e.target.closest("input, textarea, .chips") ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
+}, {passive: true});
+$("screen").addEventListener("touchend", e => {
+  if (!swipe || S.scr === "today") { swipe = null; return; }
+  const t = e.changedTouches[0], dx = t.clientX - swipe.x, dy = Math.abs(t.clientY - swipe.y), fast = Date.now() - swipe.at < 700;
+  swipe = null;
+  if (dx > 80 && dy < dx / 2 && fast) go(S.scr === "pchat" && S.from === "notif" ? "notif" : "today");
+}, {passive: true});
 
 (async function boot() {
   try { S.agents = await (await fetch("/api/agents")).json(); } catch (e) { S.agents = []; }

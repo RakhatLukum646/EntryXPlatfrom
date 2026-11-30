@@ -64,6 +64,8 @@ def spawned(step: dict) -> list[dict]:
     return [{**{k: step[k] for k in INHERIT if k in step}, **item} for item in step.get("spawn") or []]
 
 
+# Дата из календаря карточки: «20 ноября» или «20 ноября 2027».
+DATE_RE = re.compile(r"^\d{1,2} (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)( \d{4})?$")
 PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?(?:\|([^}]*))?\}")
 
 
@@ -346,7 +348,7 @@ class Agents:
         body = step["task"]
         if step.get("rules"):
             body += "\n\n**Правила**\n" + "\n".join(f"- {r}" for r in step["rules"])
-        return {"title": step["task"].split(".")[0][:80], "body": body, "by_agent": False}
+        return {"title": step["task"].split(".")[0], "body": body, "by_agent": False}
 
 
 def options_of(step: dict | None) -> list[dict]:
@@ -616,9 +618,7 @@ class Engine:
         files, fields, checks = files or [], fields or {}, checks or []
         if opt.get("reason") and not (reason or "").strip():
             raise ValueError("Напишите, что случилось: это уйдёт в задачу следующему.")
-        need = checks_of(step, deal)
-        if need and not problem and any(c not in checks for c in need):
-            raise ValueError("Сначала отметьте все пункты проверки.")
+        # Пункты проверки — подсказка, а не замок (замечание босса): отмеченные записываем в ответ, пустые не мешают.
         had = self.store.docs(deal_id) if opt.get("upload") else []
         if opt.get("upload") and not files and not any(d["task_id"] == task_id for d in had):
             raise ValueError("Загрузите файл: без него задачу не закрыть.")
@@ -626,6 +626,9 @@ class Engine:
         values = {k: str(fields.get(k, deal.get(k)) or "").strip() for k in keys}
         if opt.get("save") and any(not v for v in values.values()):
             raise ValueError("Заполните все поля.")
+        for f in step.get("fields") or []:
+            if f.get("type") == "date" and values.get(f["key"]) and not DATE_RE.match(values[f["key"]]):
+                raise ValueError(f"«{f['label']}»: выберите дату в календаре.")
 
         saved = self.save_files(deal_id, task_id, opt.get("upload") or "other", files, role, files_dir, public_url)
         if values and opt.get("save"):
@@ -717,6 +720,11 @@ class Engine:
         body += f"\n\n**Ответ:** {opt['label']}" + (f"  \n**Причина:** {reason}" if reason else "")
         if note_md:
             body += "\n\n" + note_md
+        if opt.get("keep"):
+            # Не закрываем: человек продолжает (логист ищет машину), а руководитель получает уведомление о проблеме.
+            self.crm.update("tasks", task_id, {"bodyV2": {"markdown": body}})
+            return {"option": opt, "person": person, "title": task.get("title"), "branch": None, "deal": deal,
+                    "stage": stage_key, "wave": wave, "card": card, "forecast": "", "kept": True}
         self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {"markdown": body}})
         if opt.get("stage"):
             self.move(deal, opt["stage"], note)

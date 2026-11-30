@@ -13,23 +13,29 @@ roles:
   yulia:    {name: "Закупщик",            person: "Юлия",      gen: "Юлии",       agent: zakupka}
   zhenya:   {name: "Опердир",             person: "Женя",      gen: "Жени",       agent: rukovoditel}
   madina:   {name: "Финдир",              person: "Мадина",    gen: "Мадины",     agent: finance}
-  anara:    {name: "Бухгалтер, СНТ",      person: "Анара",     gen: "Анары",      agent: finance}
-  sveta:    {name: "Бухгалтер, договоры", person: "Светлана",  gen: "Светланы",   agent: logistika}
-  buh:      {name: "Бухгалтерия",         person: "Бухгалтерия", gen: "бухгалтерии", agent: finance}
+  anara:    {name: "Бухгалтер, СНТ",      person: "Анара",     gen: "Анары",      agent: anara}
+  sveta:    {name: "Бухгалтер, договоры", person: "Светлана",  gen: "Светланы",   agent: sveta}
+  buh:      {name: "Бухгалтерия",         person: "Бухгалтерия", gen: "бухгалтерии", agent: buh}
   ruslan:   {name: "Логист",              person: "Руслан",    gen: "Руслана",    agent: logistika}
   erkanat:  {name: "Приёмка",             person: "Ерканат",   gen: "Ерканата",   agent: priemka}
   alex:     {name: "Монтаж",              person: "Александр", gen: "Александра", agent: montazh}
-  sultan:   {name: "ПТО",                 person: "Султан",    gen: "Султана",    agent: montazh}
+  sultan:   {name: "ПТО",                 person: "Султан",    gen: "Султана",    agent: pto}
   lawyer:   {name: "Юрист",               person: "Юрист",     gen: "юриста",     agent: lawyer}
   igor:     {name: "БиОТ",                person: "Игорь",     gen: "Игоря",      agent: biot}
 
 agents:
+  # У каждого человека свой вход (замечание босса: «разделить их всех»). Ключ агента — ключ DIFY_KEY_<КЛЮЧ>;
+  # у новых ролей ассистента в Dify может не быть: карточки и кнопки работают через мост и без него.
   zakupka:     {title: "Агент закупки",           roles: [yulia]}
   manager:     {title: "Агент менеджера сделки",  roles: [manager]}
-  logistika:   {title: "Агент логистики",         roles: [ruslan, sveta]}
-  finance:     {title: "Агент финансов",          roles: [anara, buh, madina]}
+  logistika:   {title: "Агент логистики",         roles: [ruslan]}
+  sveta:       {title: "Договоры с перевозчиками", roles: [sveta]}
+  finance:     {title: "Финдир",                  roles: [madina]}
+  anara:       {title: "Бухгалтер, СНТ",          roles: [anara]}
+  buh:         {title: "Бухгалтерия",             roles: [buh]}
   priemka:     {title: "Агент приёмки",           roles: [erkanat]}
-  montazh:     {title: "Агент монтажа",           roles: [alex, sultan]}
+  montazh:     {title: "Агент монтажа",           roles: [alex]}
+  pto:         {title: "ПТО",                     roles: [sultan]}
   rukovoditel: {title: "Агент руководителя",      roles: [zhenya]}
   lawyer:      {title: "Юрист",                   roles: [lawyer]}
   biot:        {title: "БиОТ",                    roles: [igor]}
@@ -163,7 +169,7 @@ stages:
             - id: "1/20"
               title: "Вписать срок изготовления"
               ask: "{deal}: Юль, срок — из письма завода к счёту."
-              fields: [{key: productionDue, label: "Срок для сделки", hint: "например: 16 ноября, по письму завода к счёту №152"}]
+              fields: [{key: productionDue, label: "Срок для сделки", type: date}]
               options: [{label: "Записать", save: true, reply: "Срок записал: {productionDue:first}.", group: "Подпись и запуск"}]
         - {role: buh, card: "1б", when: needCustomerAdvance, blocking: false, task: "Найти оплату аванса в выписке, прикрепить платёжку, поставить отметку «Аванс оплачен».", rules: ["Менеджеру напрямую не пишет: только в сделке"], opts: advance_pay}
 
@@ -562,7 +568,8 @@ option_sets:
     - {label: "Ждём — в «Отложена»", reason: true, stage: OTLOZHENA}
   truck:
     - {label: "Машина найдена, комплект в сделке"}
-    - {label: "Машины пока нет", reason: true, then: truck_decide}
+    # Замечание босса: Жене — уведомление, а не задача; логист продолжает искать (задача остаётся у него).
+    - {label: "Машины пока нет", reason: true, keep: true, notify: zhenya}
   carrier:
     - {label: "Перевозчик проверен, договор подписан"}
     - {label: "Перевозчик не подписал договор", reason: true, then: carrier_push}

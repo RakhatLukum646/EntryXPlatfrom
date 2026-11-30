@@ -16,6 +16,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
@@ -102,20 +103,27 @@ def health() -> dict:
 def context(agent: str = "") -> str:
     """Живые данные для агента Dify: сделки и открытые задачи ролей агента. Без lock: Dify зовёт это, пока мост ждёт Dify."""
     roles = PROCESS["agents"].get(agent, {}).get("roles", [])
-    people = {f"[{PROCESS['roles'][r]['person']}]" for r in roles}
     # Первая строка-метка: флоу Dify по ней отправит следующее сообщение в мост как причину ответа.
     lines = [PENDING_MARK] if engine.store.pending(agent) else []
     lines.append("Сделки:")
     for deal in crm.list("opportunities"):
         d = slim_deal(deal)
         lines.append("- " + "; ".join(f"{k}: {v}" for k, v in d.items()))
-    lines.append("\nОткрытые задачи роли:" if people else "\nОткрытые задачи:")
-    for task in crm.open_tasks():
-        title = task.get("title") or ""
-        if task.get("status") == "DONE" or (people and not any(title.startswith(p) for p in people)):
-            continue
-        due = f" · срок {task['dueAt'][:10]}" if task.get("dueAt") else ""
-        lines.append(f"- {title}{due}")
+    # Задачи — из базы моста, с названием сделки и пометкой «держит этап / параллельно»: иначе модель
+    # видела «Сейчас шаг: Юлия» в сделке и отвечала «твоих задач нет», хотя параллельная задача была.
+    names = {d["id"]: d.get("name") or "сделка" for d in crm.list("opportunities")}
+    mine = [r for r in views.live_items(agent)] if roles else []
+    lines.append(f"\nОткрытые задачи пользователя (ВСЕ, включая параллельные): {len(mine)}." if roles else "\nОткрытые задачи:")
+    if roles and not mine:
+        lines.append("- нет")
+    for _, _, _, row, task, due_text, holds in mine:
+        kind = "держит этап" if holds else "параллельно, этап не держит"
+        lines.append(f"- {names.get(row[1], 'сделка')}: {task.get('title') or ''} · {kind}" + (f" · {due_text}" if due_text else ""))
+    if not roles:
+        for task in crm.open_tasks():
+            due = f" · срок {task['dueAt'][:10]}" if task.get("dueAt") else ""
+            lines.append(f"- {task.get('title') or ''}{due}")
+    lines.append("\nЕсли в списке выше есть задачи — у пользователя есть дела, даже если «Сейчас шаг» в сделке у другого человека.")
     return "\n".join(lines)
 
 
@@ -173,12 +181,24 @@ def history_api(agent: str, conversation_id: str = "", scope: str = "") -> dict:
         raise HTTPException(502, f"Dify недоступен: {exc}") from exc
 
 
+def local_answer(agent: str, query: str) -> Iterator[str]:
+    """Кнопка карточки или причина после неё — отвечает мост сам, без Dify: так кнопки работают у любой роли,
+    даже если ассистента в Dify у неё нет, и не тратят запрос к модели."""
+    with lock:
+        text = chat(agent, query)
+    yield webchat.sse({"event": "message", "answer": text})
+    yield webchat.sse({"event": "message_end"})
+
+
 @app.post("/api/chat")
 async def chat_api(request: Request) -> StreamingResponse:
     body = await request.json()
+    agent, query = body.get("agent", ""), (body.get("query") or "").strip()
+    if agent in PROCESS["agents"] and (query.startswith(COMMANDS) or engine.store.pending(agent)):
+        return StreamingResponse(local_answer(agent, query), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     return StreamingResponse(
-        webchat.stream(body.get("agent", ""), (body.get("query") or "").strip(), body.get("conversation_id") or "",
-                       body.get("scope") or ""),
+        webchat.stream(agent, query, body.get("conversation_id") or "", body.get("scope") or ""),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -207,7 +227,8 @@ async def answer_api(request: Request) -> dict:
         with lock:
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
                                 files, body.get("reason"), FILES_DIR, PUBLIC_URL)
-            engine.on_task_done(task_id)
+            if not res.get("kept"):  # «keep»: задача остаётся у человека, дальше ничего не открываем
+                engine.on_task_done(task_id)
             return res
 
     try:
