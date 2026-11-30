@@ -654,7 +654,7 @@ class Engine:
 
     def save_files(self, deal_id: str, task_id: str, kind: str, files: list[tuple[str, bytes]], role: str,
                    files_dir: Path | None, public_url: str) -> list[dict]:
-        """Файлы — в папку моста (data/files/<сделка>), запись в базе моста, заметка со ссылкой в сделке CRM."""
+        """Файлы — в папку моста (data/files/<сделка>) для приложения и во вкладку «Файлы» сделки в CRM."""
         saved = []
         for name, data in files:
             doc_id = os.urandom(8).hex()
@@ -664,11 +664,16 @@ class Engine:
             (folder / f"{doc_id}_{safe}").write_bytes(data)
             self.store.add_doc(doc_id, deal_id, task_id, kind, name, len(data), role)
             saved.append({"id": doc_id, "name": name, "size": len(data)})
-            self._deal_note(deal_id, kind, name, f"{public_url}/files/{doc_id}", role)
+            self._to_crm(deal_id, kind, name, data, f"{public_url}/files/{doc_id}", role)
         return saved
 
-    def _deal_note(self, deal_id: str, kind: str, name: str, url: str, role: str) -> None:
-        """Документ виден в самой сделке в CRM: заметка со ссылкой на файл (вкладка «Заметки» сделки)."""
+    def _to_crm(self, deal_id: str, kind: str, name: str, data: bytes, url: str, role: str) -> None:
+        """Файл — в сделку CRM (вкладка «Файлы»). Не вышло (лимит размера, старый Twenty) — заметка со ссылкой на мост."""
+        try:
+            self.crm.attach(name, data, deal_id)
+            return
+        except Exception as exc:
+            log.warning("deal %s: file %s not uploaded to CRM, leaving a note: %s", deal_id, name, exc)
         try:
             note = self.crm.create("notes", {
                 "title": f"{DOC_TYPES.get(kind, 'Документ')}: {name}"[:200],

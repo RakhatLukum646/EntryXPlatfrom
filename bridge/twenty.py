@@ -25,6 +25,8 @@ RETRIES_429 = 8
 PAGE = 200
 # Что держим в снимке: объект -> фильтр REST. Задачи — только открытые: закрытых со временем тысячи.
 SNAPSHOT = {"opportunities": None, "tasks": "status[neq]:DONE"}
+# Поле attachment.file стандартного приложения Twenty (одинаковое во всех рабочих пространствах).
+ATTACHMENT_FILE_FIELD = "20202020-15db-460e-8166-c7b5d87ad4be"
 
 
 class Twenty:
@@ -154,6 +156,30 @@ class Twenty:
         rec = self._unwrap(self._req("PATCH", f"/rest/{plural}/{record_id}", json=body))
         self._remember(plural, {**(rec or {}), "id": record_id}, body)
         return rec
+
+    # --- files ---------------------------------------------------------------
+    def _gql(self, query: str, variables: dict) -> dict:
+        res = self._req("POST", "/metadata", json={"query": query, "variables": variables})
+        if res.get("errors"):
+            raise RuntimeError(f"Twenty /metadata: {res['errors'][0].get('message')}")
+        return res["data"]
+
+    def attach(self, name: str, data: bytes, opportunity_id: str) -> dict:
+        """Файл — во вкладку «Файлы» сделки: createFileUpload → PUT байтов → completeFileUpload → attachment."""
+        target = self._gql(
+            "mutation($f:String!,$s:Float!,$u:String){createFileUpload(filename:$f,size:$s,fileFolder:FilesField,"
+            "fieldMetadataUniversalIdentifier:$u){fileId uploadUrl contentType}}",
+            {"f": name, "s": len(data), "u": ATTACHMENT_FILE_FIELD})["createFileUpload"]
+        url = httpx.URL(target["uploadUrl"])
+        if url.path.startswith("/file-upload/"):
+            # Ссылка строится от SERVER_URL Twenty, а из контейнера моста он может быть недоступен — идём по своему адресу.
+            url = self.http.base_url.copy_with(path=url.path, query=url.query)
+        r = httpx.put(url, content=data, headers={"Content-Type": target["contentType"]}, timeout=120)
+        if r.status_code >= 400:
+            raise RuntimeError(f"Twenty PUT file -> {r.status_code}: {r.text[:300]}")
+        self._gql("mutation($id:String!){completeFileUpload(fileId:$id){id}}", {"id": target["fileId"]})
+        return self.create("attachments", {"name": name, "targetOpportunityId": opportunity_id,
+                                           "file": [{"fileId": target["fileId"], "label": name}]})
 
     # --- metadata ------------------------------------------------------------
     def objects(self) -> list[dict]:
