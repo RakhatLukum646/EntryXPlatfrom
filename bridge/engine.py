@@ -627,16 +627,7 @@ class Engine:
         if opt.get("save") and any(not v for v in values.values()):
             raise ValueError("Заполните все поля.")
 
-        saved = []
-        for name, data in files:
-            doc_id = os.urandom(8).hex()
-            safe = re.sub(r"[^\w.\- ()«»№]+", "_", name)[-120:] or "file"
-            folder = (files_dir or Path("files")) / deal_id
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / f"{doc_id}_{safe}").write_bytes(data)
-            self.store.add_doc(doc_id, deal_id, task_id, opt.get("upload") or "other", name, len(data), role)
-            saved.append({"id": doc_id, "name": name, "size": len(data)})
-            self._deal_note(deal_id, opt.get("upload") or "", name, f"{public_url}/files/{doc_id}", role)
+        saved = self.save_files(deal_id, task_id, opt.get("upload") or "other", files, role, files_dir, public_url)
         if values and opt.get("save"):
             self.crm.update("opportunities", deal_id, values)
             deal = {**deal, **values}
@@ -660,6 +651,21 @@ class Engine:
                 "files": saved, "sign": opt.get("sign"), "reason": reason or "", "pri": idx == 0}
         self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"]}
+
+    def save_files(self, deal_id: str, task_id: str, kind: str, files: list[tuple[str, bytes]], role: str,
+                   files_dir: Path | None, public_url: str) -> list[dict]:
+        """Файлы — в папку моста (data/files/<сделка>), запись в базе моста, заметка со ссылкой в сделке CRM."""
+        saved = []
+        for name, data in files:
+            doc_id = os.urandom(8).hex()
+            safe = re.sub(r"[^\w.\- ()«»№]+", "_", name)[-120:] or "file"
+            folder = (files_dir or Path("files")) / deal_id
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{doc_id}_{safe}").write_bytes(data)
+            self.store.add_doc(doc_id, deal_id, task_id, kind, name, len(data), role)
+            saved.append({"id": doc_id, "name": name, "size": len(data)})
+            self._deal_note(deal_id, kind, name, f"{public_url}/files/{doc_id}", role)
+        return saved
 
     def _deal_note(self, deal_id: str, kind: str, name: str, url: str, role: str) -> None:
         """Документ виден в самой сделке в CRM: заметка со ссылкой на файл (вкладка «Заметки» сделки)."""

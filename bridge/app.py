@@ -218,6 +218,33 @@ async def answer_api(request: Request) -> dict:
             "fields": res["fields"]}
 
 
+@app.post("/api/docs")
+async def docs_api(request: Request) -> dict:
+    """Файл из чата сделки или из карточки старого вида: сохраняется в сделке, задача не закрывается."""
+    body = await request.json()
+    agent, deal_id, task_id = body.get("agent") or "", body.get("deal_id") or "", body.get("task_id") or ""
+    roles = PROCESS["agents"].get(agent, {}).get("roles", [])
+    row = engine.store.task_row(task_id) if task_id else None
+    if task_id and (not row or row[4] not in roles or row[1] != deal_id):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    mine = engine.store.db.execute(
+        f"select role from task where deal_id=? and role in ({','.join('?' * len(roles)) or 'null'})", (deal_id, *roles)
+    ).fetchone()
+    if not mine:
+        raise HTTPException(404, "Эта сделка не ваша: в ней нет ваших задач.")
+    files = []
+    for f in body.get("files") or []:
+        data = base64.b64decode(f.get("data") or "")
+        if len(data) > MAX_FILE:
+            raise HTTPException(413, f"Файл «{f.get('name')}» больше 25 МБ.")
+        files.append((f.get("name") or "file", data))
+    if not files:
+        raise HTTPException(400, "Нет файла.")
+    role = row[4] if row else mine[0]
+    saved = await run_in_threadpool(engine.save_files, deal_id, task_id, "other", files, role, FILES_DIR, PUBLIC_URL)
+    return {"ok": True, "files": saved}
+
+
 @app.get("/files/{doc_id}", include_in_schema=False)
 def file_api(doc_id: str) -> FileResponse:
     doc = engine.store.doc(doc_id)

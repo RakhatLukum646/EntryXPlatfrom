@@ -74,7 +74,7 @@ const S = {
   done: {},           // id задачи → {label, at}: ответили отсюда
   picked: {},         // id задачи → выбранный вариант (ждём, когда мост закроет задачу)
   draft: {}, busy: false, scroll: {},
-  docs: {},           // ЗАГЛУШКА (старые карточки): id задачи или сделки → [{name, size, at}]
+  sending: {},        // id задачи или сделки → файлы уходят в мост
   err: {},            // id задачи → почему ответ не принят («отметьте пункты», «загрузите файл»)
 };
 const meAgent = () => S.agents.find(a => a.key === S.agent) || {people: [], roles: [], title: ""};
@@ -235,13 +235,12 @@ function miniBar(i) {
   const ph = S.me ? S.me.phases : [];
   return `<div class="mbar">${ph.map((s, k) => `<i class="${k <= i ? "on" : ""}"></i>`).join("")}</div><div class="mbar-l">Фаза ${i + 1} из ${ph.length} · <b>${esc(ph[i] || "")}</b></div>`;
 }
-/* ---------- документы: ЗАГЛУШКА ----------
-   Кнопка и выбор файла настоящие, а сохранения пока нет: файл остаётся в браузере до перезагрузки.
-   Дальше: POST /api/docs (deal_id, task_id, тип документа, файл) → хранилище моста → задача требует файл. */
+/* ---------- документы ----------
+   Карточка нового вида: файл уходит вместе с ответом (POST /api/answer) и закрывает задачу.
+   Старая карточка и «+» в чате: файл сохраняется в сделке (POST /api/docs), задача остаётся открытой. */
 const DOC_RE = /прикреп|загруз|подгруз|документ|скан|фото|видео|акт\b|договор|доверенност|накладн|платёжк/i;
 const needsDoc = t => DOC_RE.test(t.title + " " + (t.body || "").slice(0, 400));
 const fsize = n => n < 1024 ? n + " Б" : n < 1048576 ? (n / 1024).toFixed(0) + " КБ" : (n / 1048576).toFixed(1).replace(".", ",") + " МБ";
-const docChip = d => `<span class="doc-chip">${ic("doc", 16)}<span class="doc-n">${esc(d.name)}</span><span class="doc-s">${esc(fsize(d.size))}</span></span>`;
 let docTarget = null; // {deal, task}
 function pickFiles(deal, task) {
   docTarget = {deal, task: task || ""};
@@ -254,16 +253,25 @@ function addDocs(files) {
     if (t) answer(t, docTarget.opt, files);
     docTarget = null; return;
   }
-  const {deal, task} = docTarget, now = Date.now();
-  const list = [...files].map(f => ({name: f.name, size: f.size, at: now}));
+  const {deal, task} = docTarget;
+  docTarget = null;
+  uploadDocs(deal, task, files);
+}
+async function uploadDocs(deal, task, files) {
   const k = task || deal;
-  (S.docs[k] = S.docs[k] || []).push(...list);
-  const c = S.chats[deal] = S.chats[deal] || {conv: "", list: [], loaded: false};
-  const t = task && S.seen[task];
-  c.list.push({from: "me", docs: list, task: t ? t.title : "", at: now, fresh: true});
-  S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
-  renderPhone();
-  toast(`${list.length === 1 ? "Документ прикреплён" : "Прикреплено документов: " + list.length}. <b>Пока не сохраняется</b> — хранилище подключим следующим шагом.`);
+  S.sending[k] = true; renderPhone();
+  try {
+    const body = {agent: S.agent, deal_id: deal, task_id: task || "", files: await Promise.all([...files].map(readB64))};
+    const r = await fetch("/api/docs", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
+    toast(d.files.length === 1 ? "Документ сохранён в сделке." : `Сохранено документов: ${d.files.length}.`);
+    S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
+  } catch (e) {
+    toast("Файл не сохранился: " + esc(e.message));
+  }
+  delete S.sending[k];
+  await loadMe(); renderPhone();
 }
 $("file").addEventListener("change", e => addDocs(e.target.files));
 
@@ -351,9 +359,9 @@ function taskHTML(t) {
     const open = S.draft["open:" + t.id];
     h += `<div class="tk-body${open ? "" : " clip"}">${mdHTML(t.body)}</div>${t.body.length > 260 ? `<button class="more" data-more="${t.id}">${open ? "Свернуть" : "Показать полностью"}</button>` : ""}`;
   }
-  const docs = S.docs[t.id] || [];
-  if (docs.length) h += `<div class="doc-list">${docs.map(docChip).join("")}<span class="hint">Пока не сохраняется — заглушка</span></div>`;
-  if (!d && needsDoc(t)) h += `<div class="btns"><button class="btn up" data-upload="${t.id}" data-deal="${t.deal_id}">${ic("up", 18)}${docs.length ? "Добавить ещё" : "Загрузить документ"}</button></div>`;
+  const pj = projectOf(t.deal_id), docs = ((pj && pj.uploads) || []).filter(x => x.task_id === t.id);
+  if (docs.length) h += `<div class="doc-list">${docs.map(docLink).join("")}</div>`;
+  if (!d && needsDoc(t)) h += `<div class="btns"><button class="btn up" data-upload="${t.id}" data-deal="${t.deal_id}"${S.sending[t.id] ? " disabled" : ""}>${ic("up", 18)}${S.sending[t.id] ? "Сохраняю…" : docs.length ? "Добавить ещё" : "Загрузить документ"}</button></div>`;
   if (!d) {
     const wait = S.picked[t.id];
     h += `<div class="btns">${t.options.map(o => `<button class="btn${o.pri ? " pri" : ""}" data-opt="${t.id}" data-q="${esc(o.cmd)}" data-l="${esc(o.label)}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}</div>`;
@@ -370,7 +378,6 @@ function messagesHTML(key) {
     else if (m.at && prev && m.at - prev >= 50 * 60000) out += `<div class="sep">${hm(m.at)}</div>`;
     if (m.at) prev = m.at;
     const a = m.fresh ? " in" : "";
-    if (m.from === "me" && m.docs) { out += `<div class="m me${a}"><div class="bub doc-bub">${m.task ? `<span class="doc-t">К задаче: ${esc(m.task)}</span>` : ""}${m.docs.map(docChip).join("")}<span class="doc-t">не сохранён · заглушка</span></div></div>`; return; }
     if (m.from === "me") { out += `<div class="m me${a}"><div class="bub">${esc(m.text)}</div></div>`; return; }
     let inner = m.text ? `<div class="md">${mdHTML(m.text)}</div>` : m.pending ? '<div class="typing" aria-label="Агент печатает"><i></i><i></i><i></i></div>' : "";
     if (m.err) inner += `<div class="err">Агент не ответил: ${esc(m.err)}</div><div class="btns"><button class="btn sm" data-retry="${esc(key)}">Повторить</button></div>`;
@@ -394,7 +401,8 @@ function pchatHTML() {
     const items = p.events.filter(e => ["stage", "problem", "held", "group"].includes(e.kind)).slice(-20).map(e => {
       const txt = e.kind === "stage" ? `<b>${esc(e.text)}</b>` : esc(e.text);
       return {at: new Date(e.at).getTime(), ev: 1, html: `<div class="m"><p class="jr${e.kind === "problem" ? " prob" : ""}">${e.kind === "problem" ? "⚠️ " : ""}${txt}</p></div>`};
-    }).concat((p.log || []).map(logHTML)).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
+    }).concat((p.log || []).map(logHTML)).concat((p.uploads || []).map(u => ({at: new Date(u.at).getTime(),
+      html: `<div class="m me"><div class="bub doc-bub">${u.task ? `<span class="doc-t">К задаче: ${esc(u.task)}</span>` : ""}${docLink(u)}<span class="doc-t">сохранён в сделке</span></div></div>`}))).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
     let prev = null;
     for (const it of items) {
       if (prev === null || ddiff(it.at, prev) !== 0) chat += `<div class="sep">${esc(relDay(it.at, now))}, ${hm(it.at)}</div>`;

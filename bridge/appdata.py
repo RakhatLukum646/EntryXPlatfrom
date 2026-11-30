@@ -139,6 +139,13 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     }
 
 
+def task_name(views: ChatViews, task_id: str) -> str:
+    """Название задачи по шагу процесса (без запроса в CRM): «К задаче: …» у файла."""
+    row = views.engine.store.task_row(task_id) if task_id else None
+    step = step_of(row) if row else None
+    return (step.get("title") or step["task"].split(".")[0]) if step else ""
+
+
 def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
     """Сделанные задачи нового вида: серая строка «СДЕЛАНО», ответ человека пузырём, ответ бота."""
     out = []
@@ -198,6 +205,9 @@ def me(views: ChatViews, agent: str) -> dict:
             "stage": STAGES[key]["label"], "phase": phase_of(key), "turn": turn_line(views, deal, roles),
             "events": [{"at": at, "kind": kind, "text": text} for at, kind, text in reversed(events)],
             "log": answers_of(views, deal, roles),
+            # Файлы, загруженные не ответом на карточку нового вида (чат, «+», старые карточки).
+            "uploads": [{**doc_out(d), "at": d["at"], "task_id": d["task_id"], "task": task_name(views, d["task_id"])}
+                        for d in views.engine.store.docs(deal["id"], "other")],
         })
     projects.sort(key=lambda p: p["name"])
     return {
