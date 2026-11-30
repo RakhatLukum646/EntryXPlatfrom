@@ -28,6 +28,9 @@ header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 20px
 header .sp{flex:1}
 .upd{font:12px var(--f-mono);color:var(--faint)}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.tabs{display:flex;gap:4px;background:var(--sunken);border-radius:10px;padding:3px}
+.tabs a{padding:5px 12px;border-radius:8px;color:var(--muted);font-weight:500}.tabs a:hover{text-decoration:none;color:var(--ink)}
+.tabs a[aria-current]{background:var(--surface);color:var(--ink)}
 main{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px;padding:16px 20px;align-items:start}
 @media (max-width:1100px){main{grid-template-columns:1fr}}
 main>section,aside{min-width:0}
@@ -70,8 +73,9 @@ aside h2{margin:0;font-size:18px}
 <body>
 <header>
   <div class="brand"><span class="logo">E</span><div><b>ENTRYX · трекер проектов</b><span>Где каждая сделка, на ком она и что дальше. Данные из CRM и процесса.</span></div></div>
+  <nav class="tabs"><a href="/tasks">Задачи</a><a href="/" aria-current="page">Проекты</a><a href="/app">Чат</a></nav>
   <div class="sp"></div>
-  <a href="http://localhost:3000/objects/opportunities" target="_blank" rel="noopener">Открыть CRM</a>
+  <a id="crm" href="#" target="_blank" rel="noopener">Открыть CRM</a>
   <span class="upd" id="upd">загрузка…</span>
 </header>
 <main>
@@ -133,6 +137,7 @@ function render(){ if (!DATA) return; kpi(); board(); detail(); }
 async function load(){
   try {
     const r = await fetch('/api/tracker'); DATA = await r.json();
+    document.getElementById('crm').href = DATA.crm_url + '/objects/opportunities';
     if (!SEL && DATA.deals.length) SEL = DATA.deals[0].id;
     document.getElementById('upd').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
     render();

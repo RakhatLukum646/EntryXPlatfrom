@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of
 from appdata import card_of, crew_options
 from chat_views import ChatViews
+from tracker import all_tasks
 
 
 class MemoryCRM:
@@ -62,6 +63,18 @@ class TargetFlowTests(unittest.TestCase):
 
     def find(self, screen):
         return next((r for r in self.open_rows() if step_of(r).get("id") == screen), None)
+
+    def test_all_tasks_lists_every_open_task_with_its_owner(self):
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        tasks = all_tasks(self.crm, self.engine)["tasks"]
+        self.assertTrue(tasks)
+        self.assertEqual({t["id"] for t in tasks}, set(self.store.open_task_ids()))
+        for item in tasks:
+            self.assertEqual(item["person"], PROCESS["roles"][item["role"]]["person"])
+            self.assertEqual(item["deal"], self.deal["name"])
+            self.assertTrue(item["title"])
+        self.crm.update("tasks", tasks[0]["id"], {"status": "DONE"})
+        self.assertNotIn(tasks[0]["id"], [t["id"] for t in all_tasks(self.crm, self.engine)["tasks"]])
 
     def answer(self, row, opt=0, overrides=None):
         step = step_of(row)

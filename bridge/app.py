@@ -34,7 +34,7 @@ from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
 )
 from inbox import hot_count, inbox  # noqa: E402
-from tracker import tracker  # noqa: E402
+from tracker import all_tasks, tracker  # noqa: E402
 from twenty import Twenty  # noqa: E402
 import appdata  # noqa: E402
 import webchat  # noqa: E402
@@ -210,6 +210,17 @@ def tracker_page() -> FileResponse:
 @app.get("/api/tracker")
 def tracker_api() -> dict:
     return tracker(crm, engine)
+
+
+@app.get("/tasks", include_in_schema=False)
+def tasks_page() -> FileResponse:
+    """Вкладка «Задачи»: все открытые задачи и на ком они сейчас."""
+    return FileResponse(Path(__file__).with_name("static") / "tasks.html")
+
+
+@app.get("/api/tasks")
+def tasks_api() -> dict:
+    return all_tasks(crm, engine)
 
 
 @app.get("/inbox", include_in_schema=False)

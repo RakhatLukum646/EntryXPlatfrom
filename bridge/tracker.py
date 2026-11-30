@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 
 from chat_views import clean_title
-from engine import PROCESS, STAGES, Engine
+from engine import PROCESS, STAGES, Engine, step_of
 from twenty import Twenty
 
 PHASES = PROCESS.get("phases", [])
 PHASE_OF = {key: i for i, ph in enumerate(PHASES) for key in ph["stages"]}
 SERVICE = {s["key"] for s in PROCESS["stages"] if s.get("service")}
 FINAL = "OPLACHENO"
+# Адрес Twenty для ссылок в браузере (TWENTY_URL — внутренний, по нему мост читает CRM).
+CRM_URL = (os.getenv("CRM_PUBLIC_URL") or "http://localhost:3000").rstrip("/")
 
 
 def _parse(ts: str | None) -> datetime | None:
@@ -83,12 +86,13 @@ def tracker(crm: Twenty, engine: Engine) -> dict:
             "now": now_items, "side": side_items, "next": nxt,
             "next_stage": STAGES[stage["next"]]["label"] if stage.get("next") else None,
             "events": [{"at": a, "kind": k, "text": t} for a, k, t in store.events(deal["id"])],
-            "crm_url": f"http://localhost:3000/object/opportunity/{deal['id']}",
+            "crm_url": f"{CRM_URL}/object/opportunity/{deal['id']}",
         })
     active = [d for d in deals_out if d["status"] not in ("closed", "service")]
     in_transit = [d for d in active if d["phase"] is not None and PHASES[d["phase"]]["name"] == "В пути"]
     return {
         "generated_at": now.isoformat(timespec="seconds"),
+        "crm_url": CRM_URL,
         "phases": [p["name"] for p in PHASES],
         "kpi": {
             "active": len(active),
@@ -100,3 +104,49 @@ def tracker(crm: Twenty, engine: Engine) -> dict:
         },
         "deals": deals_out,
     }
+
+
+def all_tasks(crm: Twenty, engine: Engine) -> dict:
+    """Страница «Задачи»: каждая открытая задача процесса и человек, на котором она сейчас."""
+    now = datetime.now(timezone.utc)
+    store = engine.store
+    deals = {d["id"]: d for d in crm.list("opportunities")}
+    rows = store.db.execute(
+        "select id, deal_id, stage, wave, role, card, blocking, spec, at from task where done=0"
+    ).fetchall()
+    out = []
+    for *row, created in rows:
+        task_id, deal_id, st, wv, role, card, blocking, _ = row
+        deal = deals.get(deal_id)
+        if not deal or deal.get("stage") not in STAGES or role not in PROCESS["roles"]:
+            continue
+        try:
+            task = crm.get("tasks", task_id)
+        except RuntimeError:
+            continue
+        if not task or task.get("status") == "DONE":
+            continue
+        step = step_of(tuple(row)) or {}
+        planned = None if engine.available(step, deal) else engine.available_on(step, deal)
+        due = _parse(task.get("dueAt"))
+        since = _parse(created)
+        if since and not since.tzinfo:
+            since = since.replace(tzinfo=timezone.utc)
+        _, wave, held = store.deal(deal_id)
+        out.append({
+            **_person(role), "id": task_id, "card": card,
+            "title": step.get("title") or clean_title(task.get("title")),
+            "deal_id": deal_id, "deal": deal.get("name"),
+            "stage_label": STAGES[st]["label"] if st in STAGES else st,
+            "holds": bool(blocking and st == deal["stage"] and wv == wave),
+            "held": held,
+            "planned": planned.isoformat() if planned else None,
+            "due": due.date().isoformat() if due else None,
+            "late": bool(not planned and due and due < now),
+            "days": max((now - since).days, 0) if since else None,
+            "crm_url": f"{CRM_URL}/object/opportunity/{deal_id}",
+        })
+    # Просроченные — сверху, запланированные на будущее — в конце, внутри — по сроку.
+    out.sort(key=lambda t: (not t["late"], bool(t["planned"]), t["due"] or "9999", t["deal"] or ""))
+    people = [{"role": role, "person": r["person"], "role_name": r["name"]} for role, r in PROCESS["roles"].items()]
+    return {"generated_at": now.isoformat(timespec="seconds"), "crm_url": CRM_URL, "people": people, "tasks": out}
