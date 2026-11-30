@@ -21,8 +21,8 @@ COLORS = ["gray", "blue", "sky", "turquoise", "green", "yellow", "orange", "red"
 
 def sync_kanban_columns(crm: Twenty, stage_field_id: str, values: list[str]) -> None:
     """Колонки канбана «по этапам» — отдельные viewGroups; после смены этапов их надо пересоздать."""
-    views = crm._unwrap(crm._req("GET", "/rest/metadata/views"))
-    groups = crm._unwrap(crm._req("GET", "/rest/metadata/viewGroups"))
+    views = crm.list("metadata/views")
+    groups = crm.list("metadata/viewGroups")
     for view in views:
         if view.get("type") != "KANBAN" or view.get("mainGroupByFieldMetadataId") != stage_field_id:
             continue
@@ -78,8 +78,8 @@ def main() -> None:
 
 def show_on_kanban(crm: Twenty, stage_field_id: str, field_ids: list[str]) -> None:
     """Поля бота («Сейчас на ком», «Дальше», «Статус процесса») — на карточке канбана по этапам, сразу под названием."""
-    views = crm._unwrap(crm._req("GET", "/rest/metadata/views"))
-    view_fields = crm._unwrap(crm._req("GET", "/rest/metadata/viewFields"))
+    views = crm.list("metadata/views")
+    view_fields = crm.list("metadata/viewFields")  # metadata is paginated too; later pages may contain our fields
     for view in views:
         if view.get("type") != "KANBAN" or view.get("mainGroupByFieldMetadataId") != stage_field_id:
             continue

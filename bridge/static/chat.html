@@ -17,7 +17,7 @@
   .m, .md, .tk-ask, .tk-body { min-width: 0; overflow-wrap: anywhere; }
   .fld-r input[type=date] { -webkit-appearance: none; appearance: none; min-height: 28px; }
   .cap.cap-done { margin-top: 8px; }
-  /* Прогресс сделки: полоска этапов у проекта и «Ход сделки» по нажатию на плашку шага. */
+  /* Прогресс сделки: полоска этапов у проекта и панель «Ход сделки». */
   .pbar { display: flex; gap: 2px; margin-top: 6px; }
   .pbar i { flex: 1; height: 4px; border-radius: 2px; background: var(--line); }
   .pbar i.done { background: var(--blue); }
@@ -369,12 +369,16 @@ const textOf = iso => { const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{
   return `${+m[3]} ${MON[+m[2] - 1]}${+m[1] !== new Date().getFullYear() ? " " + m[1] : ""}`; };
 const fieldInput = (t, f, wait) => f.type === "date"
   ? `<input type="date" data-k="fld:${t.id}:${esc(f.key)}" value="${esc(isoOf(fieldVal(t, f)))}"${wait ? " disabled" : ""}>`
-  : `<input data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
+  : `<input type="${f.type === "number" ? "number" : f.type === "time" ? "time" : "text"}"${f.type === "number" ? ` min="${f.min ?? 0}" step="any"` : ""} data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
-  const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : ""}`;
+  const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
   let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
   if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
+  if (t.type === "letter") h += '<span class="hint">Напишите сами по почте или в WhatsApp, затем нажмите «Отправлено».</span>';
+  if (t.crew_history) h += t.crews.length
+    ? `<div class="fcard"><span class="hint">По прошлым сделкам</span>${t.crews.map((c, i) => `<div><span>${esc(c.name)}<small> · ${esc(c.project)}</small></span><b>${esc(c.volume)} дверей · ${esc(c.rate)} ₸/дверь</b><button class="btn sm" data-crew="${t.id}" data-choice="${i}"${wait ? " disabled" : ""}>Выбрать</button></div>`).join("")}</div>`
+    : '<span class="hint">В завершённых сделках пока нет бригад с объёмами и ставками. Запишите выбранную бригаду ниже.</span>';
   if (t.docs.length) h += `<div class="doc-list">${t.docs.map(docLink).join("")}</div>`;
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${esc(i.value)}</b></div>`).join("")}</div>`;
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
@@ -386,7 +390,7 @@ function v5HTML(t) {
       <div class="btns"><button class="btn pri" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>Отправить</button><button class="btn" data-rsnx="${t.id}"${wait ? " disabled" : ""}>Отмена</button></div>`;
   } else {
     const up = t.opts.find(o => o.upload);
-    h += `<div class="btns">${t.opts.map(o => o.upload
+    h += `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить"
       ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
       : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
     if (up) h += '<span class="hint">или перетащите файл в чат</span>';
@@ -414,7 +418,7 @@ async function answer(t, i, files) {
   const o = t.opts[i];
   if (!o || S.picked[t.id]) return;
   const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: S.draft[`rsn:${t.id}:txt`] || ""};
-  for (const f of t.fields) body.fields[f.key] = f.type === "date" ? textOf(isoOf(fieldVal(t, f))) : fieldVal(t, f);
+  for (const f of t.fields) body.fields[f.key] = f.type === "date" ? isoOf(fieldVal(t, f)) : fieldVal(t, f);
   S.picked[t.id] = o.label; delete S.err[t.id]; renderPhone();
   try {
     if (files) body.files = await Promise.all([...files].map(readB64));
@@ -482,9 +486,9 @@ function composerHTML(key, placeholder) {
 function pchatHTML() {
   const p = projectOf(S.pid), now = Date.now();
   const name = p ? p.name : "Сделка";
-  const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div><button class="ib" data-go="achat" aria-label="Ассистент">${ic("chat", 22, 1.8)}</button></div>`;
+  const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div><button class="ib" data-progress="1" aria-label="Ход сделки" title="Ход сделки">${ic("panel", 22, 1.8)}</button><button class="ib" data-go="achat" aria-label="Ассистент">${ic("chat", 22, 1.8)}</button></div>`;
   const tm = p && p.turn ? p.turn.match(/^(Сейчас шаг[^:]*:)\s*(.*)$/) : null;
-  // Плашка шага открывает «Ход сделки»: этапы, кто уже сделал, у кого сейчас, кто дальше.
+  // Плашка шага прокручивает к своей задаче. Ход сделки доступен отдельной кнопкой в шапке.
   const progOpen = !!S.prog, label = p && p.turn ? p.turn : p ? (p.closed ? "Сделка завершена" : p.stage) : "";
   const turn = p ? `<button class="turn" data-prog="1" aria-expanded="${progOpen}">${ic("pin", 15)}<span>${tm ? `<b>${esc(tm[1])}</b> ${esc(tm[2])}` : `<b>${esc(label)}</b>`}</span><span class="tchev">${ic("chev", 16)}</span></button>${progOpen ? progHTML(p) : ""}` : "";
   let chat = "";
@@ -513,8 +517,12 @@ function pchatHTML() {
   // Закрытая отсюда старая карточка видна, пока её ответ не появился в ленте «Сделано».
   const inLog = new Set(((p && p.log) || []).map(a => a.task_id));
   const closed = Object.values(S.seen).filter(t => t.deal_id === S.pid && !t.v5 && !ids.has(t.id) && S.done[t.id] && !inLog.has(t.id));
-  chat += closed.concat(open).map(taskHTML).join("");
+  chat += closed.map(taskHTML).join("");
   chat += messagesHTML(S.pid);
+  if (p && p.scheduled && p.scheduled.length) chat += `<div class="m"><div class="fcard">${p.scheduled.map(t => `<div><span>Следующий шаг · ${esc(t.date)}</span><b>${esc(t.title)}</b></div>`).join("")}</div><span class="hint">В этот день задача появится на «Сегодня».</span></div>`;
+  // Keep the selected open task last, including after loading history and assistant replies.
+  const selected = S.draft["active:" + S.pid];
+  chat += open.filter(t => t.id !== selected).concat(open.filter(t => t.id === selected)).map(taskHTML).join("");
   const ph = /причин/i.test(lastBot(S.pid)) && /Отмена/.test(lastBot(S.pid)) ? "Напишите причину — запишу в сделку" : "Спросить по " + name;
   return `${head}${turn}<div class="body"><div class="chat">${chat}</div></div>${composerHTML(S.pid, ph)}`;
 }
@@ -693,12 +701,24 @@ document.addEventListener("click", e => {
   const ds = t.dataset;
   if (ds.pop) { S.pop = !S.pop; renderTop(); return; }
   if (ds.logout) { logout(); return; }
-  if (ds.prog) { S.prog = !S.prog; renderPhone(); return; }
+  if (ds.progress) { S.prog = !S.prog; renderPhone(); return; }
+  if (ds.prog) {
+    const own = tasksOf(S.pid), selected = S.draft["active:" + S.pid];
+    const task = own.find(t => t.id === selected) || own.find(t => t.holds) || own[0];
+    if (task) { S.draft["active:" + S.pid] = task.id; S.focus = task.id; S.focusLit = false; }
+    else { S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true}; S.key = ""; }
+    renderPhone(); return;
+  }
   if (ds.agent) { S.pop = false; pickAgent(ds.agent).then(() => go("today")); return; }
   if (S.pop) { S.pop = false; renderTop(); }
   if (ds.go) { go(ds.go); return; }
   if (ds.back) { go(S.scr === "pchat" && S.from === "notif" ? "notif" : "today"); return; }
-  if (ds.task) { const tk = S.me && S.me.tasks.find(x => x.id === ds.task); if (tk) { S.from = S.scr; S.focus = tk.id; go("pchat", tk.deal_id); } return; }
+  if (ds.task) { const tk = S.me && S.me.tasks.find(x => x.id === ds.task); if (tk) { S.from = S.scr; S.draft["active:" + tk.deal_id] = tk.id; S.focus = tk.id; go("pchat", tk.deal_id); } return; }
+  if (ds.crew) {
+    const task = S.me && S.me.tasks.find(x => x.id === ds.crew), crew = task && task.crews[+ds.choice];
+    if (crew) { for (const [key, value] of Object.entries({brigadeName: crew.name, brigadeVolume: crew.volume, brigadeRate: crew.rate})) S.draft[`fld:${task.id}:${key}`] = value; renderPhone(); }
+    return;
+  }
   if (ds.pid) { S.from = S.scr; go("pchat", ds.pid); return; }
   if (ds.ask) { go("achat"); send("a", ds.ask); return; }
   if (ds.more) { S.draft["open:" + ds.more] = !S.draft["open:" + ds.more]; renderPhone(); return; }

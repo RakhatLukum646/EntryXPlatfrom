@@ -87,11 +87,15 @@ def turn_line(views: ChatViews, deal: dict, roles: list[str] | None = None) -> s
     own = [r for r in rows if r[1] in (roles or [])]
     if own:
         task_id, role, card = own[0]
+        step = step_of(views.engine.store.task_row(task_id)) or {}
+        scheduled = views.engine.available_on(step, deal) if not views.engine.available(step, deal) else None
         try:
             title = clean_title(views.crm.get("tasks", task_id).get("title"))
         except RuntimeError:
             title = f"карточка {card}"
         r = PROCESS["roles"][role]
+        if scheduled:
+            return f"Следующий шаг {r.get('gen') or r['person']} {scheduled.strftime('%d.%m')}: {title[:1].lower() + title[1:]}"
         return f"Сейчас шаг {r.get('gen') or r['person']}: {title[:1].lower() + title[1:]}"
     parts = []
     for task_id, role, card in rows[:3]:
@@ -105,6 +109,30 @@ def turn_line(views: ChatViews, deal: dict, roles: list[str] | None = None) -> s
 
 def doc_out(d: dict) -> dict:
     return {"id": d["id"], "name": d["name"], "size": d["size"], "kind": DOC_TYPES.get(d["kind"], d["kind"])}
+
+
+def crew_options(deal: dict, history: list[dict]) -> list[dict]:
+    """Suggest up to three actual crews, preferring comparable completed volumes."""
+    def number(value):
+        try:
+            return float(str(value or "").replace(" ", "").replace(",", "."))
+        except ValueError:
+            return 0
+
+    volume = number(deal.get("doorsCount"))
+    candidates = []
+    for previous in history:
+        name = str(previous.get("brigadeName") or "").strip()
+        size, rate = number(previous.get("brigadeVolume")), number(previous.get("brigadeRate"))
+        if previous.get("id") == deal.get("id") or previous.get("stage") != "OPLACHENO" or not name or size <= 0 or rate <= 0:
+            continue
+        candidates.append({"name": name, "volume": previous["brigadeVolume"], "rate": previous["brigadeRate"],
+                           "project": short_name(previous.get("name")), "distance": abs(size - volume) if volume else 0})
+    candidates.sort(key=lambda c: (c["distance"], c["name"]))
+    unique = {}
+    for candidate in candidates:
+        unique.setdefault(candidate["name"].casefold(), candidate)
+    return list(unique.values())[:3]
 
 
 def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
@@ -124,6 +152,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "v5": True,
         "head": step.get("head") or f"Шаг {row[5]}",
         "title": step["title"],
+        "type": step.get("type", "act"),
         "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
         "checks": checks_of(step, deal),
         "fields": [{**f, "type": f.get("type") or "text", "value": deal.get(f["key"]) or ""} for f in step.get("fields") or []],
@@ -133,10 +162,12 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
         "info": [{"label": i["label"], "value": v} for i in step.get("info") or []
                  if (v := fill(i["value"], deal))],
+        "crew_history": bool(step.get("crew_history")),
+        "crews": crew_options(deal, views.crm.list("opportunities")) if step.get("crew_history") else [],
         "open": step.get("open") or ("Открыть" if any(o.get("sign") for o in opts) else ""),
         "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
-                  "pri": i == 0 and not o.get("upload")} for i, o in enumerate(opts)],
+                  "pri": i == 0 and o["label"] != "Загрузить"} for i, o in enumerate(opts)],
     }
 
 
@@ -160,7 +191,7 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
             "head": step.get("head") or (f"Шаг {step['card']}" if step.get("card") else ""),
             "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
             "label": a["label"], "reply": a["reply"], "files": a["data"].get("files") or [],
-            "fields": [{"label": f["label"], "value": a["data"].get("fields", {}).get(f["key"], "")}
+            "fields": [{"label": f["label"], "value": fill("{" + f["key"] + "}", a["data"].get("fields", {})) or ""}
                        for f in step.get("fields") or [] if a["data"].get("fields", {}).get(f["key"])],
             "reason": a["data"].get("reason") or "", "checks": a["data"].get("checks") or [],
             # «Подписано. Дальше — подпись Жени. · Юлия ✓ · Женя»: кто уже подписал этот документ.
@@ -258,6 +289,11 @@ def me(views: ChatViews, agent: str) -> dict:
         events = views.engine.store.db.execute(
             "select at, kind, text from event where deal_id=? order by id desc limit 40", (deal["id"],)
         ).fetchall()
+        scheduled = []
+        for row in views.open_rows(agent):
+            step = step_of(row) or {}
+            if row[1] == deal["id"] and not views.engine.available(step, deal):
+                scheduled.append({"title": step_title(step), "date": views.engine.available_on(step, deal).strftime('%d.%m.%Y')})
         projects.append({
             "id": deal["id"], "name": short_name(deal.get("name")), "full": deal.get("name") or "",
             # «Завершённые» на главной: оплаченные и отменённые — отдельным разделом под «Моими проектами».
@@ -269,6 +305,7 @@ def me(views: ChatViews, agent: str) -> dict:
             "moves": moves_of(views, deal["id"]),
             "progress": progress_of(views, deal),
             "log": answers_of(views, deal, roles),
+            "scheduled": scheduled,
             # Файлы, загруженные не ответом на карточку нового вида (чат, «+», старые карточки).
             "uploads": [{**doc_out(d), "at": d["at"], "task_id": d["task_id"], "task": task_name(views, d["task_id"])}
                         for d in views.engine.store.docs(deal["id"], "other")],

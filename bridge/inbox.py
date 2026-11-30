@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from chat_views import clean_title
-from engine import PROCESS, STAGES, Engine
+from engine import PROCESS, STAGES, Engine, step_of
 from twenty import Twenty
 
 ESC = PROCESS.get("escalation", {})
@@ -48,6 +48,8 @@ def inbox(crm: Twenty, engine: Engine, agent: str) -> dict:
     for task_id, deal_id, role, card in db.execute("select id, deal_id, role, card from task where done=0"):
         task = tasks.get(task_id)
         if not task or task.get("status") == "DONE" or deal_id not in deals:
+            continue
+        if not engine.available(step_of(engine.store.task_row(task_id)) or {}, deals[deal_id]):
             continue
         if role in roles:
             open_mine.setdefault(deal_id, []).append(clean_title(task.get("title"))[:40])

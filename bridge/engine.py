@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -66,6 +67,24 @@ def spawned(step: dict) -> list[dict]:
 
 # Дата из календаря карточки: «20 ноября» или «20 ноября 2027».
 DATE_RE = re.compile(r"^\d{1,2} (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)( \d{4})?$")
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+BUSINESS_TZ = timezone(timedelta(hours=5))
+
+
+def calendar_date(value: str) -> str:
+    """Store ISO dates; accept old Russian dates while migrating existing deals."""
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return datetime.strptime(value, "%Y-%m-%d").date().isoformat()
+        if DATE_RE.fullmatch(value):
+            parts = value.split()
+            return datetime(int(parts[2]) if len(parts) == 3 else datetime.now().year,
+                            MONTHS.index(parts[1]) + 1, int(parts[0])).date().isoformat()
+    except ValueError:
+        pass
+    raise ValueError("Выберите существующую дату в календаре.")
+
+
 PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?(?:\|([^}]*))?\}")
 
 
@@ -86,6 +105,12 @@ def fill(text: str, deal: dict) -> str | None:
                 return m.group(3)
             missing = True
             return ""
+        if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            try:
+                d = datetime.strptime(v, "%Y-%m-%d")
+                v = f"{d.day} {MONTHS[d.month - 1]}" + (f" {d.year}" if d.year != datetime.now().year else "")
+            except ValueError:
+                pass
         return str(v).split(",")[0].strip() if m.group(2) else str(v)
 
     out = PLACEHOLDER.sub(sub, text or "")
@@ -357,6 +382,20 @@ def options_of(step: dict | None) -> list[dict]:
     return step.get("options") or OPTION_SETS.get(step.get("opts"), DEFAULT_OPTIONS)
 
 
+def process_steps(step: dict):
+    """Resolve inherited roles and flat chains exactly as task completion does."""
+    yield step
+    for item in spawned(step):
+        yield from process_steps(item)
+    nxt = chain_next(step)
+    if nxt:
+        yield from process_steps(nxt)
+
+
+STEP_CATALOG = {step["id"]: step for stage in STAGES.values() for wave in stage.get("waves", [])
+                for root in wave for step in process_steps(root) if step.get("id")}
+
+
 def step_of(row: tuple) -> dict | None:
     """Шаг процесса задачи: из сохранённого JSON, а для старых задач — поиском по этапу, роли и карточке."""
     _, _, stage, wave, role, card, _, spec = row
@@ -386,11 +425,27 @@ class Engine:
     def needed(self, deal: dict, item: dict) -> bool:
         return self.flag(deal, item.get("when"))
 
+    @staticmethod
+    def available_on(step: dict, deal: dict):
+        value = deal.get(step.get("available_field"))
+        if not value:
+            return None
+        try:
+            return datetime.fromisoformat(calendar_date(str(value))).date() + timedelta(days=step.get("available_days", 0))
+        except ValueError:
+            return None
+
+    def available(self, step: dict, deal: dict) -> bool:
+        day = self.available_on(step, deal)
+        return day is None or day <= datetime.now(BUSINESS_TZ).date()
+
     # --- entry points --------------------------------------------------------
     def on_deal(self, deal: dict) -> None:
         stage_key = deal.get("stage")
         if stage_key not in STAGES:
             return
+        if not STAGES[stage_key].get("service") and stage_key != "OPLACHENO":
+            self.repair_continuations(deal)
         known_stage, wave, held = self.store.deal(deal["id"])
         if known_stage != stage_key:
             log.info("deal %s: stage %s -> %s", deal.get("name"), known_stage, stage_key)
@@ -404,6 +459,23 @@ class Engine:
             self.try_advance(deal, stage_key)
         else:
             self.heal(deal, stage_key, wave)
+
+    def repair_continuations(self, deal: dict) -> None:
+        """Retry missing handoffs, including parallel chains from an earlier stage."""
+        rows = self.store.db.execute(
+            "select rowid, stage, wave, spec, done from task where deal_id=? order by rowid", (deal["id"],)
+        ).fetchall()
+        recorded = [(seq, json.loads(spec or "{}").get("id")) for seq, _, _, spec, _ in rows]
+        for seq, stage, wave, spec, done in rows:
+            if not done or stage not in STAGES:
+                continue
+            step = json.loads(spec or "{}")
+            nxt = chain_next(step)
+            for child in ([nxt] if nxt else []) + spawned(step):
+                screen = child.get("id")
+                if screen and self.needed(deal, child) and not any(n > seq and key == screen for n, key in recorded):
+                    self.create_tasks(deal, STAGES[stage], wave, [child])
+                    recorded.append((seq + 0.5, screen))
 
     def heal(self, deal: dict, stage_key: str, wave: int) -> None:
         """Волна открыта, а задач нет: создание упало (Twenty или сеть не ответили). Досоздаём недостающие.
@@ -461,6 +533,9 @@ class Engine:
             deal = self.crm.get("opportunities", deal_id)
             self.create_tasks(deal, STAGES[stage_key], wave, more)
         if known_stage != stage_key or current_wave != wave:
+            if known_stage in STAGES:
+                # A parallel task may release a gate (SNT or original invoices) right now.
+                self.on_deal(self.crm.get("opportunities", deal_id))
             return  # закрыли неблокирующую задачу прошлого этапа
         if any(s.get("blocking", True) for s in more):
             return
@@ -546,14 +621,29 @@ class Engine:
         rows = self.store.db.execute(
             "select id, deal_id, stage, wave, role, card, blocking, spec from task where done=0").fetchall()
         groups: dict[tuple, list[str]] = {}
-        for task_id, deal_id, stage_key, wave, _, card, _, spec in rows:
+        refreshed = 0
+        for task_id, deal_id, stage_key, wave, role, card, _, spec in rows:
             step = json.loads(spec) if spec else {}
+            current = STEP_CATALOG.get("5/2" if step.get("id") == "5/3" else step.get("id"))
+            if current and current != step and not step.get("branch"):
+                # Refresh open cards in place, including their remaining chains. Completed history stays intact.
+                self.store.db.execute("update task set spec=? where id=?", (json.dumps(current, ensure_ascii=False), task_id))
+                refreshed += 1
             if step.get("title") or step.get("branch") or stage_key not in STAGES:
                 continue
             waves = STAGES[stage_key].get("waves") or []
-            if wave < len(waves) and any(s.get("title") and s["card"] == card for s in waves[wave]):
-                groups.setdefault((deal_id, stage_key, wave, card), []).append(task_id)
-        for (deal_id, stage_key, wave, card), ids in groups.items():
+            if wave < len(waves) and any(s.get("title") and s["card"] == card and s["role"] == role for s in waves[wave]):
+                groups.setdefault((deal_id, stage_key, wave, role, card), []).append(task_id)
+            else:
+                legacy = {("POGRUZKA", "anara"): "5/19", ("V_PUTI", "anara"): "7/1",
+                          ("PODGOTOVKA", "yulia"): "4/7", ("GRANICA", "buh"): "9/2",
+                          ("NAKLADNYE", "buh"): "12/4", ("OZHIDAET_OPLATU", "buh"): "13/7"}
+                screen = legacy.get((stage_key, role))
+                if screen:
+                    groups.setdefault((deal_id, stage_key, wave, role, card, screen), []).append(task_id)
+        self.store.db.commit()
+        for group, ids in groups.items():
+            deal_id, stage_key, wave, role, card, *screen = group
             known, _, _ = self.store.deal(deal_id)
             if known not in STAGES or STAGES[known].get("service"):
                 continue  # отложенную или отменённую сделку не будим
@@ -564,12 +654,12 @@ class Engine:
                     "markdown": body + "\n\n**Заменена карточкой нового вида** — ответ в приложении Entryx."}})
                 self.store.mark_done(task_id)  # без on_task_done: это не ответ человека, процесс не двигаем
             deal = self.crm.get("opportunities", deal_id)
-            steps = [s for s in STAGES[stage_key]["waves"][wave] if s.get("title") and s["card"] == card
+            steps = [STEP_CATALOG[screen[0]]] if screen else [s for s in STAGES[stage_key]["waves"][wave] if s.get("title") and s["card"] == card and s["role"] == role
                      and self.needed(deal, s)]
             self.create_tasks(deal, STAGES[stage_key], wave, steps)
             self.store.log(deal_id, "info", f"Карточка {card} переведена на новый вид")
             log.info("deal %s: upgraded %d old tasks at %s/%s card %s", deal_id, len(ids), stage_key, wave, card)
-        return len(groups)
+        return len(groups) + refreshed
 
     def create_tasks(self, deal: dict, stage: dict, wave: int, steps: list[dict]) -> None:
         by_role: dict[str, list[dict]] = {}
@@ -623,6 +713,13 @@ class Engine:
             payload["assigneeId"] = member
         if step.get("due_days"):
             payload["dueAt"] = (datetime.now(timezone.utc) + timedelta(days=step["due_days"])).isoformat()
+        due = deal.get(step.get("due_field"))
+        if due:
+            try:
+                due_day = datetime.fromisoformat(calendar_date(str(due))) + timedelta(days=step.get("due_offset", 0))
+                payload["dueAt"] = due_day.replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
+            except ValueError:
+                pass
         task = self.crm.create("tasks", payload)
         self.crm.create("taskTargets", {"taskId": task["id"], "targetOpportunityId": deal["id"]})
         self.store.add_task(task["id"], deal["id"], stage["key"], wave, step, payload.get("dueAt"))
@@ -649,6 +746,8 @@ class Engine:
             raise ValueError("Нет такой кнопки.")
         opt = opts[idx]
         deal = self.crm.get("opportunities", deal_id) or {}
+        if not self.available(step, deal):
+            raise ValueError(f"Эта задача запланирована на {self.available_on(step, deal).strftime('%d.%m.%Y')}.")
         problem = bool(opt.get("then") or opt.get("reason") or opt.get("stage"))
         files, fields, checks = files or [], fields or {}, checks or []
         if opt.get("reason") and not (reason or "").strip():
@@ -659,11 +758,27 @@ class Engine:
             raise ValueError("Загрузите файл: без него задачу не закрыть.")
         keys = [f["key"] for f in step.get("fields") or []]
         values = {k: str(fields.get(k, deal.get(k)) or "").strip() for k in keys}
-        if opt.get("save") and any(not v for v in values.values()):
+        if opt.get("save") and any(not values[f["key"]] for f in step.get("fields") or [] if f.get("required", True)):
             raise ValueError("Заполните все поля.")
         for f in step.get("fields") or []:
-            if f.get("type") == "date" and values.get(f["key"]) and not DATE_RE.match(values[f["key"]]):
-                raise ValueError(f"«{f['label']}»: выберите дату в календаре.")
+            value = values.get(f["key"])
+            if not value or not opt.get("save"):
+                continue
+            if f.get("type") == "date":
+                values[f["key"]] = calendar_date(value)
+            if f.get("type") == "time":
+                try:
+                    datetime.strptime(value, "%H:%M")
+                except ValueError as exc:
+                    raise ValueError(f"«{f['label']}»: укажите время в формате ЧЧ:ММ.") from exc
+            if f.get("type") == "number":
+                try:
+                    number = float(value.replace(" ", "").replace(",", "."))
+                except ValueError:
+                    number = float("nan")
+                if not math.isfinite(number) or number < f.get("min", 0):
+                    raise ValueError(f"«{f['label']}»: укажите число не меньше {f.get('min', 0)}.")
+                values[f["key"]] = str(int(number)) if number.is_integer() else str(number)
 
         saved = self.save_files(deal_id, task_id, opt.get("upload") or "other", files, role, files_dir, public_url)
         if values and opt.get("save"):
@@ -685,13 +800,17 @@ class Engine:
             lines.append(f"**Подписал(а):** {PROCESS['roles'][role]['person']}")
         res = self.apply_option(task_id, idx, reason, "\n\n".join(lines))
         reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
+        nxt = chain_next(step)
+        if nxt and not opt.get("keep") and not self.available(nxt, deal):
+            reply += f" Следующий шаг: {nxt['title']} — {self.available_on(nxt, deal).strftime('%d.%m.%Y')}. Задача появится на «Сегодня»."
         if not reply and opt.get("then") in PROCESS.get("branches", {}):
             # Проблемная кнопка без своего текста: человек видит, кому ушла задача, а не пустой ответ.
             br = PROCESS["branches"][opt["then"]]
             reply = f"Записал. Задача — {PROCESS['roles'][br['role']]['person']}: {br['task'].split('.')[0]}."
         data = {"checks": checks, "fields": {k: v for k, v in values.items() if opt.get("save")},
                 "files": saved, "sign": opt.get("sign"), "reason": reason or "", "pri": idx == 0}
-        self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
+        if not res.get("kept"):
+            self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"]}
 
     def save_files(self, deal_id: str, task_id: str, kind: str, files: list[tuple[str, bytes]], role: str,

@@ -110,6 +110,8 @@ class ChatViews:
         """Открытые задачи агента: сначала горящие, потом держащие переход."""
         items = []
         for row in self.open_rows(agent):
+            if not self.engine.available(step_of(row) or {}, self.crm.get("opportunities", row[1]) or {}):
+                continue
             try:
                 task = self.crm.get("tasks", row[0])
             except RuntimeError:
@@ -214,8 +216,9 @@ class ChatViews:
             need = "файл" if opt.get("upload") else "заполнить поля карточки"
             return (f"Эту задачу закрывают в приложении: нужен {need}. "
                     f"[Открыть карточку]({PUBLIC_URL}/app?agent={agent}#deal={row[1]})\n\n{self.menu(agent)}")
-        res = self.engine.apply_option(row[0], idx, reason)
-        self.kick_sync()
+        res = self.engine.answer(row[0], idx, reason=reason)
+        if not res.get("kept"):
+            self.engine.on_task_done(row[0])
         opt, title = res["option"], clean_title(res["title"])
         if res.get("kept"):
             who = PROCESS["roles"][opt["notify"]]["person"] if opt.get("notify") in PROCESS["roles"] else ""
@@ -236,9 +239,6 @@ class ChatViews:
             out.append(f"Сделка переведена в «{STAGES[opt['stage']]['label']}». Новые задачи по ней не создаются.")
         if res["forecast"]:
             out.append(res["forecast"])
-        # Ответ на карточку старого вида — в ленту сделки «Сделано», как у карточек нового вида.
-        self.engine.store.save_answer(row[0], row[1], row[4], opt["label"], " ".join(out[1:]).replace("**", ""),
-                                      {"reason": reason or "", "pri": idx == 0})
         out.append("\n" + self.menu(agent))
         return "\n".join(out)
 

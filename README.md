@@ -11,7 +11,7 @@
 | Twenty CRM v2.57.1 | `crm/` | http://localhost:3000 |
 | Dify 1.20.0 (агенты ролей) | `dify/` | http://localhost |
 | Процесс: этапы, роли, шаги, варианты ответа | `process/stages.yaml` | — |
-| 7 агентов в формате Dify DSL | `dify-apps/*.yml` | — |
+| 13 агентов в формате Dify DSL | `dify-apps/*.yml` | — |
 
 ```
 Twenty CRM (сделка, этап, задачи) ⇄ мост (движок процесса) ⇄ Dify (агент роли) ⇄ чат Entryx
@@ -47,7 +47,7 @@ cd EntryXPlatfrom
 1. Создаёт `.env` для Dify, Twenty и моста со случайными паролями и ключами, пароль администратора Dify — в `.secrets/local-accounts.env`.
 2. Ставит Python-зависимости в `.venv`.
 3. Поднимает Dify и Twenty в Docker.
-4. Dify: создаёт администратора, ставит плагин Gemini, импортирует и публикует 7 агентов, пишет их ключи в `bridge/.env`.
+4. Dify: создаёт администратора, ставит плагин Gemini, импортирует и публикует 13 агентов, пишет их ключи в `bridge/.env`.
 5. Twenty: **один раз вручную** — регистрация и API-ключ (скрипт откроет браузер и попросит вставить ключ). Потом сам настраивает воронку из 13 этапов, флаги и поля сделки.
 6. Собирает и запускает мост.
 
@@ -111,7 +111,7 @@ location / {
 | Остановить всё | `docker compose down` в папках `bridge`, `crm`, `dify` |
 | Запустить снова | `docker compose up -d` в папках `dify`, `crm`, `bridge` (или ещё раз `install.ps1`) |
 | Поправили `process/stages.yaml` | `docker compose restart` в `bridge` |
-| Поменялись шаги или правила агентов | `.venv\Scripts\python tools\gen_dify_apps.py`, затем `.venv\Scripts\python tools\dify_setup.py --overwrite`, затем `docker compose up -d --force-recreate` в `bridge` |
+| Поменялись карточки или порядок шагов | `docker compose restart` в `bridge`; существующие агенты Dify и их ключи сохраняются |
 | Поправили страницы чата | ничего: `bridge/static` подключён к контейнеру напрямую, обновите страницу |
 | Журнал моста | `docker compose logs -f` в `bridge` |
 
@@ -119,5 +119,6 @@ location / {
 
 ## Подробнее
 
+- [Целевой процесс и проверка интеграции](docs/target-flow.md): карточки, поля CRM, порядок передачи задач и обновление установки.
 - [Как устроен процесс](docs/process.md): этапы, волны задач, варианты ответа, проблемные ветки, уведомления, веб-чат.
 - `dify/` — docker-часть Dify 1.20.0 без изменений (лицензия Dify — `dify/LICENSE`) плюс `docker-compose.override.yaml` от Entryx: агенты ходят к мосту на `host.docker.internal`.

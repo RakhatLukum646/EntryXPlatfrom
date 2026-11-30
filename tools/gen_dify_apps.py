@@ -78,11 +78,22 @@ INTENTS = [
 # ---------- знания из процесса ----------------------------------------------------------
 
 def agent_steps(process: dict, roles: list[str]) -> list[tuple[dict, dict]]:
+    def expand(step):
+        step = {**step, "task": step.get("task") or step.get("title", "")}
+        yield step
+        inherited = {k: step[k] for k in ("role", "card", "head", "blocking") if k in step}
+        for child in step.get("spawn", []):
+            yield from expand({**inherited, **child})
+        chain = step.get("chain") or []
+        if chain:
+            yield from expand({**inherited, **chain[0], "chain": chain[1:]})
+
     return [
         (stage, step)
         for stage in process["stages"]
         for wave in stage.get("waves", [])
-        for step in wave
+        for root in wave
+        for step in expand(root)
         if step["role"] in roles
     ]
 
@@ -375,7 +386,7 @@ def build_app(process: dict, agent_key: str, provider: str, model_name: str) -> 
         },
         "dependencies": [],
         "kind": "app",
-        "version": "0.6.0",
+        "version": "0.7.0",
         "workflow": {
             "conversation_variables": [], "environment_variables": [],
             "features": {

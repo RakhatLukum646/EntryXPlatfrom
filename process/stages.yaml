@@ -48,6 +48,8 @@ flags:
   biGroup:             "Заказчик BI Group (стандарты)"
   techDoors:           "Технические двери"
   moneyReady:          "Объект: готовы платить, деньги есть"
+  sntIssued: "СНТ выставлена, номер записан"
+  originalsReceived: "Оригиналы накладных в бухгалтерии"
   hasDefect:           "Брак или недостача при разгрузке"
 
 # Текстовые поля сделки, которые заполняют люди и бот.
@@ -65,6 +67,26 @@ fields:
   productionDue: "Срок изготовления (от завода)"
   factoryAdvanceDue: "Аванс заводу: оплатить до"
 
+  brigadeName: "Бригада"
+  brigadeVolume: "Объём, дверей"
+  brigadeRate: "Ставка за дверь, ₸"
+  pickupAddress: "Откуда"
+  cargoDescription: "Груз"
+  truckCount: "Машин"
+  orderNumber: "Заказ"
+  invoiceNumber: "Номер счёта"
+  carrierName: "Перевозчик"
+  transportCost: "Стоимость перевозки, ₸"
+  driverName: "Водитель"
+  truckNumber: "Машина и номер"
+  transportRoute: "Маршрут"
+  positionsCount: "Позиций"
+  sntNumber: "Номер СНТ"
+  borderPoint: "Пункт пропуска"
+  loadersCost: "Цена грузчиков, ₸"
+  order1c: "Номер заказа 1С"
+  arrivalTime: "Время прибытия"
+
 # Документы сделки: какой файл загрузили в задаче (`upload: <ключ>`) и что открывает кнопка «Открыть» (`docs`).
 doc_types:
   contract:   "Договор с заказчиком"
@@ -80,6 +102,19 @@ doc_types:
   biot_docs: "Открывающие документы БиОТ"
   site_act: "Акт готовности объекта"
   gpr: "ГПР монтажа"
+
+  truck_docs: "Загрузить документы машины и водителя"
+  driver_poa: "Сделать доверенность на водителя"
+  carrier_contract: "Загрузить договор, подписанный перевозчиком"
+  factory_scans: "Сканы погрузки завода"
+  dispatch_invoice: "Загрузить накладную на вывоз"
+  customer_poa: "Загрузить доверенность заказчика"
+  border_queue: "Загрузить скрин очереди на границу"
+  sales_invoices: "Загрузить накладные"
+  storage_video: "Снять видео хранения"
+  acceptance_act: "Загрузить акт приёма-передачи"
+  signed_invoices: "Подписать накладные у заказчика"
+  customer_payment: "Загрузить платёжку заказчика"
 
 # Уведомления (страница «🔔 Уведомления» из чата): напоминание исполнителю за `remind_days` до срока и в день срока;
 # задача просрочена на `after_days` и больше — эскалация роли `to`. Сделка стоит на шлюзе — тоже эскалация.
@@ -208,7 +243,7 @@ stages:
               title: "Ответ завода на «Готов к запуску»"
               ask: "{deal}: Юль, что завод ответил на «Готов к запуску»? Если просит аванс — прикрепи его счёт."
               options:
-                - {label: "Аванса нет", reply: "Записал.", group: ["На изготовлении", "Старт подготовки монтажа"]}
+                - {label: "Готов к запуску", set: {needFactoryAdvance: false}, reply: "Записал.", group: ["На изготовлении", "Старт подготовки монтажа"]}
                 - {label: "Нужен аванс — прикрепить счёт", upload: factory_invoice, set: {needFactoryAdvance: true}, reply: "Записал.", group: "Аванс заводу"}
 
   - key: AVANS_ZAVOD
@@ -347,7 +382,23 @@ stages:
                   ask: "{deal}: Саш, договорись с бригадой. Объём и ставки прошлых бригад — ниже."
                   info:
                     - {label: "Дверей", value: "{doorsCount} шт."}
-                  options: [{label: "Бригада подобрана", reply: "Записал."}]
+                  crew_history: true
+                  fields:
+                  - key: brigadeName
+                    label: Бригада
+                    type: text
+                  - key: brigadeVolume
+                    label: Объём, дверей
+                    type: number
+                    min: 1
+                  - key: brigadeRate
+                    label: Ставка за дверь, ₸
+                    type: number
+                    min: 0
+                  options:
+                  - label: Бригада подобрана
+                    reply: Записал.
+                    save: true
                   chain:
                     - id: "2.1/13"
                       title: "Загрузить договор СМР с бригадой"
@@ -421,88 +472,966 @@ stages:
               options: [{label: "Загрузить", upload: mont_prepay, reply: "Принято."}]
 
   - key: PODGOTOVKA
-    label: "Подготовка к отгрузке"
+    label: Подготовка к отгрузке
     next: POGRUZKA
     waves:
-      - - role: manager
-          card: "2.2"
-          id: "2.2/1"
-          head: "Шаг 2.2 · Готовность объекта"
-          due_days: 1
-          title: "Подтвердить деньги и готовность объекта"
-          ask: "{deal}: Данил, отгрузка {productionDue:first|скоро}. Спроси снабженца и начальника участка и отметь, что они ответили."
-          info:
-            - {label: "Груз", value: "{doorsCount} дверей, фрамуги, фурнитура"}
-            - {label: "Адрес объекта", value: "{objectAddress}"}
-          checks: ["Стоим в плане финансирования", "Примут двери к дате поставки", "Есть место хранения и поддоны", "Проезд для фуры открыт"]
+    - - role: manager
+        card: '2.2'
+        id: 2.2/1
+        head: Шаг 2.2 · Готовность объекта
+        due_days: 1
+        title: Подтвердить деньги и готовность объекта
+        ask: '{deal}: Данил, отгрузка {productionDue:first|скоро}. Спроси снабженца и начальника участка и отметь, что они ответили.'
+        info:
+        - label: Груз
+          value: '{cargoDescription}'
+        - label: Направление
+          value: '{transportRoute}'
+        - label: Доставка, ₸
+          value: '{transportCost}'
+        checks:
+        - Стоим в плане финансирования
+        - Примут двери к дате поставки
+        - Есть место хранения и поддоны
+        - Проезд для фуры открыт
+        options:
+        - label: Деньги есть
+          set:
+            moneyReady: true
+          reply: Записал.
+          group: Объект готов принять
+        - label: Будут позже
+          reason: true
+          then: money_recheck
+        - label: Денег нет
+          reason: true
+          then: money_decide
+    - - role: yulia
+        card: '3'
+        id: 3/1
+        available_field: productionDue
+        available_days: -7
+        due_field: productionDue
+        due_offset: -7
+        head: Шаг 3 · Заявка и машина
+        title: Отправить заявку на логистику
+        ask: '{deal}: Юль, проверь заявку и отправь Руслану.'
+        options:
+        - label: Отправить Руслану
+          save: true
+          reply: Заявка у Руслана.
+          group: Заявка на логистику подана
+        checks:
+        - 'Поля из сделки: откуда, готовность, груз, число машин, куда, 2ГИС, кто встречает, заказ, наша ТОО'
+        fields:
+        - key: pickupAddress
+          label: Откуда
+          type: text
+        - key: productionDue
+          label: Готовность
+          type: date
+        - key: cargoDescription
+          label: Груз
+          type: text
+        - key: truckCount
+          label: Машин
+          type: text
+        - key: objectAddress
+          label: Куда
+          type: text
+        - key: gisLink
+          label: Ссылка 2ГИС
+          type: text
+          link: true
+        - key: siteChief
+          label: Встречает
+          type: text
+        - key: orderNumber
+          label: Заказ
+          type: text
+        - key: invoiceNumber
+          label: Номер счёта
+          type: text
+        - key: ourCompany
+          label: Наша ТОО
+          type: text
+    - - role: ruslan
+        card: '3'
+        id: 3/2
+        head: Шаг 3 · Заявка и машина
+        title: Найти машину на дату готовности
+        ask: '{deal}: Руслан, найди машину по заявке Юли.'
+        options:
+        - label: Машина найдена
+          save: true
+          reply: Записал.
+        - label: Машины пока нет
+          reason: true
+          keep: true
+          notify: zhenya
+        fields:
+        - key: carrierName
+          label: Перевозчик
+          type: text
+        - key: transportCost
+          label: Стоимость перевозки, ₸
+          type: number
+          min: 0
+        - key: driverName
+          label: Водитель
+          type: text
+        - key: truckNumber
+          label: Машина и номер
+          type: text
+        info:
+        - label: Маршрут
+          value: '{transportRoute}'
+        - label: Груз
+          value: '{cargoDescription}'
+        - label: Погрузка
+          value: '{productionDue}'
+        chain:
+        - role: ruslan
+          card: '3'
+          id: 3/5
+          head: Шаг 3 · Заявка и машина
+          title: Загрузить документы машины и водителя
+          ask: '{deal}: Руслан, загрузи техпаспорт, удостоверение водителя и реквизиты перевозчика.'
           options:
-            - {label: "Деньги есть", set: {moneyReady: true}, reply: "Записал.", group: "Объект готов принять"}
-            - {label: "Будут позже", reason: true, then: money_recheck}
-            - {label: "Денег нет", reason: true, then: money_decide}
-      - - {role: yulia, card: "3", due_days: 1, task: "Заполнить заявку на логистику: завод и адрес погрузки, дата готовности, объём, сколько машин, адрес объекта, начальник участка, номер заказа и счёта.", rules: ["Только по официальному письму завода и после «Готовы платить»"]}
-      - - {role: ruslan, card: "3", due_days: 7, task: "Найти машину на дату готовности. Подгрузить комплект: перевозчик и реквизиты, техпаспорт, водитель, направление, стоимость фуры, дата подачи.", rules: ["Неполный комплект бухгалтер не принимает", "Не нашёл в срок — эскалация Опердиру"], opts: truck}
-      - - {role: sveta, card: "4", task: "Проверить перевозчика (благонадёжность, НДС). Договор в УчётЭДО на подпись. Доверенность на водителя в 1С с номерами счетов.", opts: carrier}
-      - - {role: yulia, card: "4", task: "Отправить заводу доверенность и данные водителя, прикрепить подтверждение завода.", opts: factory_ack}
-
+          - label: Загрузить
+            upload: truck_docs
+            reply: Принято.
+            group: Машина найдена
+          checks:
+          - 'Реквизиты перевозчика: ИИН, IBAN'
+          - Техпаспорт тягача и прицепа
+          - Удостоверение водителя
+    - - role: sveta
+        card: '4'
+        id: 4/1
+        head: Шаг 4 · Договор и доверенность
+        title: Отправить договор перевозки в УчётЭДО
+        ask: '{deal}: Свет, подготовь типовой договор перевозки и отправь перевозчику в УчётЭДО. Данные — ниже.'
+        options:
+        - label: Отправлено в УчётЭДО
+          reply: Отмечено.
+        checks:
+        - 'Данные: Белгород → Астана, 2,4 млн ₸, ТОО «ENTRYX», перевозчик ИП «Демо-Транс»'
+        info:
+        - label: Маршрут
+          value: '{transportRoute}'
+        - label: Стоимость, ₸
+          value: '{transportCost}'
+        - label: Наша ТОО
+          value: '{ourCompany}'
+        - label: Перевозчик
+          value: '{carrierName}'
+        chain:
+        - role: sveta
+          card: '4'
+          id: 4/3
+          head: Шаг 4 · Договор и доверенность
+          title: Сделать доверенность на водителя
+          ask: '{deal}: Свет, сделай в 1С доверенность на водителя {driverName|по заявке} и загрузи.'
+          options:
+          - label: Загрузить
+            upload: driver_poa
+            reply: Принято.
+          checks:
+          - Печать и подпись
+          - t: Номер счёта {invoiceNumber}
+            alt: Номер счёта совпадает
+          - t: Водитель {driverName}
+            alt: Водитель из заявки
+        - role: yulia
+          card: '4'
+          id: 4/7
+          head: Шаг 4 · Договор и доверенность
+          title: Отправить заводу доверенность и данные водителя
+          ask: '{deal}: Юль, отправь заводу доверенность и данные водителя. Договор перевозки заводу не нужен.'
+          options:
+          - label: Отправлено
+            reply: Отмечено.
+          type: letter
+          docs:
+          - driver_poa
+          - truck_docs
+          chain: []
+        - role: yulia
+          card: '4'
+          id: 4/8
+          head: Шаг 4 · Договор и доверенность
+          title: 'Ответ завода: доверенность получена?'
+          ask: '{deal}: Юль, завод получил доверенность и данные водителя?'
+          options:
+          - label: Получил
+            reply: Записал.
+            group: Документы на машину собраны
+          - label: Не ответил
+            reason: true
+            keep: true
+            then: factory_ack_retry
+        spawn:
+        - role: sveta
+          card: '4'
+          id: 4/4
+          head: Шаг 4 · Договор и доверенность
+          title: Загрузить договор, подписанный перевозчиком
+          ask: '{deal}: Свет, когда перевозчик подпишет договор в УчётЭДО — загрузи его.'
+          options:
+          - label: Загрузить
+            upload: carrier_contract
+            reply: Принято.
+          - label: Не подписал
+            reason: true
+            keep: true
+            then: carrier_push
+          checks:
+          - Подпись перевозчика
+    - []
   - key: POGRUZKA
-    label: "Погрузка"
+    label: Погрузка
     next: V_PUTI
     waves:
-      - - {role: yulia, card: "5", task: "За день до погрузки — письмо заводу с порядком погрузки по точкам разгрузки."}
-        - {role: ruslan, card: "5", task: "Договориться с водителем: на заводе к 8:00. Опоздание — причина и новое время в сделку.", opts: driver}
-      - - {role: yulia, card: "5", task: "Проверить сканы: накладная, счёт-фактура или УПД, ТТН или CMR, ведомость. Сверить накладную со спецификацией.", rules: ["В ведомости фрамуги и наличники: левые и правые", "Ошибка в накладной — письмо заводу сразу, до СНТ"], opts: scans}
-      - - {role: anara, card: "5", blocking: false, due_days: 1, task: "Перепроверить комплект документов и ведомость.", opts: recheck}
-
+    - - role: yulia
+        card: '5'
+        id: 5/1
+        available_field: productionDue
+        available_days: -1
+        due_field: productionDue
+        due_offset: -1
+        head: Шаг 5 · Погрузка
+        title: Отправить заводу порядок погрузки
+        ask: '{deal}: Юль, завтра погрузка. Напиши заводу порядок погрузки по раскладке Султана: что выгружаем первым, грузят последним.'
+        options:
+        - label: Отправлено
+          reply: Отмечено.
+        type: letter
+        docs:
+        - layout
+      - role: ruslan
+        card: '5'
+        id: 5/2
+        available_field: productionDue
+        available_days: -1
+        due_field: productionDue
+        due_offset: -1
+        head: Шаг 5 · Погрузка
+        title: 'Договориться с водителем: на заводе к 8:00'
+        ask: '{deal}: Руслан, договорись с водителем встать на погрузку {factory|на заводе} в 8:00. Ниже отправь его ответ.'
+        options:
+        - label: Будет к 8:00
+          reply: Записал.
+        - label: Не отвечает
+          reason: true
+          keep: true
+          then: driver_late
+        type: act
+        chain:
+        - role: ruslan
+          card: '5'
+          id: 5/5
+          available_field: productionDue
+          available_days: 0
+          due_field: productionDue
+          due_offset: 0
+          head: Шаг 5 · Погрузка
+          title: Водитель на заводе?
+          ask: '{deal}: Руслан, {driverName|водитель} уже на заводе?'
+          options:
+          - label: На заводе
+            reply: Записал.
+          - label: Опаздывает
+            reason: true
+            keep: true
+            then: driver_late
+    - - role: yulia
+        card: '5'
+        id: 5/8
+        head: Шаг 5 · Погрузка
+        title: Подтвердить погрузку у завода
+        ask: '{deal}: Юль, водитель на заводе. Спроси завод, грузят ли машину.'
+        options:
+        - label: Грузят
+          reply: Записал.
+          group: Машина на погрузке
+        chain:
+        - role: yulia
+          card: '5'
+          id: 5/9
+          head: Шаг 5 · Погрузка
+          title: Загрузить сканы погрузки от завода
+          ask: '{deal}: Юль, загрузи сканы, которые завод прислал после погрузки.'
+          options:
+          - label: Полный комплект
+            upload: factory_scans
+            reply: Принято.
+            group: Выехала машина
+          - label: Без счёт-фактуры
+            reason: true
+            keep: true
+            then: docs_missing
+          - label: Без ведомости
+            reason: true
+            keep: true
+            then: docs_missing
+          checks:
+          - Накладная
+          - Счёт-фактура
+          - CMR
+          - Ведомость
+          docs:
+          - factory_scans
+        - role: yulia
+          card: '5'
+          id: 5/10
+          head: Шаг 5 · Погрузка
+          title: Сверить накладную со спецификацией
+          ask: '{deal}: Юль, сверь накладную завода со спецификацией: позиции, количество, сумма.'
+          options:
+          - label: Совпадает
+            reply: Записал.
+          - label: Есть ошибка
+            reason: true
+            keep: true
+            then: invoice_fix
+          blocking: false
+          docs:
+          - factory_scans
+          - spec_final
+        - role: yulia
+          card: '5'
+          id: 5/18
+          head: Шаг 5 · Погрузка
+          title: Проверить ведомость фурнитуры
+          ask: '{deal}: Юль, сверь ведомость завода с заказом.'
+          options:
+          - label: Ведомость верна
+            reply: Записал.
+          checks:
+          - 'Фрамуги: левые и правые по заказу'
+          - 'Наличники: левые и правые по заказу'
+          - Совпадает со спецификацией заказчика
+          blocking: false
+          docs:
+          - factory_scans
+        - role: anara
+          card: '5'
+          id: 5/19
+          head: Шаг 5 · Погрузка
+          title: Перепроверить документы завода
+          ask: '{deal}: Анар, перепроверь комплект завода перед СНТ.'
+          options:
+          - label: Всё верно
+            reply: Записал.
+          - label: Есть замечания
+            reason: true
+            keep: true
+            then: recheck_fix
+          checks:
+          - Накладная = спецификация
+          - Счёт-фактура на сумму накладной
+          - CMR заполнена
+          - 'Ведомость: фрамуги и наличники по сторонам'
+          blocking: false
+          docs:
+          - factory_scans
+          - spec_final
+        - role: anara
+          card: '7'
+          id: 7/1
+          head: Шаг 7 · СНТ
+          title: Проверить позиции в Нацкаталоге
+          ask: '{deal}: Анар, проверь {positionsCount|все} позиции накладной в Нацкаталоге.'
+          options:
+          - label: Все есть
+            reply: Записал.
+          - label: Какой-то нет
+            reason: true
+            keep: true
+            then: snt_fix
+          blocking: false
+          docs:
+          - factory_scans
+        - role: anara
+          card: '7'
+          id: 7/3
+          head: Шаг 7 · СНТ
+          title: Оформить и подписать СНТ
+          ask: '{deal}: Анар, заполни СНТ по накладной завода и подпиши ЭЦП до прохода границы.'
+          options:
+          - label: Подписано
+            sign: snt
+            reply: Записал.
+          blocking: false
+          signers:
+          - anara
+          info:
+          - label: Позиций
+            value: '{positionsCount}'
+          - label: Машина
+            value: '{truckNumber}'
+          - label: Получатель
+            value: '{ourCompany}'
+        - role: anara
+          card: '7'
+          id: 7/4
+          head: Шаг 7 · СНТ
+          title: Внести номер СНТ
+          ask: '{deal}: Анар, впиши номер выставленной СНТ.'
+          options:
+          - label: СНТ выставлена
+            save: true
+            set:
+              sntIssued: true
+            reply: Записал.
+            group: 'СНТ выставлена: {sntNumber}'
+          blocking: false
+          fields:
+          - key: sntNumber
+            label: Номер СНТ
+            type: text
+    - []
   - key: V_PUTI
-    label: "В пути"
+    label: В пути
     next: GRANICA
     waves:
-      - - {role: yulia, card: "6", task: "Сообщение о выезде в группу «ПОСТАВКИ» по шаблону: ЖК, откуда и когда, номер заказа и счёта, количество, порядок погрузки, машина и водитель."}
-        - {role: manager, card: "6.1", task: "Счёт на оплату по накладной завода, запрос доверенности у снабженца в день выезда. Проверить доверенность: сумма, юрлицо, срок, подпись и печать.", rules: ["Напоминать каждый день, со 2-го дня — начальник участка", "За день до границы нет доверенности — эскалация Опердиру"], opts: poa}
-        - {role: anara, card: "7", due_days: 1, task: "Проверить позиции в Нацкаталоге, выставить СНТ, номер СНТ в сделку.", rules: ["СНТ не выставлена к очереди — эскалация Опердиру"], opts: snt}
-        - {role: ruslan, card: "8", task: "Получить скрин электронной очереди, вписать дату прохода. В день прохода подтвердить у водителя.", opts: queue}
-        - {role: erkanat, card: "10", blocking: false, task: "Чек-лист с начальником участка: дата, место, поддоны, техника, проезд. Договориться с грузчиками о дате и цене.", rules: ["Цену грузчиков фиксируем заранее"], opts: site_check}
-
+    - - role: yulia
+        card: '6'
+        id: 6/2
+        head: Шаг 6 · Выезд
+        title: Загрузить накладную на вывоз
+        ask: '{deal}: Юль, сделай накладную на вывоз по накладной завода, поставь печать {ourCompany|нашей ТОО} и загрузи.'
+        options:
+        - label: Загрузить
+          upload: dispatch_invoice
+          reply: Принято.
+          group: 'ПОСТАВКИ: {deal} — машина выехала. Накладная на вывоз в сделке.'
+        checks:
+        - По накладной завода
+        - Печать нашей ТОО
+      - role: manager
+        card: '6.1'
+        id: 6.1/1
+        head: Шаг 6.1 · Счёт и доверенность заказчика
+        title: Выставить счёт заказчику и запросить доверенность
+        ask: '{deal}: Данил, машина выехала. Выставь в 1С счёт по накладной завода и цене договора, отправь заказчику и попроси доверенность на
+          получение.'
+        options:
+        - label: Отправлено
+          reply: Отмечено.
+        type: letter
+        docs:
+        - factory_scans
+        chain:
+        - role: manager
+          card: '6.1'
+          id: 6.1/2
+          head: Шаг 6.1 · Счёт и доверенность заказчика
+          title: Загрузить доверенность заказчика
+          ask: '{deal}: Данил, когда заказчик пришлёт доверенность — проверь и загрузи.'
+          options:
+          - label: Загрузить
+            upload: customer_poa
+            reply: Принято.
+          - label: С ошибкой
+            reason: true
+            keep: true
+            then: poa_fix
+          - label: Не прислал
+            reason: true
+            keep: true
+            then: poa_remind
+          checks:
+          - Сумма не меньше счёта
+          - На наше юрлицо
+          - Срок действия
+          - Подпись и печать
+      - role: ruslan
+        card: '8'
+        id: 8/1
+        head: Шаг 8 · Граница
+        title: Загрузить скрин очереди на границу
+        ask: '{deal}: Руслан, попроси у водителя скрин купленной очереди и загрузи.'
+        options:
+        - label: Загрузить
+          upload: border_queue
+          reply: Принято.
+        - label: Скрина нет
+          reason: true
+          keep: true
+          then: queue_retry
+        checks:
+        - Видны дата и номер машины
+        chain:
+        - role: ruslan
+          card: '8'
+          id: 8/4
+          head: Шаг 8 · Граница
+          title: Вписать дату очереди
+          ask: '{deal}: Руслан, впиши со скрина дату очереди и пункт пропуска.'
+          options:
+          - label: Записать дату
+            save: true
+            reply: Записал.
+            group: Очередь на границу — {borderDate}
+          checks:
+          - Номер машины совпадает
+          fields:
+          - key: borderDate
+            label: Дата очереди
+            type: date
+          - key: borderPoint
+            label: Пункт пропуска
+            type: text
+        - role: ruslan
+          card: '8'
+          id: 8/5
+          available_field: borderDate
+          available_days: 0
+          due_field: borderDate
+          due_offset: 0
+          head: Шаг 8 · Граница
+          title: 'Узнать у водителя: прошёл границу?'
+          ask: '{deal}: Руслан, спроси {driverName|водителя}: он прошёл границу?'
+          options:
+          - label: Прошёл
+            reply: Записал.
+            group: Машина прошла границу
+          - label: Не прошёл
+            reason: true
+            keep: true
+      - role: erkanat
+        card: '10'
+        id: 10/1
+        head: Шаг 10 · Подготовка к разгрузке
+        title: Отправить чек-лист начальнику участка
+        ask: '{deal}: Ерканат, машина в пути. Спроси начальника участка: есть ли место, проезд, поддоны, кран.'
+        options:
+        - label: Отправлено
+          reply: Отмечено.
+        type: letter
+        blocking: false
+        chain:
+        - role: erkanat
+          card: '10'
+          id: 10/2
+          head: Шаг 10 · Подготовка к разгрузке
+          title: Ответ начальника участка
+          ask: '{deal}: Ерканат, что ответил начальник участка?'
+          options:
+          - label: Всё готово
+            reply: Записал.
+          - label: Не готово
+            reason: true
+            keep: true
+            then: site_decide
+          - label: Не отвечает
+            reason: true
+            keep: true
+          blocking: false
+        - role: erkanat
+          card: '10'
+          id: 10/5
+          head: Шаг 10 · Подготовка к разгрузке
+          title: Договориться с грузчиками
+          ask: '{deal}: Ерканат, договорись с грузчиками о дате и цене. Цену фиксируем заранее — на месте не торгуемся.'
+          options:
+          - label: Отправлено
+            reply: Отмечено.
+          type: letter
+          blocking: false
+        - role: erkanat
+          card: '10'
+          id: 10/6
+          head: Шаг 10 · Подготовка к разгрузке
+          title: Ответ грузчиков
+          ask: '{deal}: Ерканат, что ответили грузчики? Впиши цену.'
+          options:
+          - label: Подтвердили
+            save: true
+            reply: Записал.
+          - label: Просят дороже
+            reason: true
+            keep: true
+            then: loaders_price
+          blocking: false
+          fields:
+          - key: loadersCost
+            label: Цена грузчиков, ₸
+            type: number
+            min: 0
+    gate:
+      flag: sntIssued
+      message: Перед прохождением границы нужен номер СНТ
   - key: GRANICA
-    label: "Граница пройдена"
+    label: Граница пройдена
     next: RAZGRUZKA
     waves:
-      - - {role: manager, card: "9", task: "Создать заказ в 1С, номер заказа — в сделку."}
-        - {role: erkanat, card: "10", task: "За день до приезда: время у водителя, подтверждение объекта и грузчиков, ссылка 2ГИС водителю. «Приёмка готова».", rules: ["Место или проезд не готовы — сообщить менеджеру и опердиру до выезда грузчиков"], opts: loaders}
-      - - {role: buh, card: "9", due_days: 1, task: "Сделать накладные (реализацию) по заказу и доверенности, прикрепить в сделку.", rules: ["Накладных нет к разгрузке — товар везут на склад"]}
-
+    - - role: manager
+        card: '9'
+        id: 9/1
+        head: Шаг 9 · Заказ в 1С
+        title: Создать и провести заказ в 1С
+        ask: '{deal}: Данил, создай заказ в 1С по СНТ и проведи.'
+        options:
+        - label: Проведено
+          save: true
+          reply: Отмечено.
+        fields:
+        - key: order1c
+          label: Номер заказа 1С
+          type: text
+        info:
+        - label: Позиций
+          value: '{positionsCount}'
+        - label: Дверей
+          value: '{doorsCount}'
+        - label: СНТ
+          value: '{sntNumber}'
+        docs:
+        - customer_poa
+        chain:
+        - role: buh
+          card: '9'
+          id: 9/2
+          head: Шаг 9 · Заказ в 1С
+          title: Провести реализацию и накладные
+          ask: '{deal}: Сделай реализацию по заказу 1С и доверенности и проведи накладные. У каждой позиции должно быть основание.'
+          options:
+          - label: Проведено
+            reply: Отмечено.
+          docs:
+          - customer_poa
+          info:
+          - label: Заказ 1С
+            value: '{order1c}'
+        - role: buh
+          card: '9'
+          id: 9/3
+          head: Шаг 9 · Заказ в 1С
+          title: Загрузить накладные
+          ask: '{deal}: Загрузи проведённые накладные.'
+          options:
+          - label: Загрузить
+            upload: sales_invoices
+            reply: Принято.
+            group: Накладные готовы
+          checks:
+          - Позиции и количество по заказу
+      - role: erkanat
+        card: '10'
+        id: 10/8
+        available_field: readyDate
+        available_days: -1
+        due_field: readyDate
+        due_offset: -1
+        head: Шаг 10 · Подготовка к разгрузке
+        title: Спросить водителя время прибытия
+        ask: '{deal}: Ерканат, завтра разгрузка. Спроси {driverName|водителя}, во сколько он будет.'
+        options:
+        - label: Отправлено
+          reply: Отмечено.
+        type: letter
+        chain:
+        - role: erkanat
+          card: '10'
+          id: 10/9
+          head: Шаг 10 · Подготовка к разгрузке
+          title: Время прибытия водителя
+          ask: '{deal}: Ерканат, во сколько будет {driverName|водитель}?'
+          options:
+          - label: Записать время
+            save: true
+            reply: Записал.
+          fields:
+          - key: arrivalTime
+            label: Время прибытия
+            type: time
+        - role: erkanat
+          card: '10'
+          id: 10/10
+          head: Шаг 10 · Подготовка к разгрузке
+          title: Подтвердить готовность приёмки
+          ask: '{deal}: Ерканат, отправь водителю ссылку 2ГИС и отметь, что всё подтверждено.'
+          options:
+          - label: Приёмка готова
+            reply: Готово.
+          checks:
+          - Грузчики подтвердили
+          - 'Начальник участка: место и техника'
+          - Проезд для фуры открыт
+          - Водителю отправлена ссылка 2ГИС
+          info:
+          - label: Ссылка 2ГИС
+            value: '{gisLink}'
+        - role: erkanat
+          card: '10'
+          id: 10/12
+          available_field: readyDate
+          available_days: 0
+          due_field: readyDate
+          due_offset: 0
+          head: Шаг 10 · Подготовка к разгрузке
+          title: Заехать на объект до фуры
+          ask: '{deal}: Ерканат, фура в {arrivalTime|назначенное время}. Приезжай раньше: проверь место, проезд, грузчиков.'
+          options:
+          - label: На месте, всё готово
+            reply: Отмечено.
+    - []
   - key: RAZGRUZKA
-    label: "Разгрузка"
+    label: Разгрузка
     next: NAKLADNYE
     waves:
-      - - {role: erkanat, card: "11", task: "Забрать оригиналы у водителя, инструктаж грузчикам, подсчёт дверей и погонажа против накладной, акт приёма-передачи, видео хранения.", rules: ["Акт подписываем в день разгрузки", "Брак или недостача — фото и видео с этикеткой, флаг «Брак»"], opts: unload}
-      - - {role: yulia, card: "11а", when: hasDefect, task: "Оформить рекламацию заводу: позиции, количество, фото, номер накладной, акт. Решение завода — в реестр рекламаций.", rules: ["Брак меняет количество — накладные корректируются до подписи", "Завод молчит 5 дней — повторное письмо и эскалация Опердиру"], opts: claim}
-
+    - - role: erkanat
+        card: '11'
+        id: 11/1
+        head: Шаг 11 · Разгрузка
+        title: Забрать оригиналы у водителя
+        ask: '{deal}: Ерканат, забери у водителя оригиналы и поставь печать на его документы.'
+        options:
+        - label: Документы у меня
+          reply: Отмечено.
+        docs:
+        - factory_scans
+        checks: []
+        chain:
+        - role: erkanat
+          card: '11'
+          id: 11/8
+          head: Шаг 11 · Разгрузка
+          title: Провести инструктаж грузчикам
+          ask: '{deal}: Ерканат, перед разгрузкой расскажи грузчикам:'
+          options:
+          - label: Проведён
+            reply: Отмечено.
+          checks:
+          - Сначала фурнитура, потом двери
+          - Большие к большим, левые к левым
+          - Дефект или недостача — сразу фото с этикеткой
+        - role: erkanat
+          card: '11'
+          id: 11/2
+          head: Шаг 11 · Разгрузка
+          title: Посчитать фурнитуру
+          ask: '{deal}: Ерканат, посчитай фурнитуру по ведомости завода.'
+          options:
+          - label: Сходится
+            reply: Записал.
+          - label: Недостача
+            reason: true
+            keep: true
+            set:
+              hasDefect: true
+          checks:
+          - Доводчики — 120
+          - Цилиндры — 120
+          - Ручки — 120 комплектов
+          - Фрамуги — 20 левых, 20 правых
+        - role: erkanat
+          card: '11'
+          id: 11/3
+          head: Шаг 11 · Разгрузка
+          title: Разложить двери по этажам
+          ask: '{deal}: Ерканат, разложи двери по этажам по раскладке Султана.'
+          options:
+          - label: Разложены, брака нет
+            reply: Записал.
+          - label: Есть брак
+            reason: true
+            keep: true
+            set:
+              hasDefect: true
+          checks:
+          - Левые — 64
+          - Правые — 56
+          - Большие и малые — отдельно
+        - role: erkanat
+          card: '11'
+          id: 11/9
+          head: Шаг 11 · Разгрузка
+          title: Сверить подсчёт с накладной
+          ask: '{deal}: Ерканат, посчитай двери и погонаж и сверь с накладной {invoiceNumber|завода}.'
+          options:
+          - label: Сходится
+            reply: Записал.
+          checks:
+          - Дверей — 120
+          - Наличники — 240, доборы — 120
+          - Фрамуги — 40
+        - role: erkanat
+          card: '11'
+          id: 11/5
+          head: Шаг 11 · Разгрузка
+          title: Снять видео хранения
+          ask: '{deal}: Ерканат, сними видео: где и как лежат двери.'
+          options:
+          - label: Загрузить
+            upload: storage_video
+            reply: Принято.
+          checks:
+          - Видно двери и место хранения
+        - role: erkanat
+          card: '11'
+          id: 11/4
+          head: Шаг 11 · Разгрузка
+          title: Загрузить акт приёма-передачи
+          ask: '{deal}: Ерканат, подпиши акт с объектом сегодня, даже если двери в закрытом помещении, и загрузи фото.'
+          options:
+          - label: Загрузить
+            upload: acceptance_act
+            reply: Принято.
+            group: Двери приняты на объекте
+          checks:
+          - Подпись и печать объекта
+          - 120 дверей, без замечаний
+          - Количество = накладная
+          spawn:
+          - role: erkanat
+            card: '11'
+            id: 11/7
+            head: Шаг 11 · Разгрузка
+            title: Сдать оригиналы
+            ask: '{deal}: Ерканат, акт отдай Юле, документы завода — в бухгалтерию.'
+            options:
+            - label: Сдано
+              reply: Отмечено.
+            blocking: false
+            docs:
+            - acceptance_act
+            - factory_scans
+    - - role: yulia
+        card: 11а
+        when: hasDefect
+        task: 'Оформить рекламацию заводу: позиции, количество, фото, номер накладной, акт. Решение завода — в реестр рекламаций.'
+        rules:
+        - Брак меняет количество — накладные корректируются до подписи
+        - Завод молчит 5 дней — повторное письмо и эскалация Опердиру
+        opts: claim
+        ask: ''
   - key: NAKLADNYE
-    label: "Подпись накладных"
+    label: Подпись накладных
     next: OZHIDAET_OPLATU
     waves:
-      - - {role: manager, card: "12", due_days: 2, task: "Подписать накладные у заказчика с доверенностью, фото в сделку, оригиналы — в бухгалтерию.", rules: ["Только после акта приёма-передачи"]}
-      - - {role: buh, card: "12", task: "Отметить получение оригиналов накладных."}
-
+    - - role: manager
+        card: '12'
+        id: 12/1
+        head: Шаг 12 · Подпись накладных
+        title: Подписать накладные у заказчика
+        ask: '{deal}: Данил, подпиши накладные у заказчика и загрузи фото.'
+        options:
+        - label: Загрузить
+          upload: signed_invoices
+          reply: Принято.
+          group: Накладные подписаны заказчиком
+        checks:
+        - Подпись и печать заказчика
+        - Доверенность приложена
+        docs:
+        - sales_invoices
+        - customer_poa
+        spawn:
+        - role: manager
+          card: '12'
+          id: 12/3
+          head: Шаг 12 · Подпись накладных
+          title: Сдать оригиналы накладных в бухгалтерию
+          ask: '{deal}: Данил, сдай оригиналы накладных с доверенностью в бухгалтерию.'
+          options:
+          - label: Сдано
+            reply: Отмечено.
+          blocking: false
+          chain:
+          - role: buh
+            card: '12'
+            id: 12/4
+            head: Шаг 12 · Подпись накладных
+            title: Принять оригиналы накладных
+            ask: '{deal}: Данил сдал оригиналы накладных с доверенностью. Отметь, что получили.'
+            options:
+            - label: Получены
+              set:
+                originalsReceived: true
+              reply: Отмечено.
+            blocking: false
+    - []
   - key: OZHIDAET_OPLATU
-    label: "Ожидает оплату"
+    label: Ожидает оплату
     next: OPLACHENO
     waves:
-      - - {role: manager, card: "13", task: "Отправить требование оплаты: сумма, срок по договору, реквизиты. Вписать дату «Оплата до».", rules: ["Напоминание за 5 дней до срока", "После срока — письмо и решение Опердира по монтажу"]}
-      - - {role: buh, card: "13", task: "Найти оплату в выписке и отметить её в сделке.", opts: payment}
-
+    - - role: manager
+        card: '13'
+        id: 13/1
+        head: Шаг 13 · Оплата
+        title: Отправить требование оплаты
+        ask: '{deal}: Данил, отправь заказчику требование оплаты: сумма, срок 15 дней, реквизиты.'
+        options:
+        - label: Отправлено
+          save: true
+          reply: Отмечено.
+        type: letter
+        fields:
+        - key: paymentDue
+          label: Оплата до
+          type: date
+        chain:
+        - role: manager
+          card: '13'
+          id: 13/2
+          available_field: paymentDue
+          available_days: -5
+          due_field: paymentDue
+          due_offset: -5
+          head: Шаг 13 · Оплата
+          title: Напомнить заказчику об оплате
+          ask: '{deal}: Данил, до срока оплаты 5 дней. Напомни заказчику.'
+          options:
+          - label: Отправлено
+            reply: Отмечено.
+          type: letter
+        - role: manager
+          card: '13'
+          id: 13/3
+          available_field: paymentDue
+          available_days: 0
+          due_field: paymentDue
+          due_offset: 0
+          head: Шаг 13 · Оплата
+          title: 'Оплата: что ответил заказчик'
+          ask: '{deal}: Данил, сегодня срок оплаты. Что ответил заказчик?'
+          options:
+          - label: Оплатил
+            reply: Записал.
+          - label: Не оплатил
+            reason: true
+            keep: true
+            then: payment_decide
+        - role: manager
+          card: '13'
+          id: 13/7
+          head: Шаг 13 · Оплата
+          title: Загрузить платёжку заказчика
+          ask: '{deal}: Данил, проверь выписку и загрузи платёжку заказчика.'
+          options:
+          - label: Загрузить
+            upload: customer_payment
+            reply: Поставка закрыта, оплата получена.
+            group: Оплачено
+          checks:
+          - Сумма по счёту
+    - []
+    gate:
+      flag: originalsReceived
+      message: Бухгалтерия должна подтвердить получение оригиналов накладных
   - key: OPLACHENO
-    label: "Оплачено"
+    label: Оплачено
     waves: []
-
   - key: OTLOZHENA
-    label: "Отложена"
+    label: Отложена
     service: true
     waves: []
-
   - key: OTMENENA
-    label: "Отменена"
+    label: Отменена
     service: true
     waves: []
 
