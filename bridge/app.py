@@ -49,6 +49,10 @@ app = FastAPI(title="Entryx bridge")
 
 def sync_once() -> dict:
     with lock:
+        try:
+            engine.upgrade()  # старые сделки — на карточки нового вида (после переноса шагов в процессе)
+        except Exception:
+            log.exception("upgrade of old tasks failed")
         deals = crm.list("opportunities")
         for deal in deals:
             try:

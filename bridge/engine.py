@@ -536,6 +536,41 @@ class Engine:
         deal = {**deal, "stage": nxt}
         self.open_wave(deal, nxt, 0)
 
+    def upgrade(self) -> int:
+        """Сделки, начатые до переноса шагов на новые карточки, — на новый флоу.
+
+        Задача помнит свой шаг с момента создания, поэтому старая сделка шла по старым карточкам, пока их не закроют.
+        Открытая задача старого вида, у которой в процессе на том же этапе, волне и карточке теперь шаг нового вида,
+        закрывается с пометкой, а вместо неё ставится карточка нового вида (с начала её цепочки). Ветки не трогаем.
+        """
+        rows = self.store.db.execute(
+            "select id, deal_id, stage, wave, role, card, blocking, spec from task where done=0").fetchall()
+        groups: dict[tuple, list[str]] = {}
+        for task_id, deal_id, stage_key, wave, _, card, _, spec in rows:
+            step = json.loads(spec) if spec else {}
+            if step.get("title") or step.get("branch") or stage_key not in STAGES:
+                continue
+            waves = STAGES[stage_key].get("waves") or []
+            if wave < len(waves) and any(s.get("title") and s["card"] == card for s in waves[wave]):
+                groups.setdefault((deal_id, stage_key, wave, card), []).append(task_id)
+        for (deal_id, stage_key, wave, card), ids in groups.items():
+            known, _, _ = self.store.deal(deal_id)
+            if known not in STAGES or STAGES[known].get("service"):
+                continue  # отложенную или отменённую сделку не будим
+            for task_id in ids:
+                task = self.crm.get("tasks", task_id) or {}
+                body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
+                self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {
+                    "markdown": body + "\n\n**Заменена карточкой нового вида** — ответ в приложении Entryx."}})
+                self.store.mark_done(task_id)  # без on_task_done: это не ответ человека, процесс не двигаем
+            deal = self.crm.get("opportunities", deal_id)
+            steps = [s for s in STAGES[stage_key]["waves"][wave] if s.get("title") and s["card"] == card
+                     and self.needed(deal, s)]
+            self.create_tasks(deal, STAGES[stage_key], wave, steps)
+            self.store.log(deal_id, "info", f"Карточка {card} переведена на новый вид")
+            log.info("deal %s: upgraded %d old tasks at %s/%s card %s", deal_id, len(ids), stage_key, wave, card)
+        return len(groups)
+
     def create_tasks(self, deal: dict, stage: dict, wave: int, steps: list[dict]) -> None:
         by_role: dict[str, list[dict]] = {}
         for step in steps:
