@@ -75,6 +75,9 @@ Copy-IfMissing (Join-Path $Root "dify\.env.example") $DifyEnv
 if (-not (Read-EnvValue $DifyEnv "DIFY_AGENT_LOCAL_SANDBOX_AUTH_TOKEN")) { Set-EnvValue $DifyEnv "DIFY_AGENT_LOCAL_SANDBOX_AUTH_TOKEN" (Get-RandomHex 32) }
 # Агенты Dify читают сделки у моста на этом компьютере: разрешаем прокси Dify только этот адрес.
 Set-EnvValue $DifyEnv "SSRF_PROXY_ALLOW_PRIVATE_DOMAINS" "host.docker.internal"
+# Docker Desktop сам знает host.docker.internal (по IPv4). docker-compose.override.yaml нужен только Linux:
+# здесь он добавляет ещё IPv6-адрес, прокси Dify выбирает его и не достаёт до моста.
+Set-EnvValue $DifyEnv "COMPOSE_FILE" "docker-compose.yaml"
 
 $CrmEnv = Join-Path $Root "crm\.env"
 Copy-IfMissing (Join-Path $Root "crm\.env.example") $CrmEnv

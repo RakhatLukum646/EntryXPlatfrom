@@ -88,3 +88,9 @@ dns_retransmit_interval 5 seconds
 logformat dify_log %ts.%03tu %6tr %>a %Ss/%03>Hs %<st %rm %ru %[un %Sh/%<a %mt
 access_log daemon:/var/log/squid/access.log dify_log
 logfile_rotate 10
+
+################################## Entryx ##########################################
+# Не добавлять X-Forwarded-For и Via: по X-Forwarded-For мост Entryx отличает запрос снаружи (через nginx,
+# нужен вход) от запросов агентов Dify изнутри сервера (/context, /chat — без входа).
+forwarded_for delete
+via off
