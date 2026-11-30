@@ -647,6 +647,10 @@ class Engine:
             lines.append(f"**Подписал(а):** {PROCESS['roles'][role]['person']}")
         res = self.apply_option(task_id, idx, reason, "\n\n".join(lines))
         reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
+        if not reply and opt.get("then") in PROCESS.get("branches", {}):
+            # Проблемная кнопка без своего текста: человек видит, кому ушла задача, а не пустой ответ.
+            br = PROCESS["branches"][opt["then"]]
+            reply = f"Записал. Задача — {PROCESS['roles'][br['role']]['person']}: {br['task'].split('.')[0]}."
         data = {"checks": checks, "fields": {k: v for k, v in values.items() if opt.get("save")},
                 "files": saved, "sign": opt.get("sign"), "reason": reason or "", "pri": idx == 0}
         self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
