@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 
@@ -170,6 +171,50 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
     return out
 
 
+def step_title(step: dict) -> str:
+    return step.get("title") or (step.get("task") or "").split(".")[0]
+
+
+def progress_of(views: ChatViews, deal: dict) -> dict:
+    """«Ход сделки» для прогресс-бара: этапы по порядку (сделан / сейчас / дальше / не нужен) и по текущему этапу —
+    кто уже сделал, у кого задача сейчас, кто следующий. Плюс параллельные задачи (монтаж) с других этапов.
+    Только из базы моста и процесса — без запросов в CRM."""
+    store, key = views.engine.store, deal.get("stage")
+    cur_stage, cur_wave, held = store.deal(deal["id"])
+    order = [s for s in PROCESS["stages"] if not s.get("service")]
+    idx = next((i for i, s in enumerate(order) if s["key"] == key), None)
+    stages = []
+    for i, s in enumerate(order):
+        state = ("skip" if not views.engine.needed(deal, s) else
+                 "done" if idx is not None and (i < idx or key == "OPLACHENO") else "now" if i == idx else "next")
+        stages.append({"key": s["key"], "label": s["label"], "state": state})
+    rows = store.db.execute(
+        "select id, stage, wave, role, card, blocking, done, spec from task where deal_id=? order by coalesce(at, ''), rowid", (deal["id"],)
+    ).fetchall()
+
+    def item(role: str, title: str, state: str, card: str = "", task_id: str = "") -> dict:
+        r = PROCESS["roles"][role]
+        return {"person": r["person"], "role": r["name"], "title": title, "state": state, "card": card, "id": task_id}
+
+    steps, side = [], []
+    if key in STAGES and not STAGES[key].get("service") and key != "OPLACHENO":
+        for task_id, st, wave, role, card, blocking, done, spec in rows:
+            step = json.loads(spec) if spec else {}
+            if st == key and blocking:
+                steps.append(item(role, step_title(step), "done" if done else "now", card, task_id))
+        # Дальше на этом этапе: следующие волны по процессу (если нужны по флагам сделки).
+        for w in (STAGES[key].get("waves") or [])[cur_wave + 1:] if cur_stage == key else []:
+            for s in w:
+                if s.get("blocking", True) and views.engine.needed(deal, s):
+                    steps.append(item(s["role"], step_title(s), "next", s["card"]))
+    for task_id, st, wave, role, card, blocking, done, spec in rows:
+        if not done and (not blocking or st != key):
+            side.append(item(role, step_title(json.loads(spec) if spec else {}), "now", card, task_id))
+    nxt = STAGES[key].get("next") if key in STAGES else None
+    return {"stages": stages, "steps": steps, "side": side, "held": held or "",
+            "next_stage": STAGES[nxt]["label"] if nxt in STAGES else ""}
+
+
 def moves_of(views: ChatViews, deal_id: str) -> list[dict]:
     """Смены этапа и кто их вызвал: этап переводит закрытая задача — последняя «done» перед сменой."""
     out, by = [], ""
@@ -222,6 +267,7 @@ def me(views: ChatViews, agent: str) -> dict:
             "events": [{"at": at, "kind": kind, "text": text} for at, kind, text in reversed(events)],
             # Все смены этапа (их немного): строка «Бот перевёл сделку» под ответом, который её вызвал.
             "moves": moves_of(views, deal["id"]),
+            "progress": progress_of(views, deal),
             "log": answers_of(views, deal, roles),
             # Файлы, загруженные не ответом на карточку нового вида (чат, «+», старые карточки).
             "uploads": [{**doc_out(d), "at": d["at"], "task_id": d["task_id"], "task": task_name(views, d["task_id"])}

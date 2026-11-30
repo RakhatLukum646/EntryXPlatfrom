@@ -17,6 +17,38 @@
   .m, .md, .tk-ask, .tk-body { min-width: 0; overflow-wrap: anywhere; }
   .fld-r input[type=date] { -webkit-appearance: none; appearance: none; min-height: 28px; }
   .cap.cap-done { margin-top: 8px; }
+  /* Прогресс сделки: полоска этапов у проекта и «Ход сделки» по нажатию на плашку шага. */
+  .pbar { display: flex; gap: 2px; margin-top: 6px; }
+  .pbar i { flex: 1; height: 4px; border-radius: 2px; background: var(--line); }
+  .pbar i.done { background: var(--blue); }
+  .pbar i.now { background: var(--blue); opacity: .45; }
+  button.turn { width: 100%; text-align: left; border: 0; cursor: pointer; font: inherit; }
+  .turn .tchev { margin-left: auto; flex: none; color: var(--mut); transition: transform .2s; }
+  .turn[aria-expanded="true"] .tchev { transform: rotate(90deg); }
+  .dp-panel { flex: none; max-height: 55vh; max-height: 55dvh; overflow-y: auto; background: #fff; border-bottom: 1px solid var(--line2); padding: 12px 20px 14px; box-shadow: 0 10px 20px -16px rgba(22,24,29,.4); }
+  .dp-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+  .dp-h b { font-size: 15px; } .dp-h span { font-size: 12.5px; color: var(--mut); }
+  .dp-tl { list-style: none; margin: 0; padding: 0; }
+  .dp-tl > li { position: relative; padding: 0 0 10px 26px; }
+  .dp-tl > li::before { content: ""; position: absolute; left: 7px; top: 18px; bottom: -2px; width: 2px; background: var(--line); }
+  .dp-tl > li:last-child::before { display: none; }
+  .dp-tl > li.done::before { background: var(--blue); }
+  .dp-tl .dp-dot { position: absolute; left: 0; top: 2px; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); background: #fff; display: grid; place-items: center; color: #fff; }
+  .dp-tl .done > .dp-dot, .dp-tl li.done > .dp-dot { background: var(--blue); border-color: var(--blue); }
+  .dp-tl li.now > .dp-dot { border-color: var(--blue); box-shadow: 0 0 0 4px rgba(36,87,214,.15); }
+  .dp-tl li.now > .dp-dot::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
+  .dp-tl .dp-st { font-size: 14px; color: var(--mut); line-height: 1.35; }
+  .dp-tl li.now > .dp-st { color: var(--ink); font-weight: 600; }
+  .dp-tl li.skip > .dp-st { text-decoration: line-through; opacity: .6; }
+  .dp-steps { list-style: none; margin: 8px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .dp-steps li { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; line-height: 1.35; padding: 8px 10px; border-radius: 12px; background: var(--card2, #F6F6F3); }
+  .dp-steps li.now { background: rgba(36,87,214,.08); }
+  .dp-steps li .dp-mk { flex: none; width: 18px; text-align: center; }
+  .dp-steps li.done { color: var(--mut); }
+  .dp-steps li b { font-weight: 600; color: var(--ink); }
+  .dp-steps li.done b { color: var(--mut); }
+  .dp-steps .dp-me { margin-left: 4px; font-size: 11px; font-weight: 600; color: var(--blue); text-transform: uppercase; letter-spacing: .04em; }
+  .dp-cap { font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--mut); margin: 10px 0 6px; }
   .pr-row.done b { color: var(--mut); }
 </style>
 </head>
@@ -227,12 +259,32 @@ function todayHTML() {
   if (active.length) empty += "<span>Новые задачи появятся здесь, когда сделка дойдёт до вашего шага.</span>";
   for (const p of active) if (p.turn) empty += `<span><b style="font-weight:600">${esc(p.name)}.</b> ${esc(p.turn)}</span>`;
   empty += "</div>";
-  const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}</span></span>${badge(tasksOf(p.id).length)}</button>`;
+  const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}${p.turn && !p.closed ? " · " + esc(p.turn.replace(/^Сейчас шаг[^:]*:\s*/, "")) : ""}</span>${pbarHTML(p)}</span>${badge(tasksOf(p.id).length)}</button>`;
   return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1><span class="td-n">${n ? n + " " + plural(n, "дело", "дела", "дел") + (hotN ? ` · ${hotN} срочно` : "") : "дел нет"}</span></div></div>
   <div class="td-list">${tasks.map(row).join("") || empty}</div><div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
   <div class="td-ask"><div class="chips">${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
   <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="Спросите про любой проект" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
   ${tabbarHTML()}`;
+}
+// Полоска этапов сделки: пройденные — синие, текущий — светло-синий, ненужные (без аванса и т.п.) не показываем.
+const pbarHTML = p => {
+  const st = ((p.progress || {}).stages || []).filter(s => s.state !== "skip");
+  return st.length ? `<span class="pbar" aria-label="Этап ${st.findIndex(s => s.state === "now") + 1} из ${st.length}">${st.map(s => `<i class="${s.state}"></i>`).join("")}</span>` : "";
+};
+const mark = {done: ic("check", 12, 3), now: "", next: "", skip: ""};
+function progHTML(p) {
+  const g = p.progress || {stages: [], steps: [], side: []}, me = new Set(S.me ? S.me.people : []);
+  const st = g.stages.filter(s => s.state !== "skip"), cur = st.findIndex(s => s.state === "now");
+  const stepLi = s => `<li class="${s.state}"><span class="dp-mk">${s.state === "done" ? "✓" : s.state === "now" ? "●" : "○"}</span><span><b>${esc(s.person)}</b>${me.has(s.person) ? '<span class="dp-me">вы</span>' : ""} — ${esc(lower1(s.title))}</span></li>`;
+  let h = `<div class="dp-panel" id="prog"><div class="dp-h"><b>Ход сделки</b><span>${cur >= 0 ? `Этап ${cur + 1} из ${st.length}` : esc(p.stage)}</span></div>`;
+  if (g.held) h += `<p class="jr prob" style="margin:0 0 8px">⚠️ Сделка стоит: ${esc(g.held)}</p>`;
+  h += `<ol class="dp-tl">${g.stages.map(s => {
+    let inner = `<span class="dp-dot">${mark[s.state]}</span><span class="dp-st">${esc(s.label)}${s.state === "skip" ? " · не нужен" : ""}</span>`;
+    if (s.state === "now" && g.steps.length) inner += `<ul class="dp-steps">${g.steps.map(stepLi).join("")}</ul>`;
+    return `<li class="${s.state}">${inner}</li>`;
+  }).join("")}</ol>`;
+  if (g.side.length) h += `<div class="dp-cap">Параллельно</div><ul class="dp-steps">${g.side.map(stepLi).join("")}</ul>`;
+  return h + "</div>";
 }
 function notifHTML() {
   const now = Date.now(), d = S.inbox, me = S.me;
@@ -432,7 +484,9 @@ function pchatHTML() {
   const name = p ? p.name : "Сделка";
   const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div><button class="ib" data-go="achat" aria-label="Ассистент">${ic("chat", 22, 1.8)}</button></div>`;
   const tm = p && p.turn ? p.turn.match(/^(Сейчас шаг[^:]*:)\s*(.*)$/) : null;
-  const turn = p && p.turn ? `<div class="turn">${ic("pin", 15)}<span>${tm ? `<b>${esc(tm[1])}</b> ${esc(tm[2])}` : `<b>${esc(p.turn)}</b>`}</span></div>` : "";
+  // Плашка шага открывает «Ход сделки»: этапы, кто уже сделал, у кого сейчас, кто дальше.
+  const progOpen = !!S.prog, label = p && p.turn ? p.turn : p ? (p.closed ? "Сделка завершена" : p.stage) : "";
+  const turn = p ? `<button class="turn" data-prog="1" aria-expanded="${progOpen}">${ic("pin", 15)}<span>${tm ? `<b>${esc(tm[1])}</b> ${esc(tm[2])}` : `<b>${esc(label)}</b>`}</span><span class="tchev">${ic("chev", 16)}</span></button>${progOpen ? progHTML(p) : ""}` : "";
   let chat = "";
   if (p) {
     chat += `<div class="m"><p>Здесь всё по <b>${esc(p.full || p.name)}</b>: задачи по шагам поставки, документы и статус. Спросите «Где груз?» в любой момент.</p>${miniBar(p.phase)}</div>`;
@@ -639,6 +693,7 @@ document.addEventListener("click", e => {
   const ds = t.dataset;
   if (ds.pop) { S.pop = !S.pop; renderTop(); return; }
   if (ds.logout) { logout(); return; }
+  if (ds.prog) { S.prog = !S.prog; renderPhone(); return; }
   if (ds.agent) { S.pop = false; pickAgent(ds.agent).then(() => go("today")); return; }
   if (S.pop) { S.pop = false; renderTop(); }
   if (ds.go) { go(ds.go); return; }
