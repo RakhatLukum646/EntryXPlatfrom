@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вход · Entryx AI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+  :root { --ink: #16181D; --mut: #5F6368; --line: #E3E3DE; --page: #F4F4F1; --red: #B42318; --blue: #2457D6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; background: var(--page); color: var(--ink);
+         font: 400 15px/1.45 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; -webkit-font-smoothing: antialiased; padding: 16px; }
+  .card { width: 100%; max-width: 380px; background: #fff; border-radius: 24px; padding: 32px 28px 28px;
+          box-shadow: 0 24px 48px -28px rgba(22, 24, 29, .35); }
+  .logo { width: 44px; height: 44px; border-radius: 13px; background: var(--ink); color: #fff; display: grid; place-items: center; margin-bottom: 18px; }
+  h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
+  .sub { margin: 0 0 24px; color: var(--mut); }
+  label { display: block; font-size: 13px; font-weight: 500; color: var(--mut); margin: 0 0 6px; }
+  input { width: 100%; height: 48px; border: 1px solid var(--line); border-radius: 14px; padding: 0 14px; font: inherit; font-size: 16px; color: var(--ink); background: #fff; margin-bottom: 16px; }
+  input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(36, 87, 214, .15); }
+  button { width: 100%; height: 50px; border: 0; border-radius: 25px; background: var(--ink); color: #fff; font: inherit; font-weight: 600; font-size: 16px; cursor: pointer; margin-top: 4px; }
+  button:disabled { opacity: .6; cursor: default; }
+  .err { color: var(--red); font-size: 14px; min-height: 20px; margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg></div>
+  <h1>Entryx AI</h1>
+  <p class="sub">Войдите, чтобы открыть задачи и сделки</p>
+  <form id="f" novalidate>
+    <label for="login">Логин</label>
+    <input id="login" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label for="password">Пароль</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button id="go">Войти</button>
+    <p class="err" id="err" role="alert"></p>
+  </form>
+</main>
+<script>
+const f = document.getElementById("f"), err = document.getElementById("err"), go = document.getElementById("go");
+// Куда вернуться после входа: только свой адрес (не «//чужой-сайт»).
+const nxt = new URLSearchParams(location.search).get("next") || "/app";
+const target = /^\/(?!\/)/.test(nxt) ? nxt : "/app";
+document.getElementById("login").focus();
+f.addEventListener("submit", async e => {
+  e.preventDefault();
+  err.textContent = ""; go.disabled = true; go.textContent = "Вхожу…";
+  try {
+    const r = await fetch("/api/login", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({login: f.login.value.trim(), password: f.password.value})});
+    if (r.ok) { location.replace(target); return; }
+    const d = await r.json().catch(() => ({}));
+    err.textContent = d.detail || "Не удалось войти";
+  } catch (x) { err.textContent = "Сервер недоступен. Попробуйте ещё раз."; }
+  go.disabled = false; go.textContent = "Войти";
+});
+</script>
+</body>
+</html>

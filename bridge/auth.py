@@ -1,0 +1,115 @@
+"""Вход в приложение Entryx: логин и пароль на своей странице /login вместо Basic Auth в nginx.
+
+Пользователи пока — один админ из .env (APP_ADMIN_LOGIN, APP_ADMIN_PASSWORD): видит все роли.
+Сессия — подписанная cookie (HttpOnly, SameSite=Lax, Secure за HTTPS) на SESSION_DAYS дней.
+Пароль в .env хранится как есть, в памяти — только хеш PBKDF2; сравнение — постоянное по времени.
+
+Без входа открыты только /health и страница входа. Адреса для Dify и Twenty (/context, /chat, вебхук, /sync)
+открыты лишь для запросов изнутри сервера: с внутреннего адреса и без заголовков прокси (X-Forwarded-For и т.п.).
+Всё, что пришло через nginx, проходит проверку входа — поэтому nginx должен передавать X-Forwarded-For.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import ipaddress
+import logging
+import os
+import secrets
+import time
+from pathlib import Path
+
+log = logging.getLogger("entryx.auth")
+
+COOKIE = "entryx_session"
+SESSION_DAYS = 30
+PUBLIC = {"/health", "/login", "/api/login", "/app.css"}
+INTERNAL = {"/context", "/chat", "/twenty/webhook", "/sync"}  # зовут Dify и Twenty изнутри сервера
+PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
+MAX_FAILS, LOCK_SECONDS = 5, 300
+
+_salt = secrets.token_bytes(16)
+_fails: dict[str, list[float]] = {}
+
+
+def _hash(password: str) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), _salt, 200_000)
+
+
+def _secret(data_dir: Path) -> bytes:
+    """Ключ подписи cookie: APP_SECRET из .env или случайный, сохранённый рядом с базой (переживает перезапуск)."""
+    if os.getenv("APP_SECRET"):
+        return os.environ["APP_SECRET"].encode()
+    path = data_dir / "app_secret"
+    if not path.exists():
+        path.write_text(secrets.token_hex(32), encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+    return path.read_text(encoding="utf-8").strip().encode()
+
+
+class Auth:
+    def __init__(self, data_dir: Path) -> None:
+        self.key = _secret(data_dir)
+        login, password = os.getenv("APP_ADMIN_LOGIN", "admin").strip(), os.getenv("APP_ADMIN_PASSWORD", "")
+        # Пользователь → роли, которые ему видны (None — все). Потом сюда добавятся люди со своими ролями.
+        self.users: dict[str, dict] = {}
+        if password:
+            self.users[login] = {"hash": _hash(password), "agents": None, "name": "Админ"}
+        else:
+            log.warning("APP_ADMIN_PASSWORD не задан в bridge/.env: войти в приложение нельзя")
+
+    # --- пароль и блокировка перебора -------------------------------------------------
+    def check(self, login: str, password: str, ip: str) -> bool:
+        now = time.time()
+        fails = [t for t in _fails.get(ip, []) if now - t < LOCK_SECONDS]
+        if len(fails) >= MAX_FAILS:
+            _fails[ip] = fails
+            raise PermissionError("Слишком много попыток. Подождите 5 минут.")
+        user = self.users.get(login.strip())
+        ok = bool(user) and hmac.compare_digest(user["hash"], _hash(password))
+        if not user:
+            _hash(password)  # то же время ответа, что и для существующего логина
+        if ok:
+            _fails.pop(ip, None)
+        else:
+            _fails[ip] = fails + [now]
+        return ok
+
+    # --- сессия ------------------------------------------------------------------------
+    def _sign(self, payload: str) -> str:
+        return hmac.new(self.key, payload.encode(), hashlib.sha256).hexdigest()
+
+    def issue(self, login: str) -> str:
+        payload = f"{login}|{int(time.time()) + SESSION_DAYS * 86400}"
+        return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=") + "." + self._sign(payload)  # без «=»: cookie без кавычек
+
+    def user(self, cookie: str | None) -> str | None:
+        try:
+            b64, sig = (cookie or "").rsplit(".", 1)
+            payload = base64.urlsafe_b64decode((b64 + "=" * (-len(b64) % 4)).encode()).decode()
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if not hmac.compare_digest(sig, self._sign(payload)):
+            return None
+        login, exp = payload.rsplit("|", 1)
+        return login if login in self.users and int(exp) > time.time() else None
+
+    def agents_of(self, login: str) -> list[str] | None:
+        return self.users.get(login, {}).get("agents")
+
+    # --- откуда запрос -----------------------------------------------------------------
+    @staticmethod
+    def internal(client_host: str | None, headers) -> bool:
+        """Запрос изнутри сервера (Dify, Twenty): внутренний адрес и не через прокси."""
+        if any(h in headers for h in PROXY_HEADERS):
+            return False
+        try:
+            ip = ipaddress.ip_address(client_host or "")
+        except ValueError:
+            return client_host == "testclient"
+        return ip.is_loopback or ip.is_private

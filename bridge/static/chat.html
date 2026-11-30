@@ -30,6 +30,15 @@
 <div class="toast" id="toast" role="status" hidden></div>
 <input type="file" id="file" multiple hidden aria-hidden="true" tabindex="-1">
 <script>
+/* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
+const _fetch = window.fetch.bind(window);
+window.fetch = async (...a) => {
+  const r = await _fetch(...a);
+  if (r.status === 401 && !String(a[0]).startsWith("/api/login")) location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash));
+  return r;
+};
+async function logout() { await _fetch("/api/logout", {method: "POST"}); location.replace("/login"); }
+
 /* ---------- иконки и мелочи (как в прототипе) ---------- */
 const P = {
   back: '<path d="M15 6l-6 6 6 6"/>', chev: '<path d="M9 6l6 6-6 6"/>', plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
@@ -194,7 +203,7 @@ function shown(q) {
 const avatar = (a, i, cls = "cav") => `<span class="${cls}" style="background:${NC[i % NC.length]}" aria-hidden="true">${esc((a.people[0] || a.title || "?")[0])}</span>`;
 function renderTop() {
   const a = meAgent(), i = S.agents.indexOf(a), n = S.me ? S.me.tasks.length : 0;
-  const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}</div>` : "";
+  const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}<button class="pop-i" role="menuitem" data-logout="1"><span class="t"><b>Выйти</b><small>${esc(S.who || "")}</small></span></button></div>` : "";
   $("top").innerHTML = `<div class="brand"><span class="logo">${ic("spark", 18, 2.2)}</span><div><b>Entryx AI</b><span class="sub">Процесс ENTRYX v4 · сделки из CRM, агенты ролей в Dify</span></div></div>
   <div class="top-r"><a class="tbtn" href="/">${ic("panel", 16)}Трекер проектов</a><div class="rel"><button class="rolebtn" data-pop="1" aria-haspopup="true" aria-expanded="${S.pop}">${avatar(a, Math.max(i, 0))}<span><b>${esc(a.people.join(", "))}</b><small>${esc(a.roles.join(", "))}</small></span>${n ? `<span class="badge">${n}</span>` : ""}</button>${pop}</div></div>`;
   const hot = S.inbox ? S.inbox.hot : 0;
@@ -629,6 +638,7 @@ document.addEventListener("click", e => {
   if (!t) { if (S.pop) { S.pop = false; renderTop(); } return; }
   const ds = t.dataset;
   if (ds.pop) { S.pop = !S.pop; renderTop(); return; }
+  if (ds.logout) { logout(); return; }
   if (ds.agent) { S.pop = false; pickAgent(ds.agent).then(() => go("today")); return; }
   if (S.pop) { S.pop = false; renderTop(); }
   if (ds.go) { go(ds.go); return; }
@@ -699,6 +709,7 @@ $("screen").addEventListener("touchend", e => {
 
 (async function boot() {
   try { S.agents = await (await fetch("/api/agents")).json(); } catch (e) { S.agents = []; }
+  try { const w = await (await fetch("/api/whoami")).json(); S.who = w.login ? `${w.name} · ${w.login}` : ""; } catch (e) { S.who = ""; }
   const qs = new URLSearchParams(location.search);
   const want = qs.get("agent") || store.get("entryx.agent") || "manager";
   await pickAgent(S.agents.some(a => a.key === want) ? want : (S.agents[0] || {key: "manager"}).key);

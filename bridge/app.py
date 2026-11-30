@@ -18,15 +18,17 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 
 load_dotenv(Path(__file__).with_name(".env"))
 
+from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import PROCESS, STAGES, Agents, Engine, Store, slim_deal  # noqa: E402
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
@@ -44,7 +46,75 @@ crm = Twenty(os.getenv("TWENTY_URL", "http://localhost:3000"), os.environ["TWENT
 DB_PATH = Path(os.getenv("BRIDGE_DB") or Path(__file__).with_name("bridge.db"))
 engine = Engine(crm, Agents(os.getenv("DIFY_API", "http://localhost/v1")), Store(DB_PATH))
 lock = threading.Lock()
-app = FastAPI(title="Entryx bridge")
+app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
+auth = Auth(DB_PATH.parent)
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    """Вход — в самом приложении (/login), а не Basic Auth в nginx. Внутренние адреса — только изнутри сервера."""
+    path = request.url.path
+    if path in PUBLIC:
+        return await call_next(request)
+    if path in INTERNAL and auth.internal(request.client.host if request.client else None, request.headers):
+        return await call_next(request)
+    login = auth.user(request.cookies.get(COOKIE))
+    if not login:
+        if request.method == "GET" and not path.startswith(("/api/", "/files/")) and path not in INTERNAL:
+            nxt = path + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
+        return JSONResponse({"detail": "Войдите в приложение"}, status_code=401)
+    agents = auth.agents_of(login)
+    agent = request.query_params.get("agent")
+    if agents is not None and agent and agent not in agents:
+        return JSONResponse({"detail": "Эта роль вам недоступна"}, status_code=403)
+    request.state.user, request.state.agents = login, agents
+    return await call_next(request)
+
+
+def check_agent(request: Request, agent: str) -> None:
+    """POST с ролью в теле: роль должна быть доступна вошедшему (админу — все)."""
+    agents = getattr(request.state, "agents", None)
+    if agents is not None and agent not in agents:
+        raise HTTPException(403, "Эта роль вам недоступна")
+
+
+def _secure(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
+@app.get("/login", include_in_schema=False)
+def login_page() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("static") / "login.html", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/login")
+async def login_api(request: Request) -> JSONResponse:
+    body = await request.json()
+    ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "")
+    try:
+        ok = auth.check(str(body.get("login") or ""), str(body.get("password") or ""), ip)
+    except PermissionError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    if not ok:
+        raise HTTPException(401, "Неверный логин или пароль")
+    res = JSONResponse({"ok": True})
+    res.set_cookie(COOKIE, auth.issue(str(body["login"]).strip()), max_age=SESSION_DAYS * 86400, httponly=True,
+                   samesite="lax", secure=_secure(request), path="/")
+    return res
+
+
+@app.post("/api/logout")
+def logout_api() -> JSONResponse:
+    res = JSONResponse({"ok": True})
+    res.delete_cookie(COOKIE, path="/")
+    return res
+
+
+@app.get("/api/whoami")
+def whoami(request: Request) -> dict:
+    login = request.state.user
+    return {"login": login, "name": auth.users[login]["name"]}
 
 
 def sync_once() -> dict:
@@ -171,8 +241,9 @@ def me_api(agent: str) -> dict:
 
 
 @app.get("/api/agents")
-def agents_api() -> list[dict]:
-    return webchat.agents()
+def agents_api(request: Request) -> list[dict]:
+    allowed = request.state.agents  # админ видит все роли
+    return [a for a in webchat.agents() if allowed is None or a["key"] in allowed]
 
 
 @app.get("/api/history")
@@ -198,6 +269,7 @@ def local_answer(agent: str, query: str) -> Iterator[str]:
 async def chat_api(request: Request) -> StreamingResponse:
     body = await request.json()
     agent, query = body.get("agent", ""), (body.get("query") or "").strip()
+    check_agent(request, agent)
     if agent in PROCESS["agents"] and (query.startswith(COMMANDS) or engine.store.pending(agent)):
         return StreamingResponse(local_answer(agent, query), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -217,6 +289,7 @@ async def answer_api(request: Request) -> dict:
     """Ответ из карточки задачи: кнопка, отметки, поля, файлы (base64). Следующая задача создаётся сразу."""
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
+    check_agent(request, agent)
     row = engine.store.task_row(task_id)
     if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
         raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
@@ -248,6 +321,7 @@ async def docs_api(request: Request) -> dict:
     """Файл из чата сделки или из карточки старого вида: сохраняется в сделке, задача не закрывается."""
     body = await request.json()
     agent, deal_id, task_id = body.get("agent") or "", body.get("deal_id") or "", body.get("task_id") or ""
+    check_agent(request, agent)
     roles = PROCESS["agents"].get(agent, {}).get("roles", [])
     row = engine.store.task_row(task_id) if task_id else None
     if task_id and (not row or row[4] not in roles or row[1] != deal_id):

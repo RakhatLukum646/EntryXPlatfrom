@@ -69,7 +69,30 @@ bash tools/linux_bridge_port.sh && (cd bridge && docker compose up -d --build)
 cd dify && docker compose exec api curl -sS -m 5 http://host.docker.internal:8787/health   # должно быть {"ok":true}
 ```
 
-Если проверка не проходит, посмотрите файрвол (`ufw`). Не открывайте мост на `0.0.0.0`: у него нет входа по паролю.
+Если проверка не проходит, посмотрите файрвол (`ufw`). Не открывайте мост на `0.0.0.0`: снаружи он должен быть виден только через nginx.
+
+### Вход в приложение
+
+Вход — на странице приложения (`/login`), а не окном браузера (Basic Auth в nginx больше не нужен). Пока один пользователь — админ, он видит все роли. В `bridge/.env`:
+
+```bash
+APP_ADMIN_LOGIN=admin
+APP_ADMIN_PASSWORD=<длинный случайный пароль>   # например: openssl rand -base64 24
+```
+
+В nginx перед мостом уберите `auth_basic` и `auth_basic_user_file` и передавайте заголовки прокси — по `X-Forwarded-For` мост отличает запрос снаружи от запросов Dify и Twenty изнутри сервера (им вход не нужен):
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;   # ответы агента идут потоком
+}
+```
+
+Проверка снаружи: `curl -sk -o /dev/null -w '%{http_code}' https://<сервер>:9443/context?agent=manager` — должно быть `401`.
 
 ## Где пароли и ключи
 
@@ -78,7 +101,7 @@ cd dify && docker compose exec api curl -sS -m 5 http://host.docker.internal:878
 | Файл | Что внутри |
 |---|---|
 | `.secrets/local-accounts.env` | Вход в Dify (почта и пароль администратора). Туда же можно записать вход в Twenty. |
-| `bridge/.env` | API-ключ Twenty и ключи 7 агентов Dify. |
+| `bridge/.env` | API-ключ Twenty, ключи агентов Dify, пароль админа приложения (`APP_ADMIN_PASSWORD`). |
 | `dify/.env`, `crm/.env` | Служебные ключи и пароли баз. |
 
 ## Повседневное
