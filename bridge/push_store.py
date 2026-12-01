@@ -95,8 +95,10 @@ class PushStore:
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             for agent, kind in recipients.items():
+                # SQLite's event clock has millisecond precision; Python's registration clock is finer.
+                # Treat records in that same clock tick as new, rather than dropping immediate events.
                 devices = db.execute('SELECT id FROM push_device WHERE agent=? AND subscribed_at<=?',
-                                     (agent, event['created_at'])).fetchall()
+                                     (agent, event['created_at'] + .001)).fetchall()
                 for device in devices:
                     inserted = db.execute('INSERT OR IGNORE INTO push_seen VALUES(?,?,?)',
                                           (device['id'], key, now)).rowcount

@@ -33,6 +33,12 @@ class PushStoreTests(unittest.TestCase):
         self.event['created_at'] = time.time() - 100
         self.queue()
         self.assertIsNone(self.store.claim())
+    def test_sqlite_clock_rounding_does_not_drop_immediate_notification(self):
+        with self.store.db() as db:
+            subscribed = db.execute('SELECT subscribed_at FROM push_device WHERE id=?', ('device',)).fetchone()[0]
+        self.event['created_at'] = subscribed - .0004
+        self.queue()
+        self.assertIsNotNone(self.store.claim())
     def test_foreground_ack_does_not_suppress_other_devices(self):
         self.store.register('phone', 'phone-token', 'manager')
         self.store.queue_event(self.event, {'manager': 'new'}, foreground={('device', 'manager')})
