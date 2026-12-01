@@ -1,0 +1,19 @@
+services:
+  nginx:
+    ports: !override
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8444:443"
+  plugin_daemon:
+    ports: !override []
+    extra_hosts: !override []
+  api:
+    extra_hosts: !override []
+    healthcheck:
+      start_period: 300s
+  worker:
+    extra_hosts: !override []
+  ssrf_proxy:
+    extra_hosts: !override []
+  redis:
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']

@@ -6,7 +6,9 @@ name: entryx
 
 services:
   bridge:
-    build: .
+    build:
+      context: ..
+      dockerfile: bridge/Dockerfile
     restart: unless-stopped
     env_file: .env
     environment:

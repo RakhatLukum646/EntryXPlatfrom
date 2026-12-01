@@ -14,7 +14,7 @@ PHASE_OF = {key: i for i, ph in enumerate(PHASES) for key in ph["stages"]}
 SERVICE = {s["key"] for s in PROCESS["stages"] if s.get("service")}
 FINAL = "OPLACHENO"
 # Адрес Twenty для ссылок в браузере (TWENTY_URL — внутренний, по нему мост читает CRM).
-CRM_URL = (os.getenv("CRM_PUBLIC_URL") or "http://localhost:3000").rstrip("/")
+CRM_URL = (os.getenv("CRM_PUBLIC_URL") or os.getenv("TWENTY_PUBLIC_URL") or "http://localhost:3000").rstrip("/")
 
 
 def _parse(ts: str | None) -> datetime | None:

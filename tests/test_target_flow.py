@@ -94,6 +94,27 @@ class TargetFlowTests(unittest.TestCase):
         self.engine.create_tasks(self.crm.get("opportunities", self.deal["id"]), STAGES[stage], wave, [STEP_CATALOG[screen]])
         return self.find(screen)
 
+    def test_upgrade_skips_deleted_deal_without_closing_or_creating_tasks(self):
+        import json
+        row = self.start("1/1", stage="DOGOVOR")
+        legacy = dict(step_of(row))
+        legacy.pop("title", None)
+        legacy.pop("id", None)
+        self.store.db.execute("UPDATE task SET spec=? WHERE id=?", (json.dumps(legacy), row[0]))
+        self.store.db.commit()
+        before = copy.deepcopy(self.crm.data["tasks"])
+        del self.crm.data["opportunities"][self.deal["id"]]
+        self.assertEqual(self.engine.upgrade(), 0)
+        self.assertEqual(self.crm.data["tasks"], before)
+        self.assertIn(row[0], self.store.open_task_ids())
+
+    def test_create_task_rejects_missing_deal_before_crm_write(self):
+        before = copy.deepcopy(self.crm.data)
+        step = STEP_CATALOG["1/1"]
+        with self.assertRaises(ValueError):
+            self.engine._create_task({}, STAGES["DOGOVOR"], 0, step, Agents._template(step, {}))
+        self.assertEqual(self.crm.data, before)
+
     def test_complete_flow_with_and_without_factory_advance(self):
         for advance in (False, True):
             with self.subTest(advance=advance):

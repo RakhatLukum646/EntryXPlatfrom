@@ -1,0 +1,25 @@
+services:
+  bridge:
+    image: entryx-bridge:latest
+    build:
+      network: host
+    volumes: !override
+      - ./data:/data
+      - ../.secrets/firebase-admin.json:/run/secrets/firebase-admin.json:ro
+    environment:
+      TWENTY_URL: http://server:3000
+      DIFY_API: http://nginx/v1
+    extra_hosts: !override []
+    networks:
+      default:
+      dify:
+        aliases:
+          - host.docker.internal
+      crm:
+networks:
+  dify:
+    external: true
+    name: dify_default
+  crm:
+    external: true
+    name: twenty_default

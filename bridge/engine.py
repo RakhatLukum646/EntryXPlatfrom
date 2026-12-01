@@ -148,6 +148,10 @@ def slim_deal(deal: dict) -> dict:
     return out
 
 
+class TaskUnavailableError(ValueError):
+    """Задача или связанная сделка больше не доступны для подтверждения."""
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -244,6 +248,13 @@ class Store:
                 (deal_id, datetime.now(timezone.utc).isoformat(timespec="seconds"), kind, text),
             )
             self.db.commit()
+        # The event/outbox transaction is committed before waking the delivery worker.
+        callback = getattr(self, "on_event_created", None)
+        if callback:
+            try:
+                callback()
+            except Exception:
+                log.exception("Could not wake push delivery worker")
 
     def events(self, deal_id: str, limit: int = 40) -> list[tuple[str, str, str]]:
         return self.db.execute(
@@ -541,7 +552,8 @@ class Engine:
             return
         if self.store.wave_open_blocking(deal_id, stage_key, wave) == 0:
             deal = self.crm.get("opportunities", deal_id)
-            self.on_deal(deal)
+            if deal:
+                self.on_deal(deal)
 
     # --- поля бота в CRM ----------------------------------------------------
     def crm_fields(self, deal_id: str) -> dict | None:
@@ -642,8 +654,12 @@ class Engine:
                 if screen:
                     groups.setdefault((deal_id, stage_key, wave, role, card, screen), []).append(task_id)
         self.store.db.commit()
+        upgraded = 0
         for group, ids in groups.items():
             deal_id, stage_key, wave, role, card, *screen = group
+            deal = self.crm.get("opportunities", deal_id)
+            if not deal or not deal.get("id"):
+                continue  # Deleted deals must not close old tasks or create orphan replacements.
             known, _, _ = self.store.deal(deal_id)
             if known not in STAGES or STAGES[known].get("service"):
                 continue  # отложенную или отменённую сделку не будим
@@ -653,13 +669,13 @@ class Engine:
                 self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {
                     "markdown": body + "\n\n**Заменена карточкой нового вида** — ответ в приложении Entryx."}})
                 self.store.mark_done(task_id)  # без on_task_done: это не ответ человека, процесс не двигаем
-            deal = self.crm.get("opportunities", deal_id)
             steps = [STEP_CATALOG[screen[0]]] if screen else [s for s in STAGES[stage_key]["waves"][wave] if s.get("title") and s["card"] == card and s["role"] == role
                      and self.needed(deal, s)]
             self.create_tasks(deal, STAGES[stage_key], wave, steps)
             self.store.log(deal_id, "info", f"Карточка {card} переведена на новый вид")
             log.info("deal %s: upgraded %d old tasks at %s/%s card %s", deal_id, len(ids), stage_key, wave, card)
-        return len(groups) + refreshed
+            upgraded += 1
+        return upgraded + refreshed
 
     def create_tasks(self, deal: dict, stage: dict, wave: int, steps: list[dict]) -> None:
         by_role: dict[str, list[dict]] = {}
@@ -687,6 +703,8 @@ class Engine:
                 self._create_task(deal, stage, wave, step, draft)
 
     def _create_task(self, deal: dict, stage: dict, wave: int, step: dict, draft: dict, extra: str = "") -> str:
+        if not deal or not deal.get("id"):
+            raise TaskUnavailableError("Связанная сделка удалена или больше не доступна в CRM.")
         role = PROCESS["roles"][step["role"]]
         opts = options_of(step)
         if len(opts) > 1:
@@ -850,11 +868,18 @@ class Engine:
         Переход по волнам делает обычная синхронизация: она увидит закрытую задачу в CRM.
         """
         row = self.store.task_row(task_id)
+        if not row:
+            raise TaskUnavailableError("Задача больше не доступна.")
         _, deal_id, stage_key, wave, role, card, _, _ = row
+        deal = self.crm.get("opportunities", deal_id)
+        if not deal:
+            raise TaskUnavailableError("Связанная сделка удалена или больше не доступна в CRM.")
+        task = self.crm.get("tasks", task_id)
+        if not task or task.get("status") == "DONE":
+            raise TaskUnavailableError("Задача уже закрыта или удалена в CRM.")
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
         person = PROCESS["roles"][role]["person"]
-        deal = self.crm.get("opportunities", deal_id)
         if opt.get("set"):
             self.crm.update("opportunities", deal_id, opt["set"])
             deal = {**deal, **opt["set"]}
@@ -869,7 +894,6 @@ class Engine:
                               f"**Откуда задача:** {note}\n\n")
         # Прогноз считаем до закрытия задачи в CRM: потом её подхватит опрос и откроет следующий шаг.
         forecast = "" if opt.get("stage") else self.forecast(deal, stage_key, wave, task_id)
-        task = self.crm.get("tasks", task_id) or {}
         body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
         body += f"\n\n**Ответ:** {opt['label']}" + (f"  \n**Причина:** {reason}" if reason else "")
         if note_md:

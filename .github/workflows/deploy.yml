@@ -1,0 +1,70 @@
+name: Test and deploy EntryX
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install -r bridge/requirements.txt -r bridge/push-requirements.txt
+      - name: Test business process and delivery
+        run: |
+          python -m unittest discover -s tests -v
+          python -m unittest discover -s bridge/tests -p 'test_*.py' -v
+          PYTHONPATH=bridge python -m unittest discover -s bridge/tests -p check_realtime_api.py -v
+          bash -n tools/deploy/server-deploy.sh tools/deploy/ssh-dispatch.sh
+      - name: Build production image including frontend
+        run: docker build --tag entryx-ci:check . --file bridge/Dockerfile
+      - name: Test authentication and sockets in production image
+        run: >-
+          docker run --rm -v "$PWD/bridge/tests:/tmp/entryx-tests:ro"
+          entryx-ci:check python -m unittest discover
+          -s /tmp/entryx-tests -p check_realtime_api.py -v
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: entryx-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Deploy tested main revision over restricted SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          test -n "$DEPLOY_SSH_KEY"
+          key="$RUNNER_TEMP/entryx-deploy-key"
+          trap 'rm -f "$key"' EXIT
+          umask 077
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=.github/deploy_known_hosts \
+            -o ConnectTimeout=20 -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
+            "$DEPLOY_USER@$DEPLOY_HOST" "deploy $GITHUB_SHA"

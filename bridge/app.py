@@ -116,6 +116,17 @@ def whoami(request: Request) -> dict:
     login = request.state.user
     return {"login": login, "name": auth.users[login]["name"]}
 
+from push import configure_push
+push_service = configure_push(app, crm, engine, DB_PATH, auth=auth)
+
+
+@app.middleware("http")
+async def prevent_callback_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path in ("/chat", "/context") or request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 
 def sync_once() -> dict:
     with lock:
@@ -130,7 +141,11 @@ def sync_once() -> dict:
             except Exception:
                 log.exception("sync failed for deal %s", deal["id"])
         closed = 0
+        deal_ids = {d["id"] for d in deals}
         for task_id in engine.store.open_task_ids():
+            row = engine.store.task_row(task_id)
+            if not row or row[1] not in deal_ids:
+                continue
             try:
                 task = crm.get("tasks", task_id)
             except (RuntimeError, httpx.HTTPError):

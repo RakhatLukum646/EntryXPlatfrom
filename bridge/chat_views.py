@@ -12,7 +12,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Callable
 
-from engine import PROCESS, STAGES, Engine, options_of, step_of
+from engine import PROCESS, STAGES, Engine, TaskUnavailableError, options_of, step_of
 from twenty import Twenty
 
 CMD_TODAY = "Сегодня"
@@ -109,13 +109,14 @@ class ChatViews:
     def live_items(self, agent: str) -> list[tuple]:
         """Открытые задачи агента: сначала горящие, потом держащие переход."""
         items = []
+        deals = {d["id"]: d for d in self.crm.list("opportunities")}
+        tasks = {t["id"]: t for t in self.crm.open_tasks()}
         for row in self.open_rows(agent):
-            if not self.engine.available(step_of(row) or {}, self.crm.get("opportunities", row[1]) or {}):
+            if row[1] not in deals:
                 continue
-            try:
-                task = self.crm.get("tasks", row[0])
-            except RuntimeError:
+            if not self.engine.available(step_of(row) or {}, deals[row[1]]):
                 continue
+            task = tasks.get(row[0])
             if not task or task.get("status") == "DONE":
                 continue
             due_text, due_rank = self.due(task)
@@ -216,9 +217,12 @@ class ChatViews:
             need = "файл" if opt.get("upload") else "заполнить поля карточки"
             return (f"Эту задачу закрывают в приложении: нужен {need}. "
                     f"[Открыть карточку]({PUBLIC_URL}/app?agent={agent}#deal={row[1]})\n\n{self.menu(agent)}")
-        res = self.engine.answer(row[0], idx, reason=reason)
-        if not res.get("kept"):
-            self.engine.on_task_done(row[0])
+        try:
+            res = self.engine.answer(row[0], idx, reason=reason)
+            if not res.get("kept"):
+                self.engine.on_task_done(row[0])
+        except TaskUnavailableError as exc:
+            return f"Не могу подтвердить: {exc}\n\nОбновите список дел кнопкой «Что на мне сегодня».\n\n{self.menu(agent)}"
         opt, title = res["option"], clean_title(res["title"])
         if res.get("kept"):
             who = PROCESS["roles"][opt["notify"]]["person"] if opt.get("notify") in PROCESS["roles"] else ""
