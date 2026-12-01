@@ -49,6 +49,8 @@ def menu(agent: str = "", count: int | None = None) -> str:
 
 
 class ChatViews:
+    pto = None  # сервис ПТО (pto.Pto) подключает приложение; без него в карточке только ссылка
+
     def __init__(self, crm: Twenty, engine: Engine, kick_sync: Callable[[], None],
                  notif_count: Callable[[str], int] | None = None) -> None:
         self.crm, self.engine, self.kick_sync = crm, engine, kick_sync

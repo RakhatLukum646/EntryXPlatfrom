@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from chat_views import clean_title
-from engine import PROCESS, STAGES, Engine, step_of
+from engine import BUSINESS_TZ, PROCESS, STAGES, Engine, step_of
 from twenty import Twenty
 
 ESC = PROCESS.get("escalation", {})
@@ -58,12 +58,13 @@ def inbox(crm: Twenty, engine: Engine, agent: str) -> dict:
             continue
         person = PROCESS["roles"][role]["person"]
         title = clean_title(task.get("title"))
-        days_late = (now.date() - due.date()).days
+        due = due.astimezone(BUSINESS_TZ)
+        days_late = (now.astimezone(BUSINESS_TZ).date() - due.date()).days
         if role in roles:
             if days_late > 0:
                 add("overdue", deal_id, f"Просрочено на {days_late} дн. Ответьте в чате или напишите, что мешает.", due, person, title)
             elif days_late == 0:
-                add("today", deal_id, f"Срок сегодня, до {due.strftime('%H:%M')} UTC.", due, person, title)
+                add("today", deal_id, f"Срок сегодня, до {due.strftime('%H:%M')} по Астане.", due, person, title)
             elif -days_late <= REMIND:
                 add("soon", deal_id, f"Напоминание: срок {due.strftime('%d.%m')}.", due, person, title)
         if lead and role not in roles and days_late >= ESC_AFTER:

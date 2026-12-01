@@ -11,7 +11,8 @@ import re
 from datetime import datetime, timezone
 
 from chat_views import CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, ChatViews, clean_title
-from engine import DOC_TYPES, PROCESS, STAGES, checks_of, fill, options_of, step_of
+from engine import BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_value, upload_kinds, fill, options_of, step_of
+from pto import card_service
 
 COLORS = ["#2457D6", "#7C3AED", "#0E7490", "#15803D", "#B45309", "#BE185D", "#4338CA", "#16181D"]
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -53,7 +54,8 @@ def urgency(task: dict) -> tuple[str, bool]:
     if not task.get("dueAt"):
         return "Без срока", False
     d = datetime.fromisoformat(task["dueAt"].replace("Z", "+00:00"))
-    days = (d.date() - datetime.now(timezone.utc).date()).days
+    d = d.astimezone(BUSINESS_TZ)
+    days = (d.date() - datetime.now(BUSINESS_TZ).date()).days
     if days < 0:
         return f"Просрочено на {-days} дн.", True
     if days == 0:
@@ -150,22 +152,26 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
             signed |= store.signed(row[1], o["sign"])
     return {
         "v5": True,
+        "service": card_service(views.pto, row[0], step, deal),
         "head": step.get("head") or f"Шаг {row[5]}",
         "title": step["title"],
         "type": step.get("type", "act"),
         "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
         "checks": checks_of(step, deal),
-        "fields": [{**f, "type": f.get("type") or "text", "value": deal.get(f["key"]) or ""} for f in step.get("fields") or []],
+        "fields": [{**f, "type": f.get("type") or "text", "value": field_value(f, deal.get(f["key"]))}
+                   for f in step.get("fields") or []],
         "docs": docs,
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
         # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
-        "info": [{"label": i["label"], "value": v} for i in step.get("info") or []
+        "info": [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
                  if (v := fill(i["value"], deal))],
         "crew_history": bool(step.get("crew_history")),
         "crews": crew_options(deal, views.crm.list("opportunities")) if step.get("crew_history") else [],
         "open": step.get("open") or ("Открыть" if any(o.get("sign") for o in opts) else ""),
         "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
+                  # Несколько документов одной кнопкой: у каждого своя кнопка выбора файла в карточке.
+                  "slots": [{"kind": k, "label": DOC_TYPES.get(k, k)} for k in upload_kinds(o)] if len(upload_kinds(o)) > 1 else [],
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
                   "pri": i == 0 and o["label"] != "Загрузить"} for i, o in enumerate(opts)],
     }
@@ -258,6 +264,83 @@ def moves_of(views: ChatViews, deal_id: str) -> list[dict]:
     return out
 
 
+def group_text(title: str, deal: dict) -> str:
+    """Пояснение под статусом из `group_texts`; в записи журнала поля ключа уже подставлены."""
+    for key, lines in PROCESS.get("group_texts", {}).items():
+        if re.fullmatch(".*".join(map(re.escape, re.split(r"\{[^}]*\}", key))), title):
+            return "\n".join(filter(None, (fill(line, deal) for line in lines)))
+    return ""
+
+
+def next_steps(views: ChatViews, deal_id: str, feed: list[dict]) -> None:
+    """«Дальше · Юлия: …» под статусом: первая задача, которую бот поставил сразу после этой новости."""
+    tasks = views.engine.store.db.execute(
+        "select id, at, text from event where deal_id=? and kind='task' order by id", (deal_id,)).fetchall()
+    when = datetime.fromisoformat
+    for item, following in zip(feed, [*feed[1:], None]):
+        if item["title"] == "Сделка стоит":  # она стоит: задачи, поставленные рядом, к этой новости не относятся
+            continue
+        for event_id, at, text in tasks:
+            if event_id <= item["id"] or (following and event_id >= following["id"]):
+                continue
+            if (when(at) - when(item["at"])).total_seconds() <= 60:
+                person, _, title = text.removeprefix("Задача для ").partition(": ")
+                title = re.split(r"[.:](?:\s|$)", title)[0]  # только суть задачи, без перечня после двоеточия
+                item["next"] = f"{person}: {title[:1].lower() + title[1:]}"
+            break
+
+
+def feed_of(views: ChatViews, deal: dict) -> list[dict]:
+    """Лента группы проекта: статусы бота «В группу», смены этапа и проблемы — только факты по процессу."""
+    deal_id = deal["id"]
+    rows = views.engine.store.db.execute(
+        "select id, at, kind, text from event where deal_id=? and kind in ('group','stage','manual','problem','held')"
+        " order by id", (deal_id,)).fetchall()
+    when = datetime.fromisoformat
+    # «В группу» пишется за секунды до перевода этапа тем же ответом — одну новость дважды не показываем.
+    posted = [(when(at), text.removeprefix("В группу: ")) for _, at, kind, text in rows if kind == "group"]
+    # Ответы, которые писали в группу: в них названия записей, файлы и поля сделки на тот момент.
+    sent = [(when(at), data) for at, raw in views.engine.store.db.execute(
+        "select at, data from answer where deal_id=? order by at", (deal_id,))
+        if (data := json.loads(raw or "{}")).get("posted")]
+    out: list[dict] = []
+    for event_id, at, kind, text in rows:
+        files: list[dict] = []
+        title, body = text, ""
+        if kind == "group":
+            title = text.removeprefix("В группу: ")
+            found = next((s for s in sent if title in s[1]["posted"]
+                          and 0 <= (s[0] - when(at)).total_seconds() <= 60), None)
+            if found:
+                found[1]["posted"].remove(title)
+                files = found[1].get("files") or []
+            body = group_text(title, found[1].get("snapshot") or deal if found else deal)
+        elif kind == "stage" and text.startswith("Сделка в процессе:"):
+            title = "Группа проекта создана"
+        elif kind in ("stage", "manual"):
+            head, _, body = text.partition(" — ")
+            labels = re.findall(r"«([^»]*)»", head)
+            if not labels:
+                continue
+            title = f"Сделка в «{labels[-1]}»"
+            # Ручной перевод в CRM показываем всегда: это не повтор записи бота.
+            if kind == "stage" and any(abs((when(at) - t).total_seconds()) <= 60
+                                       and (g == labels[-1] or g.startswith("Сделка в «")) for t, g in posted):
+                continue
+        elif kind == "problem":
+            title, _, body = text.partition(". Причина: ")
+        elif kind == "held":
+            title, body = "Сделка стоит", text.removeprefix("Стоит: ")
+        item = {"id": event_id, "at": at, "prob": kind in ("problem", "held"), "title": title, "text": body,
+                "files": files, "next": ""}
+        if out and (out[-1]["title"], out[-1]["text"]) == (title, body):
+            out[-1] = item  # тот же ответ нажали повторно — в ленте одна строка
+        else:
+            out.append(item)
+    next_steps(views, deal_id, out)
+    return out
+
+
 def me(views: ChatViews, agent: str) -> dict:
     roles = views.roles(agent)
     deals = {d["id"]: d for d in views.crm.list("opportunities")}
@@ -306,9 +389,13 @@ def me(views: ChatViews, agent: str) -> dict:
             "progress": progress_of(views, deal),
             "log": answers_of(views, deal, roles),
             "scheduled": scheduled,
+            "feed": feed_of(views, deal),
             # Файлы, загруженные не ответом на карточку нового вида (чат, «+», старые карточки).
-            "uploads": [{**doc_out(d), "at": d["at"], "task_id": d["task_id"], "task": task_name(views, d["task_id"])}
-                        for d in views.engine.store.docs(deal["id"], "other")],
+            # Результаты ПТО тоже здесь: они остаются под рукой и после того, как задача закрыта.
+            "uploads": [{**doc_out(d), "at": d["at"], "task_id": d["task_id"], "task": task_name(views, d["task_id"]),
+                         "pto": d["id"] in from_pto}
+                        for from_pto in [views.pto.result_ids(deal["id"]) if views.pto else set()]
+                        for d in views.engine.store.docs(deal["id"]) if d["kind"] == "other" or d["id"] in from_pto],
         })
     projects.sort(key=lambda p: p["name"])
     return {
@@ -317,4 +404,5 @@ def me(views: ChatViews, agent: str) -> dict:
         "roles": [PROCESS["roles"][r]["name"] for r in roles],
         "phases": [p["name"] for p in PROCESS.get("phases", [])],
         "tasks": tasks, "projects": projects,
+        "members": len({r["person"] for r in PROCESS["roles"].values()}),
     }

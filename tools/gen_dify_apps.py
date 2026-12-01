@@ -45,7 +45,7 @@ def menu(agent_key: str) -> str:
 
 PRINCIPLES = """Правила Entryx AI:
 - Бот ничего не делает сам. Ты готовишь задачи, черновики писем и проверки; человек подтверждает.
-- Документ принимается только после проверки по пунктам: тип, подпись и печать, совпадение с заявкой, даты, сумма.
+- Документ принимается только после проверки по пунктам: тип, подпись и печать, совпадение с заявкой, даты, сумма. Это правило для человека: система пункты не проверяет и переход по ним не блокирует.
 - Пиши по-русски, коротко, конкретно. Подставляй данные сделки (номер, объект, завод, даты, количество). Если данных не хватает, перечисли, что нужно уточнить, и не выдумывай.
 - Письма внешним участникам (завод, заказчик) — деловым тоном, с номером заказа и счёта. Сообщения в WhatsApp (водитель, начальник участка, грузчики) — коротко.
 - Письма и сообщения подписывай именем и должностью сотрудника («Юлия, закупщик ENTRYX»), а не агентом: их отправляет человек.
@@ -107,6 +107,265 @@ def step_line(process: dict, stage: dict, step: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------- карта процесса: всё из stages.yaml, механика — как в bridge/engine.py и bridge/pto.py --------
+
+STRICT = """Как отвечать про процесс:
+- Люди, шаги, кнопки, ветки и условия — только из «Карты процесса». Других сотрудников и должностей нет: не придумывай имён, руководителей проекта, координаторов, финансовых контролёров.
+- Названия кнопок приводи дословно. «Кто дальше» и «что держит переход» бери из карты и из данных CRM, а не из здравого смысла.
+- Если для ситуации нет кнопки, ветки, возврата на доработку, повторного согласования, остановки или возобновления — прямо скажи: «в процессе такого шага нет», объясни, что на самом деле произойдёт при нажатии имеющихся кнопок. Свой совет помечай словами «вне процесса».
+- Не выдавай то, что принято делать, за то, что делает система: если карта не говорит, что переход что-то проверяет, значит он этого не проверяет."""
+
+MECHANICS = """Как движется процесс:
+- Этап состоит из волн. Задачи одной волны идут параллельно; следующая волна открывается, когда закрыты все задачи, держащие переход. После последней волны (и шлюза, если он есть) бот переводит сделку на следующий этап.
+- «Дальше» у карточки — задачи, которые открываются сразу после её закрытия (любой закрывающей кнопкой, в том числе проблемной). Разные цепочки идут независимо: карточка одной не ждёт карточек другой.
+- «Не держит переход» — параллельная задача: сделка уходит дальше без неё.
+- Кнопка закрывает карточку, если не сказано, что карточка остаётся открытой.
+- Задача-ветка открывается проблемной кнопкой и не отменяет «Дальше». Ветка, которая держит переход, не даёт сделке уйти, пока её не закроют.
+- Если у кнопки не сказано, что открывается задача, задача никому сама не передаётся. Проблемный ответ (с причиной или веткой) виден в ленте проекта и в уведомлениях опердира, но сам по себе ничего не решает и не запускает.
+- Если кнопка открывает ветку, а карточка остаётся открытой, повторное нажатие создаст ещё одну такую же задачу.
+- Файл и поля система требует только там, где это сказано у кнопки. Пункты проверки в карточке — подсказка, а не замок.
+- Кнопки с файлом или полями нажимаются только в карточке приложения, не из чата агента.
+- Запись «в группу» — отметка об одном нажатии; она не означает, что остальные задачи и документы готовы."""
+
+# Что делает сервис по `pto.kind` (bridge/pto.py).
+PTO_KINDS = {
+    "convert": "берёт последнюю спецификацию заказчика из сделки и переводит её в формат завода",
+    "specification": "сравнивает последнюю спецификацию заказчика из сделки с КП завода (файл КП выбирает человек)",
+}
+
+
+def sid(step: dict) -> str:
+    return step.get("id") or step["card"]
+
+
+def first_sentence(text: str) -> str:
+    return re.split(r"\.(?:\s|$)", text)[0]
+
+
+def readable(process: dict, text: str) -> str:
+    """«{sntNumber}» → «[Номер СНТ]»: подстановки сделки в тексте промпта читаются словами."""
+    names = {**process["fields"], "deal": "объект"}
+    text = re.sub(r"\{(\w+)\?([^:{}]*):([^{}]*)\}", lambda m: f"{m.group(2).strip()}/{m.group(3).strip()}"
+                  if m.group(2).strip() and m.group(3).strip() else m.group(2) or m.group(3), text)
+    return re.sub(r"\{(\w+)(?::first)?(?:\|[^}]*)?\}", lambda m: f"[{names.get(m.group(1), m.group(1))}]", text)
+
+
+def person_of(process: dict, role: str) -> str:
+    return process["roles"][role]["person"]
+
+
+def followers(step: dict) -> list[dict]:
+    """Что открывается после закрытия карточки: следующее звено цепочки и вилка (как chain_next и spawned в engine)."""
+    inherited = {k: step[k] for k in ("role", "card", "head", "blocking") if k in step}
+    chain = step.get("chain") or []
+    nxt = [{**inherited, **chain[0], "chain": chain[1:]}] if chain else []
+    return nxt + [{**inherited, **item} for item in step.get("spawn") or []]
+
+
+def walk(step: dict):
+    yield step
+    for child in followers(step):
+        yield from walk(child)
+
+
+def stage_steps(stage: dict) -> list[dict]:
+    return [s for wave in stage.get("waves", []) for root in wave for s in walk(root)]
+
+
+def options(process: dict, step: dict) -> list[dict]:
+    return step.get("options") or process["option_sets"].get(step.get("opts"), [{"label": "Подтвердить"}])
+
+
+def reachable_branches(process: dict, steps: list[dict]) -> list[str]:
+    """Ветки, в которые реально можно попасть из этих шагов (у веток свои ветки)."""
+    found: list[str] = []
+    queue = list(steps)
+    for step in queue:  # очередь растёт по ходу обхода
+        for opt in options(process, step):
+            key = opt.get("then")
+            if key and key not in found:
+                found.append(key)
+                queue.append(process["branches"][key])
+    return found
+
+
+def option_text(process: dict, opt: dict) -> str:
+    notes = []
+    kinds = [opt["upload"]] if isinstance(opt.get("upload"), str) else opt.get("upload") or []
+    if kinds:
+        notes.append("требует файл " + " и ".join(f"«{process['doc_types'].get(k, k)}»" for k in kinds))
+    if opt.get("stamp"):
+        plus = f" плюс «{process['fields'][opt['stamp_days']]}»" if opt.get("stamp_days") else ""
+        notes.append(f"записывает в «{process['fields'][opt['stamp']]}» дату нажатия{plus}")
+    if opt.get("save"):
+        notes.append("требует заполненные поля")
+    if opt.get("sign"):
+        notes.append("это подпись")
+    if opt.get("reason"):
+        notes.append("требует причину")
+    for flag, value in (opt.get("set") or {}).items():
+        notes.append(f"{'ставит' if value else 'снимает'} отметку «{process['flags'][flag]}»")
+    if opt.get("use_pto"):
+        notes.append("берёт результат ПТО, см. «Сервис ПТО»")
+    if opt.get("keep"):
+        notes.append("КАРТОЧКА ОСТАЁТСЯ ОТКРЫТОЙ")
+    if opt.get("notify"):
+        notes.append(f"{person_of(process, opt['notify'])} получает уведомление, а не задачу")
+    if opt.get("then"):
+        branch = process["branches"][opt["then"]]
+        hold = "держит переход" if branch.get("blocking", True) else "не держит переход"
+        notes.append(f"открывает ветку «{first_sentence(branch['task'])}» → {person_of(process, branch['role'])}, {hold}")
+    elif opt.get("reason") and not opt.get("stage"):
+        notes.append("причина только записывается, задача никому не создаётся" +
+                     ("" if opt.get("keep") else ", процесс идёт дальше как при обычном ответе"))
+    if opt.get("stage"):
+        label = next(s["label"] for s in process["stages"] if s["key"] == opt["stage"])
+        notes.append(f"переводит сделку в «{label}», новые задачи не создаются")
+    groups = opt.get("group") or []
+    for group in [groups] if isinstance(groups, str) else groups:
+        notes.append(f"пишет в группу «{readable(process, group)}»")
+    return f"«{opt['label']}»" + (f" ({'; '.join(notes)})" if notes else "")
+
+
+def walk_after(step: dict, parent: str = ""):
+    """Как walk, но с номером карточки, после закрытия которой открывается эта."""
+    yield step, parent
+    for child in followers(step):
+        yield from walk_after(child, sid(step))
+
+
+def card_block(process: dict, step: dict, after: str = "") -> str:
+    marks = []
+    if step.get("when"):
+        marks.append(f"только если «{process['flags'][step['when']]}»")
+    if not step.get("blocking", True):
+        marks.append("не держит переход")
+    if step.get("due_days"):
+        marks.append(f"срок {step['due_days']} дн.")
+    if step.get("available_field"):
+        days = step.get("available_days", 0)
+        when = f"за {-days} дн. до даты" if days < 0 else "в день даты"
+        marks.append(f"появляется {when} «{process['fields'][step['available_field']]}», а если дата не заполнена — сразу")
+    title = readable(process, step.get("title") or step["task"])
+    if after:
+        marks.insert(0, f"открывается после закрытия [{after}], не сразу")
+    lines = [f"[{sid(step)}] {person_of(process, step['role'])}: {title}" + (f" ({'; '.join(marks)})" if marks else "")]
+    if step.get("fields"):
+        lines.append("  поля в карточке: " + ", ".join(
+            f["label"] + (f" ({' / '.join(f['choices'])})" if f.get("choices") else "") for f in step["fields"]))
+    if step.get("docs"):
+        lines.append("  открывает последнюю версию: " + ", ".join(process["doc_types"].get(d, d) for d in step["docs"]))
+    if step.get("signers"):
+        lines.append("  подписывают: " + ", ".join(person_of(process, r) for r in step["signers"]))
+    if step.get("pto"):
+        lines.append(f"  сервис ПТО: кнопка «{step['pto']['label']}»")
+    opts = options(process, step)
+    lines.append("  кнопки: " + "; ".join(option_text(process, o) for o in opts))
+    if any(o.get("keep") for o in opts):
+        closing = ", ".join(f"«{o['label']}»" for o in opts if not o.get("keep"))
+        lines.append(f"  эту карточку закрывают только: {closing}")
+    if nxt := followers(step):
+        lines.append("  дальше: " + ", ".join(f"[{sid(s)}] {person_of(process, s['role'])}" for s in nxt))
+    lines += [f"  правило: {r}" for r in step.get("rules", [])]
+    return "\n".join(lines)
+
+
+def flag_setters(process: dict, flag: str) -> str:
+    steps = [s for st in process["stages"] for s in stage_steps(st)]
+    cards = [(f"[{sid(s)}]", s) for s in steps]
+    cards += [(f"ветка «{first_sentence(process['branches'][k]['task'])}»", process["branches"][k])
+              for k in reachable_branches(process, steps)]
+    found = [f"{person_of(process, s['role'])}, {name} «{o['label']}»"
+             for name, s in cards for o in options(process, s) if (o.get("set") or {}).get(flag)]
+    return "; ".join(found) or "отметка в CRM"
+
+
+def stage_block(process: dict, stage: dict) -> str:
+    stages = {s["key"]: s for s in process["stages"]}
+    head = f"## Этап «{stage['label']}»"
+    if stage.get("when"):
+        head += f" (только если «{process['flags'][stage['when']]}», иначе пропускается)"
+    lines = [head]
+    for number, wave in enumerate([w for w in stage.get("waves", []) if w], 1):
+        lines.append(f"Волна {number}:")
+        lines += [card_block(process, s, after) for root in wave for s, after in walk_after(root)]
+    if nxt := stages.get(stage.get("next")):
+        target = f"«{nxt['label']}»"
+        if nxt.get("when"):
+            target += f" (если «{process['flags'][nxt['when']]}», иначе «{stages[nxt['next']]['label']}»)"
+        lines.append(f"Выход из этапа «{stage['label']}» → {target}.")
+    if gate := stage.get("gate"):
+        cond = f" (только если «{process['flags'][gate['when']]}»)" if gate.get("when") else ""
+        lines.append(
+            f"ШЛЮЗ на выходе из «{stage['label']}»{cond}: нужна отметка «{process['flags'][gate['flag']]}». "
+            f"Ставит: {flag_setters(process, gate['flag'])}. Без неё сделка не уходит с этого этапа; войти в этот этап шлюз не мешает."
+        )
+    return "\n".join(lines)
+
+
+def branches_block(process: dict, steps: list[dict]) -> str:
+    lines = ["## Проблемные ветки (закрытие ветки само новую задачу не открывает, только то, что сказано у её кнопки)"]
+    for key in reachable_branches(process, steps):
+        b = process["branches"][key]
+        name = first_sentence(b["task"])
+        details = b["task"][len(name):].lstrip(". ")
+        hold = "держит переход" if b.get("blocking", True) else "не держит переход"
+        due = f", срок {b['due_days']} дн" if b.get("due_days") else ""
+        lines.append(
+            f"- «{name}» — {person_of(process, b['role'])}, {hold}{due}. {details}\n"
+            f"  кнопки: " + "; ".join(option_text(process, o) for o in options(process, b))
+        )
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def pto_block(process: dict, steps: list[dict]) -> str:
+    used = [s for s in steps if s.get("pto")]
+    if not used:
+        return ""
+    lines = [
+        "## Сервис ПТО",
+        "Это программа: не сотрудник с ролью «ПТО» и не агент. Сама ничего не отправляет, ты файлы в неё не передаёшь и её результата не видишь. "
+        "Запускает человек кнопкой в карточке; если мост не настроен на сервис, там только ссылка на него. Обработка идёт не сразу, "
+        "результат появляется в карточке и остаётся в файлах проекта. Запуск и результат карточку не закрывают. Используется только здесь:",
+    ]
+    for s in used:
+        lines.append(f"- [{sid(s)}] {person_of(process, s['role'])}, «{s['pto']['label']}»: {PTO_KINDS[s['pto']['kind']]}.")
+        use = [o["label"] for o in options(process, s) if o.get("use_pto")]
+        if use:
+            other = ", ".join(f"«{o['label']}»" for o in options(process, s) if not o.get("use_pto"))
+            lines.append(
+                f"  Пока обработка идёт, «{use[0]}» не принимается. Если результат готов и нажато «{use[0]}», переведённый файл "
+                f"становится последней спецификацией заказчика, и дальше по процессу (подпись, сравнение) идёт он. Если ПТО не запускали, "
+                f"он завершился ошибкой или нажато {other}, дальше идёт прежний файл."
+            )
+        else:
+            lines.append(
+                "  Результат — вспомогательный отчёт: он не утверждает спецификацию и не заменяет файл, который человек загружает кнопкой карточки. "
+                "Карточку можно закрыть, не дожидаясь результата."
+            )
+    return "\n".join(lines)
+
+
+def process_map(process: dict, stages: list[dict] | None = None) -> str:
+    """Карта процесса для промпта: все этапы или только перечисленные."""
+    stages = stages or [s for s in process["stages"] if s.get("waves")]
+    steps = [s for st in stages for s in stage_steps(st)]
+    esc = process["escalation"]
+    people = "\n".join(f"- {r['person']} — {r['name']}" for r in process["roles"].values())
+    blocks = [
+        "# Карта процесса",
+        f"## Кто есть кто (полный список ролей, других нет)\n{people}",
+        MECHANICS,
+        f"Сроки: напоминание исполнителю за {esc['remind_days']} дн. и в день срока; просрочка от {esc['after_days']} дн. — "
+        f"уведомление: {person_of(process, esc['to'])}.",
+        *[stage_block(process, st) for st in stages],
+        branches_block(process, steps),
+        pto_block(process, steps),
+        STRICT,
+    ]
+    return "\n\n".join(b for b in blocks if b)
+
+
 def header(process: dict, agent_key: str) -> str:
     agent = process["agents"][agent_key]
     people = ", ".join(f"{process['roles'][r]['person']} ({process['roles'][r]['name']})" for r in agent["roles"])
@@ -118,7 +377,11 @@ def header(process: dict, agent_key: str) -> str:
 
 
 def crm_block() -> str:
-    return f"Данные CRM сейчас (сделки и открытые задачи твоей роли):\n{{{{#{H}.body#}}}}"
+    return (
+        "Данные CRM сейчас (сделки, открытые задачи твоей роли и что открыто по каждой сделке; "
+        "номер в [скобках] — карточка из карты процесса):\n"
+        f"{{{{#{H}.body#}}}}"
+    )
 
 
 def bridge_block() -> str:
@@ -141,19 +404,20 @@ def stage_prompt(process: dict, agent_key: str, stage: dict, steps: list[dict]) 
         f"- Напомни правила и эскалации этапа, если они есть.\n"
         f"- В конце: что произойдёт после подтверждения (какой шаг откроется дальше).\n"
         f"Флаги сделки: {flags}.\n\n"
+        f"{process_map(process, [stage])}\n\n"
         f"{bridge_block()}\n\n{crm_block()}\n\n{TASK_CONTRACT}"
     )
 
 
 def generic_task_prompt(process: dict, agent_key: str, all_steps: str) -> str:
     return (
-        f"{header(process, agent_key)}\n\nТвои шаги в процессе:\n{all_steps}\n\n"
+        f"{header(process, agent_key)}\n\nТвои шаги в процессе:\n{all_steps}\n\n{process_map(process)}\n\n"
         f"{bridge_block()}\n\n{crm_block()}\n\n{TASK_CONTRACT}"
     )
 
 
 def intent_prompt(process: dict, agent_key: str, intent: str, pairs: list[tuple[dict, dict]]) -> str:
-    base = header(process, agent_key)
+    base = f"{header(process, agent_key)}\n\n{process_map(process)}"
     all_steps = "\n".join(step_line(process, st, sp) for st, sp in pairs)
     if intent == "status":
         rules = "\n".join(f"- [{st['label']} · {sp['card']}] {r}" for st, sp in pairs for r in sp.get("rules", []) if "эскалац" in r.lower() or "дн" in r.lower())
@@ -187,8 +451,8 @@ def intent_prompt(process: dict, agent_key: str, intent: str, pairs: list[tuple[
             "Для каждого пункта: что именно сверить с чем. Затем: что делать, если пункт не прошёл (кому написать, держит ли это переход)."
         )
     return (
-        f"{base}\n\nТвои шаги в процессе (карта процессов v4):\n{all_steps}\n\n{crm_block()}\n\n"
-        "Отвечай по процессу: какой шаг, кто делает, срок, правила, что откроется дальше. Если шаг не твой — назови роль."
+        f"{base}\n\nТвои шаги в процессе:\n{all_steps}\n\n{crm_block()}\n\n"
+        "Отвечай по процессу: какой шаг, кто делает, срок, кнопки, что держит переход и что откроется дальше. Если шаг не твой — назови, чей."
     )
 
 

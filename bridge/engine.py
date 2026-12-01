@@ -86,6 +86,21 @@ def calendar_date(value: str) -> str:
 
 
 PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?(?:\|([^}]*))?\}")
+# «{techDoors?техническим:квартирным}»: текст по отметке или полю сделки (есть значение — первый вариант).
+CONDITION = re.compile(r"\{(\w+)\?([^:{}]*):([^{}]*)\}")
+
+
+def upload_kinds(opt: dict) -> list[str]:
+    """Какие документы требует кнопка: `upload: spec` или `upload: [contract, spec]`."""
+    kinds = opt.get("upload") or []
+    return [kinds] if isinstance(kinds, str) else list(kinds)
+
+
+def field_value(f: dict, value) -> str:
+    """Значение поля для показа: у «да/нет» — подпись варианта, а не True/False."""
+    if f.get("type") == "bool":
+        return f["choices"][0] if value is True else ""  # «нет» в CRM не отличить от «не выбрано»: пусть выберут
+    return "" if value in (None, False) else str(value)
 
 
 def fill(text: str, deal: dict) -> str | None:
@@ -96,6 +111,7 @@ def fill(text: str, deal: dict) -> str | None:
     """
     values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip()}
     missing = False
+    text = CONDITION.sub(lambda m: m.group(2) if deal.get(m.group(1)) else m.group(3), text or "")
 
     def sub(m: re.Match) -> str:
         nonlocal missing
@@ -420,6 +436,8 @@ def step_of(row: tuple) -> dict | None:
 
 
 class Engine:
+    before_apply = None  # проверка перед ответом на задачу (подключает сервис ПТО)
+
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
         self.draft_pool = ThreadPoolExecutor(max_workers=len(PROCESS["roles"]))
@@ -446,6 +464,31 @@ class Engine:
         except ValueError:
             return None
 
+    @staticmethod
+    def due_from_field(step: dict, deal: dict) -> str | None:
+        """Срок задачи по дате из сделки (`due_field` ± `due_offset`), 18:00 по Астане."""
+        value = deal.get(step.get("due_field"))
+        if not value:
+            return None
+        try:
+            day = datetime.fromisoformat(calendar_date(str(value))) + timedelta(days=step.get("due_offset", 0))
+        except ValueError:
+            return None
+        return day.replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
+
+    def refresh_due(self, deal: dict) -> None:
+        """Дату в сделке перенесли (в карточке или в CRM) — сроки уже открытых задач переносятся вместе с ней."""
+        rows = self.store.db.execute(
+            "select id, spec, due from task where deal_id=? and done=0", (deal["id"],)).fetchall()
+        for task_id, spec, due in rows:
+            new = self.due_from_field(json.loads(spec or "{}"), deal)
+            if new and new != due:
+                self.crm.update("tasks", task_id, {"dueAt": new})
+                with self.store.lock:
+                    self.store.db.execute("update task set due=? where id=?", (new, task_id))
+                    self.store.db.commit()
+                log.info("deal %s: due of task %s moved to %s", deal.get("name"), task_id, new)
+
     def available(self, step: dict, deal: dict) -> bool:
         day = self.available_on(step, deal)
         return day is None or day <= datetime.now(BUSINESS_TZ).date()
@@ -455,6 +498,8 @@ class Engine:
         stage_key = deal.get("stage")
         if stage_key not in STAGES:
             return
+        if not STAGES[stage_key].get("service"):
+            self.refresh_due(deal)
         if not STAGES[stage_key].get("service") and stage_key != "OPLACHENO":
             self.repair_continuations(deal)
         known_stage, wave, held = self.store.deal(deal["id"])
@@ -542,6 +587,7 @@ class Engine:
         more = ([nxt] if nxt else []) + spawned(step)
         if more and known_stage in STAGES and not STAGES[known_stage].get("service") and stage_key in STAGES:
             deal = self.crm.get("opportunities", deal_id)
+            more = [s for s in more if self.needed(deal, s)]
             self.create_tasks(deal, STAGES[stage_key], wave, more)
         if known_stage != stage_key or current_wave != wave:
             if known_stage in STAGES:
@@ -731,13 +777,8 @@ class Engine:
             payload["assigneeId"] = member
         if step.get("due_days"):
             payload["dueAt"] = (datetime.now(timezone.utc) + timedelta(days=step["due_days"])).isoformat()
-        due = deal.get(step.get("due_field"))
-        if due:
-            try:
-                due_day = datetime.fromisoformat(calendar_date(str(due))) + timedelta(days=step.get("due_offset", 0))
-                payload["dueAt"] = due_day.replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
-            except ValueError:
-                pass
+        if due := self.due_from_field(step, deal):
+            payload["dueAt"] = due
         task = self.crm.create("tasks", payload)
         self.crm.create("taskTargets", {"taskId": task["id"], "targetOpportunityId": deal["id"]})
         self.store.add_task(task["id"], deal["id"], stage["key"], wave, step, payload.get("dueAt"))
@@ -771,11 +812,17 @@ class Engine:
         if opt.get("reason") and not (reason or "").strip():
             raise ValueError("Напишите, что случилось: это уйдёт в задачу следующему.")
         # Пункты проверки — подсказка, а не замок (замечание босса): отмеченные записываем в ответ, пустые не мешают.
-        had = self.store.docs(deal_id) if opt.get("upload") else []
-        if opt.get("upload") and not files and not any(d["task_id"] == task_id for d in had):
+        kinds = upload_kinds(opt)
+        had = self.store.docs(deal_id) if kinds else []
+        if len(kinds) == 1 and not files and not any(d["task_id"] == task_id for d in had):
             raise ValueError("Загрузите файл: без него задачу не закрыть.")
-        keys = [f["key"] for f in step.get("fields") or []]
-        values = {k: str(fields.get(k, deal.get(k)) or "").strip() for k in keys}
+        for kind in kinds if len(kinds) > 1 else []:  # несколько документов: каждый своей кнопкой в карточке
+            if not any(len(f) > 2 and f[2] == kind for f in files) and not any(
+                    d["task_id"] == task_id and d["kind"] == kind for d in had):
+                raise ValueError(f"Загрузите файл: «{DOC_TYPES.get(kind, kind)}».")
+        field_defs = {f["key"]: f for f in step.get("fields") or []}
+        values = {k: str(fields.get(k) if k in fields else field_value(f, deal.get(k)) or "").strip()
+                  for k, f in field_defs.items()}
         if opt.get("save") and any(not values[f["key"]] for f in step.get("fields") or [] if f.get("required", True)):
             raise ValueError("Заполните все поля.")
         for f in step.get("fields") or []:
@@ -797,21 +844,40 @@ class Engine:
                 if not math.isfinite(number) or number < f.get("min", 0):
                     raise ValueError(f"«{f['label']}»: укажите число не меньше {f.get('min', 0)}.")
                 values[f["key"]] = str(int(number)) if number.is_integer() else str(number)
+            if f.get("type") in ("select", "bool") and value not in f["choices"]:
+                raise ValueError(f"«{f['label']}»: выберите вариант из списка.")
+        shown = dict(values)  # для ленты и задачи в CRM: «Технические», а не True
+        stored = {k: (v == field_defs[k]["choices"][0]) if field_defs[k].get("type") == "bool" else v
+                  for k, v in values.items()}
 
-        saved = self.save_files(deal_id, task_id, opt.get("upload") or "other", files, role, files_dir, public_url)
+        if len(kinds) > 1:
+            saved = []
+            for kind in kinds:
+                saved += self.save_files(deal_id, task_id, kind, [f[:2] for f in files if len(f) > 2 and f[2] == kind],
+                                         role, files_dir, public_url)
+        else:
+            saved = self.save_files(deal_id, task_id, kinds[0] if kinds else "other", [f[:2] for f in files],
+                                    role, files_dir, public_url)
         if values and opt.get("save"):
-            self.crm.update("opportunities", deal_id, values)
-            deal = {**deal, **values}
+            self.crm.update("opportunities", deal_id, stored)
+            deal = {**deal, **stored}
+        if opt.get("stamp"):  # дата нажатия (плюс `stamp_days` дней из сделки) — в поле сделки
+            days = str(deal.get(opt.get("stamp_days")) or "").strip() if opt.get("stamp_days") else "0"
+            if days.isdigit():  # срок в договоре не указан — дату вписывает человек
+                day = (datetime.now(BUSINESS_TZ).date() + timedelta(days=int(days))).isoformat()
+                self.crm.update("opportunities", deal_id, {opt["stamp"]: day})
+                deal = {**deal, opt["stamp"]: day}
         groups = opt.get("group") or []
-        for g in [groups] if isinstance(groups, str) else groups:
-            self.store.log(deal_id, "group", f"В группу: {fill(g, deal) or g}")
+        posted = [fill(g, deal) or g for g in ([groups] if isinstance(groups, str) else groups)]
+        for title in posted:
+            self.store.log(deal_id, "group", f"В группу: {title}")
 
         lines = []
         if checks:
             lines.append("**Проверено:** " + "; ".join(checks))
         for f in step.get("fields") or []:
-            if values.get(f["key"]):
-                lines.append(f"**{f['label']}:** {values[f['key']]}")
+            if shown.get(f["key"]):
+                lines.append(f"**{f['label']}:** {shown[f['key']]}")
         for d in saved:
             lines.append(f"**Файл:** [{d['name']}]({public_url}/files/{d['id']})")
         if opt.get("sign"):
@@ -825,8 +891,11 @@ class Engine:
             # Проблемная кнопка без своего текста: человек видит, кому ушла задача, а не пустой ответ.
             br = PROCESS["branches"][opt["then"]]
             reply = f"Записал. Задача — {PROCESS['roles'][br['role']]['person']}: {br['task'].split('.')[0]}."
-        data = {"checks": checks, "fields": {k: v for k, v in values.items() if opt.get("save")},
+        data = {"checks": checks, "fields": {k: v for k, v in shown.items() if opt.get("save")},
                 "files": saved, "sign": opt.get("sign"), "reason": reason or "", "pri": idx == 0}
+        if posted:  # лента группы берёт файлы и поля из этого ответа, а не из сегодняшней сделки
+            data["posted"] = posted
+            data["snapshot"] = {k: deal[k] for k in ["name", *PROCESS["fields"]] if deal.get(k)}
         if not res.get("kept"):
             self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"]}
@@ -877,6 +946,8 @@ class Engine:
         task = self.crm.get("tasks", task_id)
         if not task or task.get("status") == "DONE":
             raise TaskUnavailableError("Задача уже закрыта или удалена в CRM.")
+        if self.before_apply:
+            self.before_apply(row, idx)  # может отказать (ValueError): например, ПТО ещё не закончил
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
         person = PROCESS["roles"][role]["person"]

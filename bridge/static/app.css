@@ -302,6 +302,8 @@ svg{flex:none}
 .gpin{flex:none;display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line2);background:var(--pinbg);font-size:14px}
 .gpin span.t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gpin span.n{font-size:12px;color:var(--mut);flex:none}
+.g-card .g-nx b{font-size:13px}
+button.gpin{width:100%;text-align:left;border-width:0 0 1px;border-style:solid;cursor:pointer}
 .gchat{padding:14px 14px 10px;display:flex;flex-direction:column;gap:12px}
 .dpill{align-self:center;font-size:12px;color:var(--mut);padding:4px 10px;border-radius:10px;background:var(--card)}
 .g-row{display:flex;gap:8px;align-items:flex-start;border-radius:12px;transition:background-color .6s}

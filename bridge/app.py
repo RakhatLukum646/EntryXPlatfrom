@@ -29,7 +29,9 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 load_dotenv(Path(__file__).with_name(".env"))
 
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
-from engine import PROCESS, STAGES, Agents, Engine, Store, slim_deal  # noqa: E402
+from engine import (  # noqa: E402
+    DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Store, chain_next, options_of, slim_deal, spawned, step_of,
+)
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
 )
@@ -37,6 +39,7 @@ from inbox import hot_count, inbox  # noqa: E402
 from tracker import all_tasks, tracker  # noqa: E402
 from twenty import Twenty  # noqa: E402
 import appdata  # noqa: E402
+from pto import Client, Pto  # noqa: E402
 import webchat  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -174,6 +177,10 @@ def poll_forever() -> None:
             sync_once()
         except Exception:
             log.exception("sync failed")
+        try:
+            pto.poll()  # вне lock: ПТО может отвечать долго, а карточки должны работать
+        except Exception:
+            log.exception("pto poll failed")
         time.sleep(interval)
 
 
@@ -188,6 +195,67 @@ def health() -> dict:
     return {"ok": True}
 
 
+def card_title(step: dict) -> str:
+    """«[1/7] Сверить и загрузить спецификацию»: номер тот же, что в карте процесса в промпте агента."""
+    if step.get("branch"):
+        return f"[ветка] {step['task'].split('.')[0]}"
+    return f"[{step.get('id') or step.get('card')}] {step.get('title') or step.get('task', '').split('.')[0]}"
+
+
+def task_facts(deal: dict, row: tuple, holds: bool) -> list[str]:
+    """Факты открытой задачи пользователя: кнопки, подписи, сервис ПТО и что откроется после закрытия."""
+    task_id, deal_id, stage_key, wave = row[:4]
+    step = step_of(row) or {}
+    opts = options_of(step)
+    out = ["  кнопки: " + "; ".join(f"«{o['label']}»" for o in opts)]
+    for key in sorted({o["sign"] for o in opts if o.get("sign")}):
+        signed = engine.store.signed(deal_id, key)
+        out.append("  уже подписали: " + (", ".join(PROCESS["roles"][r]["person"] for r in signed) or "никто"))
+    if (STEP_CATALOG.get(step.get("id")) or step).get("pto"):
+        if not (views.pto and views.pto.client):
+            state = "не настроен, в карточке только ссылка"
+        else:
+            run = views.pto.last(task_id)
+            state = {"running": "обрабатывает файлы", "done": "результат готов",
+                     "failed": "завершился ошибкой"}[run["status"]] if run else "не запускали"
+        out.append(f"  сервис ПТО: {state}")
+    nxt = chain_next(step) if step else None
+    more = [s for s in ([nxt] if nxt else []) + spawned(step) if engine.needed(deal, s)]
+    if more:
+        out.append("  после закрытия откроется: " +
+                   ", ".join(f"{PROCESS['roles'][s['role']]['person']} — {card_title(s)}" for s in more))
+    if holds and not any(s.get("blocking", True) for s in more):
+        out.append("  " + engine.forecast(deal, stage_key, wave, task_id))
+    return out
+
+
+def deal_facts(deal: dict) -> list[str]:
+    """Что по сделке открыто прямо сейчас у всех ролей, шлюз этапа и какие документы уже есть."""
+    deal_id, stage = deal["id"], STAGES.get(deal.get("stage"))
+    if not stage:
+        return []
+    out = [f"{deal.get('name') or 'сделка'} · этап «{stage['label']}»:"]
+    ids = engine.store.db.execute("select id from task where deal_id=? and done=0", (deal_id,)).fetchall()
+    for (task_id,) in ids:
+        row = engine.store.task_row(task_id)
+        step = step_of(row) or {"card": row[5], "task": "задача"}
+        mark = "держит переход" if views.holds_transition(row) else "переход не держит"
+        if not engine.available(step, deal):
+            mark += f", запланирована на {engine.available_on(step, deal).strftime('%d.%m.%Y')}"
+        out.append(f"  открыто · {PROCESS['roles'][row[4]]['person']}: {card_title(step)} · {mark}")
+    if not ids:
+        out.append("  открытых задач нет")
+    gate = stage.get("gate")
+    if gate and engine.flag(deal, gate.get("when")):
+        state = "выполнено" if engine.flag(deal, gate["flag"]) else f"НЕ выполнено. {gate['message']}"
+        out.append(f"  шлюз на выходе из этапа, отметка «{PROCESS['flags'][gate['flag']]}»: {state}")
+    latest = {d["kind"]: d["id"] for d in engine.store.docs(deal_id) if d["kind"] in DOC_TYPES}
+    from_pto = views.pto.result_ids(deal_id) if views.pto else set()
+    names = [DOC_TYPES[k] + (" (последняя версия из сервиса ПТО)" if v in from_pto else "") for k, v in latest.items()]
+    out.append("  загруженные документы: " + (", ".join(names) or "нет"))
+    return out
+
+
 @app.get("/context", response_class=PlainTextResponse)
 def context(agent: str = "") -> str:
     """Живые данные для агента Dify: сделки и открытые задачи ролей агента. Без lock: Dify зовёт это, пока мост ждёт Dify."""
@@ -195,24 +263,32 @@ def context(agent: str = "") -> str:
     # Первая строка-метка: флоу Dify по ней отправит следующее сообщение в мост как причину ответа.
     lines = [PENDING_MARK] if engine.store.pending(agent) else []
     lines.append("Сделки:")
-    for deal in crm.list("opportunities"):
+    deals = crm.list("opportunities")
+    for deal in deals:
         d = slim_deal(deal)
         lines.append("- " + "; ".join(f"{k}: {v}" for k, v in d.items()))
     # Задачи — из базы моста, с названием сделки и пометкой «держит этап / параллельно»: иначе модель
     # видела «Сейчас шаг: Юлия» в сделке и отвечала «твоих задач нет», хотя параллельная задача была.
-    names = {d["id"]: d.get("name") or "сделка" for d in crm.list("opportunities")}
+    by_id = {d["id"]: d for d in deals}
     mine = [r for r in views.live_items(agent)] if roles else []
     lines.append(f"\nОткрытые задачи пользователя (ВСЕ, включая параллельные): {len(mine)}." if roles else "\nОткрытые задачи:")
     if roles and not mine:
         lines.append("- нет")
     for _, _, _, row, task, due_text, holds in mine:
+        deal = by_id.get(row[1]) or {"id": row[1]}
         kind = "держит этап" if holds else "параллельно, этап не держит"
-        lines.append(f"- {names.get(row[1], 'сделка')}: {task.get('title') or ''} · {kind}" + (f" · {due_text}" if due_text else ""))
+        lines.append(f"- {deal.get('name') or 'сделка'}: {card_title(step_of(row) or {'card': row[5], 'task': task.get('title') or ''})} · {kind}"
+                     + (f" · {due_text}" if due_text else ""))
+        lines += task_facts(deal, row, holds)
     if not roles:
         for task in crm.open_tasks():
             due = f" · срок {task['dueAt'][:10]}" if task.get("dueAt") else ""
             lines.append(f"- {task.get('title') or ''}{due}")
-    lines.append("\nЕсли в списке выше есть задачи — у пользователя есть дела, даже если «Сейчас шаг» в сделке у другого человека.")
+    else:
+        lines.append("\nЧто сейчас открыто по сделкам (все роли):")
+        for deal in deals:
+            lines += deal_facts(deal)
+    lines.append("\nЕсли в списке задач пользователя что-то есть — у него есть дела, даже если «Сейчас шаг» в сделке у другого человека.")
     return "\n".join(lines)
 
 
@@ -324,7 +400,7 @@ async def answer_api(request: Request) -> dict:
         data = base64.b64decode(f.get("data") or "")
         if len(data) > MAX_FILE:
             raise HTTPException(413, f"Файл «{f.get('name')}» больше 25 МБ.")
-        files.append((f.get("name") or "file", data))
+        files.append((f.get("name") or "file", data, f.get("kind") or ""))  # kind: какой документ из карточки
 
     def run() -> dict:
         with lock:
@@ -368,6 +444,31 @@ async def docs_api(request: Request) -> dict:
     role = row[4] if row else mine[0]
     saved = await run_in_threadpool(engine.save_files, deal_id, task_id, "other", files, role, FILES_DIR, PUBLIC_URL)
     return {"ok": True, "files": saved}
+
+
+@app.post("/api/pto")
+async def pto_api(request: Request) -> dict:
+    """Кнопка «…в ПТО» в карточке: отправить файлы сделки в сервис. Результат заберёт опрос."""
+    body = await request.json()
+    task_id, agent = body.get("task_id") or "", body.get("agent") or ""
+    check_agent(request, agent)
+    row = engine.store.task_row(task_id)
+    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    files = []
+    for f in body.get("files") or []:
+        try:
+            data = base64.b64decode(f.get("data") or "", validate=True)
+        except ValueError as exc:
+            raise HTTPException(400, f"Файл «{f.get('name')}» передан с ошибкой.") from exc
+        if len(data) > MAX_FILE:
+            raise HTTPException(413, f"Файл «{f.get('name')}» больше 25 МБ.")
+        files.append((f.get("name") or "file", data))
+    try:
+        await run_in_threadpool(pto.start, task_id, files)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
 
 
 @app.get("/files/{doc_id}", include_in_schema=False)
@@ -422,12 +523,19 @@ def status() -> str:
 
 
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))
+pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
 
 
 @app.get("/chat", response_class=PlainTextResponse)
 def chat(agent: str, q: str = "") -> str:
     """Ответы чата агента Dify без LLM: «Сегодня», варианты ответа, «Черновик», «Мои проекты», причина, «готово» текстом."""
-    q = q.strip()
+    try:
+        return chat_reply(agent, q.strip())
+    except ValueError as exc:  # ответ сейчас принять нельзя — говорим почему, задача остаётся открытой
+        return str(exc)
+
+
+def chat_reply(agent: str, q: str) -> str:
     if q == CMD_ACTIONS:
         return views.actions(agent)
     if engine.store.pending(agent):

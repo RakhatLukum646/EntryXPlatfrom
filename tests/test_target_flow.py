@@ -7,10 +7,24 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of
-from appdata import card_of, crew_options
+from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG
+from pto import Pto
+from appdata import card_of, crew_options, feed_of, group_text
 from chat_views import ChatViews
 from tracker import all_tasks
+
+
+def group_titles(node):
+    """Все записи «group» из шагов процесса, на любой глубине."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "group":
+                yield from [value] if isinstance(value, str) else value
+            else:
+                yield from group_titles(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from group_titles(item)
 
 
 class MemoryCRM:
@@ -76,13 +90,118 @@ class TargetFlowTests(unittest.TestCase):
         self.crm.update("tasks", tasks[0]["id"], {"status": "DONE"})
         self.assertNotIn(tasks[0]["id"], [t["id"] for t in all_tasks(self.crm, self.engine)["tasks"]])
 
+    def test_group_feed_shows_each_piece_of_news_once(self):
+        for kind, text in [("group", "В группу: Сделка в «Сверке»"),
+                           ("stage", "Бот перевёл сделку: «Договор с заказчиком» → «Сверка»"),
+                           ("task", "Задача для Юлия: Сверить спецификацию"),
+                           ("answer", "Юлия: «Отправлено»"),
+                           ("problem", "Юлия: «Срок сдвигается». Причина: завод занят")]:
+            self.store.log("project1", kind, text)
+        feed = feed_of(self.views, self.deal)
+        self.assertEqual([(e["title"], e["text"], e["prob"]) for e in feed],
+                         [("Сделка в «Сверке»", "Договор и спецификация заказчика подписаны. Сверка — Юлия, 3 дня.", False), ("Юлия: «Срок сдвигается»", "завод занят", True)])
+        self.assertEqual([e["next"] for e in feed], ["Юлия: сверить спецификацию", ""])
+
+    def test_group_status_text_skips_lines_without_deal_data(self):
+        deal = {**self.deal, "truckNumber": "718 KZA 01", "sntNumber": "15"}
+        self.assertEqual(group_text("Машина найдена", deal), "718 KZA 01")
+        self.assertEqual(group_text("СНТ выставлена: 15", deal), "До прохода границы. Номер СНТ в сделке.")
+        self.assertEqual(group_text("Нет такого статуса", deal), "")
+        posted = {g for stage in PROCESS["stages"] for g in group_titles(stage)}
+        self.assertFalse(set(PROCESS["group_texts"]) - posted, "текст для статуса, которого нет в шагах")
+
+    def test_pto_runs_only_on_demand_and_does_not_close_the_task(self):
+        class FakePto:
+            sent = None
+
+            def create(self, kind, title, files):
+                self.sent = (kind, [name for name, _ in files])
+                return {"id": "run1"}
+
+            def get(self, run_id):
+                return {"status": "done", "artifacts": [
+                    {"role": "primary_input", "artifact": {"original_filename": "spec.pdf", "download_url": "/in"}},
+                    {"role": "result:comparison_report", "artifact": {"original_filename": "report.xlsx", "download_url": "/out"}}]}
+
+            def download(self, path):
+                return path.encode()
+
+        files_dir = Path(self.temp.name) / "files"
+        client = FakePto()
+        pto = Pto(self.engine, client, files_dir, "http://app")
+        step = {**STEP_CATALOG["1/7"], "role": "yulia", "card": "1"}
+        self.store.add_task("task1", "project1", "SVERKA", 0, step)
+        with self.assertRaises(ValueError):  # без спецификации заказчика отправлять нечего
+            pto.start("task1", [("kp.xlsx", b"kp")])
+        self.engine.save_files("project1", "", "spec", [("spec.pdf", b"spec")], "manager", files_dir, "http://app")
+        self.assertIsNone(client.sent)
+        pto.start("task1", [("kp.xlsx", b"kp")])
+        self.assertEqual(client.sent, ("specification", ["spec.pdf", "kp.xlsx"]))
+        pto.poll()
+        run = pto.last("task1")
+        self.assertEqual((run["status"], [f["name"] for f in run["files"]]), ("done", ["report.xlsx"]))
+        self.assertFalse([d for d in self.store.docs("project1") if d["task_id"] == "task1"])
+        self.assertIn("task1", self.store.open_task_ids())
+
+    def test_converted_file_goes_on_to_signing_and_running_conversion_blocks_it(self):
+        class FakePto:
+            status = "processing"
+
+            def create(self, kind, title, files):
+                return {"id": "run2"}
+
+            def get(self, run_id):
+                return {"status": self.status, "artifacts": [{"role": "result:converted_workbook",
+                        "artifact": {"original_filename": "gladium.xlsx", "download_url": "/out"}}]}
+
+            def download(self, path):
+                return b"converted"
+
+        files_dir = Path(self.temp.name) / "files"
+        client = FakePto()
+        pto = Pto(self.engine, client, files_dir, "http://app")
+        self.engine.save_files("project1", "", "spec", [("original.pdf", b"spec")], "manager", files_dir, "http://app")
+        self.store.add_task("task2", "project1", "DOGOVOR", 0, {**STEP_CATALOG["1/2a"], "role": "manager", "card": "1"})
+        self.crm.data["tasks"]["task2"] = {"id": "task2", "status": "TODO"}
+        self.crm.update("opportunities", "project1", {"techDoors": True})  # перевод в Гладиум — для технических дверей
+        pto.start("task2", [])
+        with self.assertRaisesRegex(ValueError, "ещё переводит"):
+            self.engine.answer("task2", 0, files_dir=files_dir)
+        self.assertEqual(self.crm.get("tasks", "task2")["status"], "TODO")
+        client.status = "done"
+        pto.poll()
+        self.engine.answer("task2", 0, files_dir=files_dir)
+        self.assertEqual(self.store.docs("project1", "spec")[-1]["name"], "gladium.xlsx")
+        self.assertEqual(len(pto.result_ids("project1")), 1)
+        with self.assertRaisesRegex(ValueError, "уже закрыта"):
+            self.store.db.execute("update task set done=1 where id='task2'")
+            pto.start("task2", [])
+
+    def test_manual_return_stays_in_the_group_feed(self):
+        self.store.log("project1", "group", "В группу: Сделка в «Сверке»")
+        self.store.log("project1", "manual", "Сделку перевели вручную: «Сверка» → «Договор с заказчиком»")
+        self.assertEqual([e["title"] for e in feed_of(self.views, self.deal)],
+                         ["Сделка в «Сверке»", "Сделка в «Договор с заказчиком»"])
+
+    def test_pto_button_is_shown_only_on_steps_that_need_the_service(self):
+        row = ("task1", "project1", "SVERKA", 0, "yulia", "1", 0, None)
+        step = {"id": "1/7", "title": "Сверить и загрузить спецификацию", "options": [{"label": "Загрузить"}]}
+        card = card_of(self.views, step, self.deal, row)  # шаг из базы без `pto` — берётся из процесса
+        self.assertEqual((card["service"]["kind"], card["service"]["url"], card["service"]["ready"]),
+                         ("specification", PROCESS["pto_url"], False))
+        other = card_of(self.views, {**step, "id": "1/1"}, self.deal, row)
+        self.assertIsNone(other["service"])
+
     def answer(self, row, opt=0, overrides=None):
         step = step_of(row)
         fields = {}
         for f in step.get("fields", []):
-            fields[f["key"]] = "2000-01-01" if f.get("type") == "date" else "09:00" if f.get("type") == "time" else "120" if f.get("type") == "number" else "Значение"
+            fields[f["key"]] = ("2000-01-01" if f.get("type") == "date" else "09:00" if f.get("type") == "time"
+                                else "120" if f.get("type") == "number" else f["choices"][0] if f.get("choices") else "Значение")
         fields.update(overrides or {})
-        files = [("document.pdf", b"%PDF-test")] if options_of(step)[opt].get("upload") else []
+        kinds = options_of(step)[opt].get("upload") or []
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        files = [(f"{k}.pdf", b"%PDF-test", k) for k in kinds]
         result = self.engine.answer(row[0], opt, fields=fields, files=files, files_dir=Path(self.temp.name) / "files")
         if not result.get("kept"):
             self.engine.on_task_done(row[0])
@@ -115,6 +234,45 @@ class TargetFlowTests(unittest.TestCase):
             self.engine._create_task({}, STAGES["DOGOVOR"], 0, step, Agents._template(step, {}))
         self.assertEqual(self.crm.data, before)
 
+    def test_contract_card_takes_both_files_and_sets_flags(self):
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        row = self.find("1/1")
+        files_dir = Path(self.temp.name) / "files"
+        with self.assertRaisesRegex(ValueError, "Спецификация"):  # одного договора мало
+            self.engine.answer(row[0], 0, fields={"techDoors": "Технические", "needCustomerAdvance": "Нужен", "paymentDays": "15"},
+                               files=[("c.pdf", b"c", "contract")], files_dir=files_dir)
+        with self.assertRaisesRegex(ValueError, "выберите вариант"):
+            self.engine.answer(row[0], 0, fields={"techDoors": "Деревянные", "needCustomerAdvance": "Нужен", "paymentDays": "15"},
+                               files=[("c.pdf", b"c", "contract"), ("s.pdf", b"s", "spec")], files_dir=files_dir)
+        self.engine.answer(row[0], 0, fields={"techDoors": "Технические", "needCustomerAdvance": "Нужен", "paymentDays": "15"},
+                           files=[("c.pdf", b"c", "contract"), ("s.pdf", b"s", "spec")], files_dir=files_dir)
+        self.engine.on_task_done(row[0])
+        deal = self.crm.get("opportunities", "project1")
+        self.assertIs(deal["techDoors"], True)
+        self.assertIs(deal["needCustomerAdvance"], True)
+        self.assertEqual([d["kind"] for d in self.store.docs("project1")], ["contract", "spec"])
+        self.assertTrue(any(step_of(r).get("card") == "1б" for r in self.open_rows()))  # аванс нужен — задача Данилу
+
+    def test_registry_date_is_stamped_for_madina(self):
+        row = self.start("1а/2", "AVANS_ZAVOD")
+        self.answer(row)
+        self.assertRegex(self.crm.get("opportunities", "project1")["factoryInvoiceRegistered"], r"^\d{4}-\d{2}-\d{2}$")
+
+    def test_payment_date_is_counted_from_signed_invoices(self):
+        self.crm.update("opportunities", "project1", {"paymentDays": "15", "paymentDue": ""})
+        row = self.start("12/1", "NAKLADNYE")
+        self.answer(row)
+        expected = (datetime.now(BUSINESS_TZ).date() + timedelta(days=15)).isoformat()
+        self.assertEqual(self.crm.get("opportunities", "project1")["paymentDue"], expected)
+
+    def test_moved_date_moves_due_of_open_tasks(self):
+        self.crm.update("opportunities", "project1", {"productionDue": "2099-01-10"})
+        row = self.start("5/1", "POGRUZKA")
+        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith("2099-01-09T18:00"))
+        self.crm.update("opportunities", "project1", {"productionDue": "2099-02-20"})
+        self.engine.refresh_due(self.crm.get("opportunities", "project1"))
+        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith("2099-02-19T18:00"))
+
     def test_complete_flow_with_and_without_factory_advance(self):
         for advance in (False, True):
             with self.subTest(advance=advance):
@@ -132,9 +290,10 @@ class TargetFlowTests(unittest.TestCase):
                     self.assertIsNotNone(screen, step_of(row))
                     self.assertNotIn(screen, visited, "a completed step was replayed")
                     visited.append(screen)
-                    self.answer(row, int(advance) if screen == "1/17" else 0)
+                    self.answer(row, int(advance) if screen == "1/17" else 0,
+                                {"needCustomerAdvance": "Не нужен"} if screen == "1/1" else None)
                 self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "OPLACHENO")
-                self.assertEqual(len(visited), 88 if advance else 83)
+                self.assertEqual(len(visited), 83 if advance else 78)
                 self.assertEqual(len(self.open_rows()), 0)
                 self.assertTrue(self.crm.files)
                 self.assertEqual(self.crm.get("opportunities", "project1")["sntNumber"], "Значение")
