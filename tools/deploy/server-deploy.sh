@@ -45,6 +45,7 @@ cleanup() {
     if [[ $activated == 1 ]]; then
       echo 'Restoring the previous code and bridge image.' >&2
       if gitrepo checkout --detach --quiet "$previous" >> "$log" 2>&1 &&
+         docker tag "$rollback_image" entryx-bridge:latest >> "$log" 2>&1 &&
          (cd "$ROOT/bridge" && docker compose -f docker-compose.yml -f compose.server.yaml \
            -f "$backup/rollback.compose.yaml" up -d --no-deps --no-build --pull never bridge) >> "$log" 2>&1; then
         # Keep a failed release's new business data; database backups are for deliberate recovery.
