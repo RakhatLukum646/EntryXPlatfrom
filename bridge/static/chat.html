@@ -51,6 +51,8 @@
   .dp-cap { font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--mut); margin: 10px 0 6px; }
   .pr-row.done b { color: var(--mut); }
 </style>
+<link rel="manifest" href="/entryx.webmanifest" crossorigin="use-credentials">
+<meta name="apple-mobile-web-app-capable" content="yes">
 </head>
 <body>
 <header class="top" id="top"></header>
@@ -797,5 +799,6 @@ $("screen").addEventListener("touchend", e => {
   setInterval(() => { loadMe(); loadInbox(); }, 15000);
 })();
 </script>
+<script src="/push-client.js" defer></script>
 </body>
 </html>

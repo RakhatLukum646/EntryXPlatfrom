@@ -29,6 +29,12 @@ SNAPSHOT = {"opportunities": None, "tasks": "status[neq]:DONE"}
 ATTACHMENT_FILE_FIELD = "20202020-15db-460e-8166-c7b5d87ad4be"
 
 
+class TwentyError(RuntimeError):
+    def __init__(self, method: str, path: str, response: httpx.Response) -> None:
+        self.status_code = response.status_code
+        super().__init__(f"Twenty {method} {path} -> {response.status_code}: {response.text[:500]}")
+
+
 class Twenty:
     def __init__(self, base_url: str, api_key: str) -> None:
         self.http = httpx.Client(
@@ -64,12 +70,12 @@ class Twenty:
             if r.status_code != 429 or attempt == RETRIES_429:
                 break
             try:
-                wait = float(r.json().get("retryAfterSeconds") or 1)
+                wait = float(r.headers.get("Retry-After") or r.json().get("retryAfterSeconds") or 1)
             except ValueError:
                 wait = 1.0
             time.sleep(min(max(wait, 1.0), 10.0) * (1 + attempt / 2))
         if r.status_code >= 400:
-            raise RuntimeError(f"Twenty {method} {path} -> {r.status_code}: {r.text[:500]}")
+            raise TwentyError(method, path, r)
         data = r.json() if r.content else None
         if key:
             with self._lock:
@@ -138,14 +144,19 @@ class Twenty:
         return self._fetch_all(plural, params)
 
     def get(self, plural: str, record_id: str) -> dict:
-        if plural in SNAPSHOT:
-            rec = self._snapshot(plural).get(record_id)
-            if rec is not None:
-                return copy.deepcopy(rec)
-        rec = self._unwrap(self._req("GET", f"/rest/{plural}/{record_id}"))
-        if plural == "opportunities":
-            self._remember(plural, rec)  # новая сделка, которой ещё нет в снимке
-        return rec
+        try:
+            if plural in SNAPSHOT:
+                rec = self._snapshot(plural).get(record_id)
+                if rec is not None:
+                    return copy.deepcopy(rec)
+            rec = self._unwrap(self._req("GET", f"/rest/{plural}/{record_id}"))
+            if plural == "opportunities":
+                self._remember(plural, rec)  # новая сделка, которой ещё нет в снимке
+            return rec
+        except TwentyError as exc:
+            if exc.status_code == 404:
+                return {}
+            raise
 
     def create(self, plural: str, body: dict) -> dict:
         rec = self._unwrap(self._req("POST", f"/rest/{plural}", json=body))

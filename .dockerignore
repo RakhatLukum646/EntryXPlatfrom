@@ -1,0 +1,13 @@
+*
+!bridge/
+!bridge/**
+!process/
+!process/**
+bridge/.env
+bridge/*.env
+bridge/data/
+bridge/web-push/node_modules/
+bridge/tests/
+**/__pycache__/
+**/*.db
+**/*.log

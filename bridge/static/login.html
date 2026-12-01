@@ -29,7 +29,7 @@
   <div class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg></div>
   <h1>Entryx AI</h1>
   <p class="sub">Войдите, чтобы открыть задачи и сделки</p>
-  <form id="f" novalidate>
+  <form id="f" method="post" action="/api/login" novalidate>
     <label for="login">Логин</label>
     <input id="login" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required>
     <label for="password">Пароль</label>
@@ -42,7 +42,10 @@
 const f = document.getElementById("f"), err = document.getElementById("err"), go = document.getElementById("go");
 // Куда вернуться после входа: только свой адрес (не «//чужой-сайт»).
 const nxt = new URLSearchParams(location.search).get("next") || "/app";
-const target = /^\/(?!\/)/.test(nxt) ? nxt : "/app";
+const destination = new URL(nxt, location.origin);
+const target = destination.origin === location.origin
+  ? destination.pathname + destination.search + (destination.hash || location.hash)
+  : "/app";
 document.getElementById("login").focus();
 f.addEventListener("submit", async e => {
   e.preventDefault();

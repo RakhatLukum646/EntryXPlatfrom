@@ -1,0 +1,7 @@
+services:
+  server:
+    ports: !override
+      - "127.0.0.1:3000:3000"
+    environment:
+      IS_MULTIWORKSPACE_ENABLED: "false"
+      SIGN_IN_PREFILLED: "false"
