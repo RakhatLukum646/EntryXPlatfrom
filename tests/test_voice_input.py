@@ -12,18 +12,26 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from voice import configure_voice, validate_audio, MAX_AUDIO_BYTES
-from webchat import audio_to_text, SpeechError
+from webchat import audio_to_text, SpeechError, transcription_text, LEGACY_VOICE_QUERY, VOICE_QUERY
 
 
-def wav(seconds=1, rate=16000):
+def wav(seconds=1, rate=16000, silent=False):
     output = io.BytesIO()
     with wave.open(output, 'wb') as f:
         f.setnchannels(1); f.setsampwidth(2); f.setframerate(rate)
-        f.writeframes(b'\0\0' * int(seconds * rate))
+        f.writeframes((b'\0\0' if silent else b'\0\x01') * int(seconds * rate))
     return output.getvalue()
 
 
 class VoiceInputTests(unittest.TestCase):
+    def test_service_instructions_and_no_speech_never_become_a_draft(self):
+        for value in (None, '', '[НЕРАЗБОРЧИВО]', VOICE_QUERY, LEGACY_VOICE_QUERY,
+                      '\n«' + LEGACY_VOICE_QUERY.upper() + '»\n'):
+            with self.subTest(value=value), self.assertRaises(SpeechError) as caught:
+                transcription_text(value)
+            self.assertEqual(caught.exception.status, 422)
+        self.assertEqual(transcription_text('  Покажи мои задачи на сегодня. '), 'Покажи мои задачи на сегодня.')
+
     def setUp(self):
         self.calls = []
         app = FastAPI()
@@ -62,6 +70,7 @@ class VoiceInputTests(unittest.TestCase):
         self.assertEqual(self.post(wav()[:-20]).status_code, 422)
         self.assertEqual(self.post(wav(121)).status_code, 413)
         self.assertEqual(self.post(wav(rate=8000)).status_code, 415)
+        self.assertEqual(self.post(wav(silent=True)).status_code, 422)
         self.assertEqual(self.post(b'x' * (MAX_AUDIO_BYTES+1)).status_code, 413)
         self.assertEqual(self.calls, [])
 
@@ -77,6 +86,7 @@ class VoiceInputTests(unittest.TestCase):
                 return httpx.Response(201, json={'id':'uploaded-recording'})
             import json
             body = json.loads(request.content)
+            self.assertEqual(body['query'], VOICE_QUERY)
             self.assertEqual(body['files'], [{'type':'audio','transfer_method':'local_file','upload_file_id':'uploaded-recording'}])
             self.assertEqual(body['response_mode'], 'blocking')
             self.assertNotIn('conversation_id', body)

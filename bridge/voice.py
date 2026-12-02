@@ -1,6 +1,8 @@
 """Bounded WAV input for Dify STT. No audio is persisted or sent to chat automatically."""
 import asyncio
+from array import array
 import io
+import sys
 import wave
 
 from fastapi import HTTPException, Request
@@ -24,8 +26,14 @@ def validate_audio(data):
                 raise HTTPException(422, 'Запись пустая.')
             if frames / rate > MAX_AUDIO_SECONDS:
                 raise HTTPException(413, 'Длительность записи — не больше 2 минут.')
-            if len(audio.readframes(frames)) != frames * channels * width:
+            samples = audio.readframes(frames)
+            if len(samples) != frames * channels * width:
                 raise HTTPException(422, 'Запись повреждена. Попробуйте записать заново.')
+            pcm = array('h', samples)
+            if sys.byteorder != 'little':
+                pcm.byteswap()
+            if max((abs(value) for value in pcm), default=0) < 64:
+                raise HTTPException(422, 'Запись слишком тихая или пустая. Попробуйте ближе к микрофону.')
     except (wave.Error, EOFError, OSError, ValueError) as exc:
         raise HTTPException(415, 'Не удалось прочитать аудиозапись WAV.') from exc
 

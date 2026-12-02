@@ -17,6 +17,21 @@ import httpx
 from engine import PROCESS
 
 TIMEOUT = httpx.Timeout(180, connect=10)
+VOICE_QUERY = 'voice_recording'
+LEGACY_VOICE_QUERY = 'Расшифруй речь в приложенной аудиозаписи. Верни только произнесённый текст.'
+
+
+def transcription_text(value):
+    """Treat an echoed service prompt as a failed transcription, never as a user's draft."""
+    if not isinstance(value, str) or not value.strip():
+        raise SpeechError('Речь не распознана. Попробуйте ещё раз ближе к микрофону.', 422)
+    normalized = re.sub(r'[\W_]', '', value).casefold()
+    if normalized in {re.sub(r'[\W_]', '', text).casefold() for text in
+                      (VOICE_QUERY, LEGACY_VOICE_QUERY, '[НЕРАЗБОРЧИВО]')}:
+        raise SpeechError('Речь не распознана. Попробуйте ещё раз ближе к микрофону.', 422)
+    if len(value) > 12000:
+        raise SpeechError('Результат слишком длинный. Запишите более короткое сообщение.', 422)
+    return value.strip()
 
 
 class SpeechError(ValueError):
@@ -57,7 +72,7 @@ def audio_to_text(agent: str, audio: bytes, scope: str, login: str) -> str:
             if not isinstance(file_id, str) or not file_id:
                 raise SpeechError('Не удалось загрузить запись для распознавания.')
             result = payload(client.post('/chat-messages', json={
-                'inputs': {}, 'query': 'Расшифруй речь в приложенной аудиозаписи. Верни только произнесённый текст.',
+                'inputs': {}, 'query': VOICE_QUERY,
                 'response_mode': 'blocking', 'user': user, 'auto_generate_name': False,
                 'files': [{'type': 'audio', 'transfer_method': 'local_file', 'upload_file_id': file_id}],
             }))
@@ -65,12 +80,7 @@ def audio_to_text(agent: str, audio: bytes, scope: str, login: str) -> str:
         raise SpeechError('Dify не успел распознать запись. Попробуйте более короткое сообщение.', 504) from exc
     except httpx.HTTPError as exc:
         raise SpeechError('Сервис распознавания временно недоступен.', 502) from exc
-    text = result.get('answer')
-    if not isinstance(text, str) or not text.strip() or text.strip() == '[НЕРАЗБОРЧИВО]':
-        raise SpeechError('Речь не распознана. Попробуйте ещё раз ближе к микрофону.', 422)
-    if len(text) > 12000:
-        raise SpeechError('Результат слишком длинный. Запишите более короткое сообщение.', 422)
-    return text.strip()
+    return transcription_text(result.get('answer'))
 
 
 def _api() -> str:
