@@ -1,8 +1,9 @@
 # Обновление хостинга
 
 Workflow **Test and deploy EntryX** запускает тесты при push/PR в `main`.
-Развёртывание пока только ручное: GitHub → Actions → Test and deploy EntryX → Run workflow → main.
-Тесты и сборка должны пройти до SSH-подключения к серверу.
+Каждый push в `main` после зелёных тестов и сборки автоматически разворачивается на сервере.
+Повторить развёртывание вручную: GitHub → Actions → Test and deploy EntryX → Run workflow → main.
+Тесты и сборка должны пройти до SSH-подключения к серверу; PR только тестируются.
 
 Секреты репозитория: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`.
 Публичный ключ хоста закреплён в `.github/deploy_known_hosts`.

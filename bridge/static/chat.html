@@ -233,7 +233,7 @@ const avatar = (a, i, cls = "cav") => `<span class="${cls}" style="background:${
 function renderTop() {
   const a = meAgent(), i = S.agents.indexOf(a), n = S.me ? S.me.tasks.length : 0;
   const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}<button class="pop-i" role="menuitem" data-logout="1"><span class="t"><b>Выйти</b><small>${esc(S.who || "")}</small></span></button></div>` : "";
-  $("top").innerHTML = `<div class="brand"><span class="logo">${ic("spark", 18, 2.2)}</span><div><b>Entryx AI</b><span class="sub">Процесс ENTRYX v4 · сделки из CRM, агенты ролей в Dify</span></div></div>
+  $("top").innerHTML = `<div class="brand"><span class="logo">${ic("spark", 18, 2.2)}</span><div><b>Entryx AI <small class="ver">v1</small></b><span class="sub">Процесс ENTRYX v4 · сделки из CRM, агенты ролей в Dify</span></div></div>
   <div class="top-r"><a class="tbtn" href="/tasks">${ic("panel", 16)}Задачи</a><a class="tbtn" href="/">${ic("panel", 16)}Трекер проектов</a><div class="rel"><button class="rolebtn" data-pop="1" aria-haspopup="true" aria-expanded="${S.pop}">${avatar(a, Math.max(i, 0))}<span><b>${esc(a.people.join(", "))}</b><small>${esc(a.roles.join(", "))}</small></span>${n ? `<span class="badge">${n}</span>` : ""}</button>${pop}</div></div>`;
   document.title = (n ? `(${n}) ` : "") + (a.people.join(", ") || "Entryx") + " · Entryx AI";
 }

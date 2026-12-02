@@ -38,7 +38,8 @@ jobs:
           -s /tmp/entryx-tests -p check_realtime_api.py -v
 
   deploy:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    # Каждый push в main после зелёных тестов уходит на сервер; ручной запуск остаётся для повтора.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
