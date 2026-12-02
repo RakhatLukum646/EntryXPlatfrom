@@ -1,8 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import { getMessaging, getToken, deleteToken, onMessage, isSupported } from 'firebase/messaging';
 import { installDocumentViewer } from './document-viewer.js';
+import { installVoiceInput } from './voice-input.js';
 
 installDocumentViewer();
+installVoiceInput();
 
 if (!window.__entryxWebPushInstalled) {
   window.__entryxWebPushInstalled = true;

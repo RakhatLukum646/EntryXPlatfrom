@@ -383,6 +383,8 @@ async def chat_api(request: Request) -> StreamingResponse:
 
 
 FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+from voice import configure_voice
+configure_voice(app, webchat.audio_to_text, PROCESS['agents'])
 MAX_FILE = 25 * 1024 * 1024
 
 

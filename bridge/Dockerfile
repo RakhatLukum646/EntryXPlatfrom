@@ -4,7 +4,7 @@ COPY bridge/web-push/package*.json ./
 RUN npm ci
 COPY bridge/web-push/ ./
 COPY bridge/static/firebase-web-config.json ../static/firebase-web-config.json
-RUN npm run build
+RUN npm test && npm run build
 
 FROM python:3.11-slim
 WORKDIR /app/bridge

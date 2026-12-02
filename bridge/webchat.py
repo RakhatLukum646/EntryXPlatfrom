@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import hashlib
 from collections.abc import Iterator
 
 import httpx
@@ -16,6 +17,60 @@ import httpx
 from engine import PROCESS
 
 TIMEOUT = httpx.Timeout(180, connect=10)
+
+
+class SpeechError(ValueError):
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.status = status
+
+
+def audio_to_text(agent: str, audio: bytes, scope: str, login: str) -> str:
+    """A dedicated Dify Gemini chatflow transcribes audio; it has no CRM tools."""
+    if agent not in PROCESS['agents']:
+        raise SpeechError('Эта роль недоступна.', 403)
+    key = os.getenv('DIFY_STT_KEY', '')
+    if not key:
+        raise SpeechError('Сценарий распознавания речи в Dify ещё не настроен.', 503)
+    user = 'voice-' + hashlib.sha256(login.encode()).hexdigest()[:16] + '-' + _user(agent, scope)
+
+    def payload(response):
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise SpeechError('Сервис распознавания вернул некорректный ответ.') from exc
+        if not isinstance(data, dict):
+            raise SpeechError('Сервис распознавания вернул некорректный ответ.')
+        if response.is_error:
+            if response.status_code == 429 or data.get('code') == 'provider_quota_exceeded':
+                raise SpeechError('Лимит распознавания временно исчерпан. Попробуйте позже.', 429)
+            if 'high demand' in str(data.get('message', '')).lower():
+                raise SpeechError('Gemini сейчас перегружен. Повторите распознавание немного позже.', 503)
+            raise SpeechError('Не удалось распознать запись. Проверьте сценарий и модель Gemini в Dify.')
+        return data
+
+    try:
+        with httpx.Client(base_url=_api(), headers={'Authorization': f'Bearer {key}'},
+                          timeout=httpx.Timeout(120, connect=10)) as client:
+            uploaded = payload(client.post('/files/upload', files={'file': ('voice.wav', audio, 'audio/wav')}, data={'user': user}))
+            file_id = uploaded.get('id')
+            if not isinstance(file_id, str) or not file_id:
+                raise SpeechError('Не удалось загрузить запись для распознавания.')
+            result = payload(client.post('/chat-messages', json={
+                'inputs': {}, 'query': 'Расшифруй речь в приложенной аудиозаписи. Верни только произнесённый текст.',
+                'response_mode': 'blocking', 'user': user, 'auto_generate_name': False,
+                'files': [{'type': 'audio', 'transfer_method': 'local_file', 'upload_file_id': file_id}],
+            }))
+    except httpx.TimeoutException as exc:
+        raise SpeechError('Dify не успел распознать запись. Попробуйте более короткое сообщение.', 504) from exc
+    except httpx.HTTPError as exc:
+        raise SpeechError('Сервис распознавания временно недоступен.', 502) from exc
+    text = result.get('answer')
+    if not isinstance(text, str) or not text.strip() or text.strip() == '[НЕРАЗБОРЧИВО]':
+        raise SpeechError('Речь не распознана. Попробуйте ещё раз ближе к микрофону.', 422)
+    if len(text) > 12000:
+        raise SpeechError('Результат слишком длинный. Запишите более короткое сообщение.', 422)
+    return text.strip()
 
 
 def _api() -> str:

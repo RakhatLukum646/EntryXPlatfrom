@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --test voice-input.test.mjs",
     "build": "node build.mjs"
   },
   "dependencies": {
