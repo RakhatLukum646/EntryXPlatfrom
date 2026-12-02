@@ -37,7 +37,7 @@ async function start() {
     received.add(data.notification_id);
     if (received.size > 200) received.delete(received.values().next().value);
     if (!refreshTimer) refreshTimer = setTimeout(() => { refreshTimer = null; refreshInbox(); }, 100);
-    const inChat = typeof S === 'object' && (S.scr === 'achat' || (S.scr === 'pchat' && S.pid === data.deal_id));
+    const inChat = typeof S === 'object' && (S.scr === 'achat' || (['pchat', 'grp'].includes(S.scr) && S.pid === data.deal_id));
     if (!inChat && typeof toast === 'function') toast('Новое уведомление EntryX');
     window.dispatchEvent(new CustomEvent('entryx:notification', { detail: { ...data, transport } }));
     return true;
@@ -101,7 +101,7 @@ async function start() {
       card.innerHTML = '<span role="status" aria-live="polite"></span><button type="button"></button><button class="push-test" type="button">Проверить push</button>';
       card.querySelector('button').addEventListener('click', () => { void (state === 'enabled' ? disable() : enable()); });
       card.querySelector('.push-test').addEventListener('click', () => { void testPush(); });
-      body.prepend(card);
+      body.append(card);
     }
     const messages = {
       loading: 'Проверяем push-уведомления…', unavailable: 'Push пока не настроены на сервере.',
