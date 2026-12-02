@@ -127,6 +127,8 @@ const S = {
   draft: {}, busy: false, scroll: {},
   sending: {},        // id задачи или сделки → файлы уходят в мост
   err: {},            // id задачи → почему ответ не принят («отметьте пункты», «загрузите файл»)
+  chk: {},            // id задачи → {вид документа: что бот нашёл в выбранном файле} (POST /api/check)
+  note: {},           // id задачи → ответ принят, задачу закроет бот («Перевожу в Гладиум…»)
 };
 const meAgent = () => S.agents.find(a => a.key === S.agent) || {people: [], roles: [], title: ""};
 const tasksOf = pid => (S.me ? S.me.tasks : []).filter(t => t.deal_id === pid);
@@ -391,6 +393,12 @@ function ptoHTML(t, wait) {
   const s = t.service, link = s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">Открыть сервис ПТО</a>` : "";
   if (!s.ready) return link ? `<span class="hint">${link}</span>` : "";
   const run = s.run, busy = S.sending["pto:" + t.id] || (run && run.status === "running");
+  if (s.auto) { // «Да, перевести» сам запускает ПТО: кнопки нет, только ход перевода и файл
+    let a = busy ? '<span class="hint">ПТО переводит спецификацию в Гладиум. Обычно несколько минут: задача закроется сама.</span>' : "";
+    if (run && run.status === "done" && run.files.length) a += `<div class="doc-list">${run.files.map(docLink).join("")}</div>`;
+    if (run && run.status === "failed") a += `<span class="hint bad">ПТО: ${esc(run.error)}. Нажмите «Да, перевести» ещё раз.</span>`;
+    return a;
+  }
   let h = `<div class="btns"><button class="btn" data-pto="${t.id}"${busy || wait ? " disabled" : ""}>${busy ? "ПТО обрабатывает…" : run && s.kind === "specification" ? "Сравнить новую версию КП" : run ? "Запустить ПТО ещё раз" : esc(s.label)}</button></div>`;
   if (run && run.status === "done" && run.note) h += `<span class="hint">СмартПТО ${esc(run.note)}.</span>`;
   if (run && run.status === "done" && run.files.length) h += `<div class="doc-list">${run.files.map(docLink).join("")}</div>`;
@@ -398,8 +406,8 @@ function ptoHTML(t, wait) {
   if (run && run.link) h += `<span class="hint"><a href="${esc(run.link)}" target="_blank" rel="noopener">Открыть проверку в СмартПТО</a></span>`;
   if (S.err["pto:" + t.id]) h += `<span class="hint bad">${esc(S.err["pto:" + t.id])}</span>`;
   const what = s.kind === "specification" ? (run && run.status === "done"
-      ? "Пришла новая версия от завода — нажмите и выберите её, сравню с предыдущей."
-      : "Нажмите и выберите КП завода (Excel Гладиума): сравню со спецификацией заказчика.")
+      ? "Пришла новая версия от завода — загрузите её кнопкой «Новая версия от завода» и сравните ещё раз."
+      : "Сравню спецификацию завода из сделки со спецификацией заказчика.")
     : run && run.status === "done" ? "Проверьте файл. «Да, перевести» отправит дальше, на подпись, именно его."
     : run && run.status === "failed" ? "Без результата ПТО дальше пойдёт исходная спецификация."
     : "Спецификация заказчика уйдёт из сделки.";
@@ -418,7 +426,8 @@ async function runPto(t, files) {
   await loadMe(); delete S.sending[k]; renderPhone();
 }
 function clickPto(t) {
-  if (t.service.kind !== "specification") { runPto(t); return; }
+  // Спецификация завода уже в сделке (шаг «Загрузить счёт и спецификацию завода») — берём её, файл не выбираем.
+  if (t.service.kind !== "specification" || t.docs.length > 1) { runPto(t); return; }
   const f = document.createElement("input");
   f.type = "file"; f.accept = t.service.accept;
   f.addEventListener("change", () => { if (f.files.length) runPto(t, f.files); });
@@ -462,6 +471,7 @@ function v5HTML(t) {
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
   if (t.signers.length) h += sgHTML(t.signers);
+  if (t.mail && rsn === undefined) h += mailHTML(t);
   if (rsn !== undefined) {
     const o = t.opts[rsn];
     h += `<label class="sr" for="rsn-${t.id}">Что случилось</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="«${esc(o.label)}»: что случилось и что известно — уйдёт в задачу следующему">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
@@ -470,15 +480,24 @@ function v5HTML(t) {
     const up = t.opts.find(o => o.upload);
     // Несколько документов одной кнопкой (договор и спецификация): сначала выбрать каждый, потом отправить.
     for (const o of t.opts.filter(o => o.slots.length)) h += `<div class="doc-list">${o.slots.map(s => {
-      const f = (S.slots[t.id] || {})[s.kind];
-      return `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + f.name : s.label)}</button>`;
+      const f = (S.slots[t.id] || {})[s.kind], c = (S.chk[t.id] || {})[s.kind];
+      const btn = `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + f.name : s.label)}</button>`;
+      const sl = c && c.seal, slBad = sl && (sl.status === "failed" || (sl.status === "done" && !sl.ok));
+      return btn + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
+        + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
+        + (c && c.ask ? c.ask.map(q => `<span class="hint bad">${esc(q)}</span>`).join("") : "");
     }).join("")}</div>`;
-    h += `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить"
+    // Карточка только из слотов (договор и спецификация): кнопка ответа — когда все файлы выбраны и проверены.
+    const onlySlots = t.opts.every(o => o.slots.length), chk = S.chk[t.id] || {};
+    const ready = !onlySlots || t.opts.every(o => o.slots.every(s => (S.slots[t.id] || {})[s.kind] && !(chk[s.kind] || {}).busy));
+    if (ready) h += `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить" && !o.slots.length
       ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
       : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
-    if (up) h += '<span class="hint">или перетащите файл в чат</span>';
+    else if (t.docs.length && t.open) h += `<div class="btns"><a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a></div>`;
+    if (up && !up.slots.length) h += '<span class="hint">или перетащите файл в чат</span>';
   }
   if (wait) h += `<span class="hint">«${esc(wait)}» — отправляю…</span>`;
+  if (S.note[t.id] && !wait) h += `<span class="hint">${esc(S.note[t.id])}</span>`;
   if (err) h += `<span class="hint bad">${esc(err)}</span>`;
   return `<div class="m task${t.branch ? " is-prob" : ""}" id="t-${t.id}">${h}</div>`;
 }
@@ -494,6 +513,8 @@ function logHTML(a, moved) {
   if (a.files.length) bot += `<div class="btns"><a class="btn sm" href="/files/${esc(a.files[0].id)}" target="_blank" rel="noopener">Открыть документ</a></div>`;
   // Этап сменился из-за этого ответа — говорим один раз здесь, а не отдельной строкой в ленте.
   for (const m of moved || []) bot += `<p class="jr"><b>${esc(m)}</b></p>`;
+  // Что ответ написал в группу проекта — тоже здесь, чтобы статус был виден в чате сделки.
+  for (const g of a.posted || []) bot += `<p class="jr">${ic("spark", 13, 2.2)} В группу проекта: <b>${esc(g)}</b></p>`;
   if (bot) h += `<div class="m">${bot}</div>`;
   return {at, html: h};
 }
@@ -508,20 +529,65 @@ async function answer(t, i, files) {
     const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
-    delete S.draft["rsn:" + t.id]; delete S.slots[t.id];
+    if (d.pending) { S.note[t.id] = d.reply; delete S.picked[t.id]; await loadMe(); renderPhone(); return; }
+    delete S.draft["rsn:" + t.id]; delete S.slots[t.id]; delete S.chk[t.id]; delete S.note[t.id];
     S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
   } catch (e) {
     delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone(); return;
   }
   await loadMe(); delete S.picked[t.id]; renderPhone(); loadInbox();
 }
+// Письмо, которое бот отправит кнопкой «Отправить»: адрес — из поля «Почта завода» в этой же карточке.
+function mailHTML(t) {
+  const m = t.mail, f = t.fields.find(x => x.key === m.to_field), to = f ? fieldVal(t, f) : "";
+  return `<div class="fcard mail"><div><span>Кому</span><b>${esc(to || "впишите почту завода выше")}</b></div><div><span>Тема</span><b>${esc(m.subject)}</b></div><div><span>Текст</span><b class="mail-b">${esc(m.body)}</b></div>${m.files.length ? `<div><span>Вложения</span><div class="doc-list">${m.files.map(docLink).join("")}</div></div>` : ""}</div>`;
+}
+// Файл выбран в слоте: бот проверяет, тот ли это документ, и подставляет найденное в пустые поля карточки.
+async function checkSlot(tid, kind, file) {
+  const box = S.chk[tid] = S.chk[tid] || {};
+  box[kind] = {busy: true}; renderPhone();
+  let res;
+  try {
+    const x = await readB64(file);
+    const r = await fetch("/api/check", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({agent: S.agent, task_id: tid, kind, name: x.name, data: x.data})});
+    res = await r.json().catch(() => ({}));
+    if (!r.ok) res = {ok: true, message: res.detail || "Не успел проверить файл: проверьте его сами."};
+  } catch (e) { res = {ok: true, message: "Не успел проверить файл: проверьте его сами."}; }
+  if ((S.slots[tid] || {})[kind] !== file) return; // пока проверяли, выбрали другой файл
+  box[kind] = res;
+  if (res.seal && res.seal.status === "running") pollSeal(tid, kind, file, res.seal.sha, 0);
+  if (res.ok === false) delete S.slots[tid][kind];
+  const t = S.me && S.me.tasks.find(x => x.id === tid);
+  for (const [k, v] of Object.entries(res.prefill || {})) {
+    const f = t && t.fields.find(x => x.key === k);
+    if (f && S.draft[`fld:${tid}:${k}`] === undefined && !f.value) S.draft[`fld:${tid}:${k}`] = f.type === "date" ? textOf(v) : v;
+  }
+  renderPhone();
+}
+// Подпись и печать договора смотрит модель (десятки секунд): спрашиваем мост раз в 5 секунд, до 10 минут.
+function pollSeal(tid, kind, file, sha, n) {
+  setTimeout(async () => {
+    const c = (S.chk[tid] || {})[kind];
+    if (!c || (S.slots[tid] || {})[kind] !== file || n > 120) return;
+    try {
+      const r = await fetch(`/api/seal?agent=${encodeURIComponent(S.agent)}&task_id=${encodeURIComponent(tid)}&sha=${sha}`);
+      if (r.ok) c.seal = {...(await r.json()), sha};
+    } catch (e) { /* сеть моргнула — спросим ещё раз */ }
+    renderPhone();
+    if (c.seal.status === "running") pollSeal(tid, kind, file, sha, n + 1);
+  }, 5000);
+}
 function clickAnswer(t, i) {
+
+
   const o = t.opts[i];
   if (o.reason && S.draft["rsn:" + t.id] === undefined) { S.draft["rsn:" + t.id] = i; delete S.err[t.id]; renderPhone(); return; }
   // Пункты проверки необязательные (замечание босса): отмеченные уходят в ответ, неотмеченные не мешают.
   if (o.slots.length) {
     const got = S.slots[t.id] || {}, miss = o.slots.filter(s => !got[s.kind]);
     if (miss.length) { S.err[t.id] = "Выберите файл: " + miss.map(s => "«" + s.label + "»").join(", "); renderPhone(); return; }
+    if (o.slots.some(s => ((S.chk[t.id] || {})[s.kind] || {}).busy)) { S.err[t.id] = "Подождите: проверяю файл."; renderPhone(); return; }
     answer(t, i, o.slots.map(s => Object.assign(got[s.kind], {kind: s.kind}))); return;
   }
   if (o.upload) { docTarget = {deal: t.deal_id, task: t.id, opt: i}; const f = $("file"); f.value = ""; f.click(); return; }
@@ -836,7 +902,8 @@ document.addEventListener("click", e => {
   if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
   if (ds.slot) {
     const f = document.createElement("input"); f.type = "file";
-    f.addEventListener("change", () => { if (f.files.length) { (S.slots[ds.slot] = S.slots[ds.slot] || {})[ds.kind] = f.files[0]; delete S.err[ds.slot]; renderPhone(); } });
+    f.addEventListener("change", () => { if (f.files.length) { (S.slots[ds.slot] = S.slots[ds.slot] || {})[ds.kind] = f.files[0]; delete S.err[ds.slot]; renderPhone(); checkSlot(ds.slot, ds.kind, f.files[0]); } });
+
     f.click(); return;
   }
   if (ds.pto) { const tk = S.me && S.me.tasks.find(x => x.id === ds.pto); if (tk) clickPto(tk); return; }

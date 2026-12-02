@@ -1,0 +1,515 @@
+app:
+  description: 'Разбор документа сделки: таблицы и текст кодом без модели; сканы и фото — OCR Google Vision в мосте, затем сюда текстом. Вызывает мост Entryx. Сгенерировано tools/gen_doc_reader.py.'
+  icon: 📄
+  icon_background: '#E6EBFB'
+  icon_type: emoji
+  mode: workflow
+  name: doc-reader
+  use_icon_as_answer_icon: false
+dependencies: []
+kind: app
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    file_upload:
+      enabled: false
+    opening_statement: ''
+    retriever_resource:
+      enabled: false
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+  graph:
+    edges:
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: if-else
+      id: start-source-route-target
+      source: start
+      sourceHandle: source
+      target: route
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: code
+      id: route-ocr-parse_ocr-target
+      source: route
+      sourceHandle: ocr
+      target: parse_ocr
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: document-extractor
+      id: route-false-extract-target
+      source: route
+      sourceHandle: 'false'
+      target: extract
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: document-extractor
+        targetType: code
+      id: extract-source-parse-target
+      source: extract
+      sourceHandle: source
+      target: parse
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: variable-aggregator
+      id: parse-source-text_out-target
+      source: parse
+      sourceHandle: source
+      target: text_out
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: if-else
+      id: parse_ocr-source-found-target
+      source: parse_ocr
+      sourceHandle: source
+      target: found
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: variable-aggregator
+      id: found-yes-text_out-target
+      source: found
+      sourceHandle: 'yes'
+      target: text_out
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: llm
+      id: found-false-summary-target
+      source: found
+      sourceHandle: 'false'
+      target: summary
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: variable-aggregator
+      id: summary-source-text_out-target
+      source: summary
+      sourceHandle: source
+      target: text_out
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: variable-aggregator
+      id: text_out-source-summary_out-target
+      source: text_out
+      sourceHandle: source
+      target: summary_out
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: variable-aggregator
+        targetType: end
+      id: summary_out-source-end-target
+      source: summary_out
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    nodes:
+    - data:
+        desc: ''
+        selected: false
+        title: Start
+        type: start
+        variables:
+        - label: Файл (xlsx, pdf…)
+          variable: file
+          type: file
+          required: false
+          allowed_file_types:
+          - document
+          allowed_file_extensions: []
+          allowed_file_upload_methods:
+          - local_file
+          - remote_url
+        - label: Текст после OCR (присылает мост для сканов и фото)
+          max_length: 300000
+          options: []
+          required: false
+          type: paragraph
+          variable: text
+        - label: 'Расширение без точки: xlsx, pdf; ocr — для текста'
+          max_length: 256
+          options: []
+          required: false
+          type: text-input
+          variable: ext
+        - label: Тип документа в сделке (spec, dispatch_invoice…)
+          max_length: 256
+          options: []
+          required: false
+          type: text-input
+          variable: kind
+        - label: Имя файла
+          max_length: 256
+          options: []
+          required: false
+          type: text-input
+          variable: name
+      height: 90
+      id: start
+      position:
+        x: 30
+        y: 280
+      positionAbsolute:
+        x: 30
+        y: 280
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: Файл или текст OCR?
+        type: if-else
+        cases:
+        - case_id: ocr
+          id: ocr
+          logical_operator: and
+          conditions:
+          - comparison_operator: not empty
+            id: c_text
+            value: ''
+            varType: string
+            variable_selector:
+            - start
+            - text
+      height: 90
+      id: route
+      position:
+        x: 330
+        y: 280
+      positionAbsolute:
+        x: 330
+        y: 280
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: Текст из файла
+        type: document-extractor
+        variable_selector:
+        - start
+        - file
+        is_array_file: false
+      height: 90
+      id: extract
+      position:
+        x: 630
+        y: 420
+      positionAbsolute:
+        x: 630
+        y: 420
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: Таблица без модели
+        type: code
+        code_language: python3
+        code: "\"\"\"Выжимка документа без модели: таблица позиций из текста, который отдал Document Extractor Dify.\n\nЭтот файл целиком встраивается в узел Code воркфлоу doc-reader (tools/gen_doc_reader.py), поэтому\nтолько стандартная библиотека и точка входа main(text, ext) -> {\"chars\", \"summary\"}.\n\nxlsx Dify отдаёт как markdown-таблицы (по листу), пустые ячейки — «nan». Ищем строку-шапку\nс «Наименование» и «Кол-во», берём строки ниже, где есть название и число в количестве,\nстроку без названия с числами — как итог документа. Таблицы нет (договор, письмо, pdf без\nсетки) — в выжимку идёт начало текста.\n\npdf, из которого текста почти нет, — скан: need_ocr=true, мост распознаёт его Google Vision и присылает\nтекст в тот же воркфлоу (ext=\"ocr\").\n\"\"\"\n\nimport json\nimport re\n\nNAME = re.compile(r\"наименов|изделие|номенклатур|товар\", re.I)\nQTY = re.compile(r\"кол-?\\s*во|количеств|кол\\.\", re.I)\nPRICE = re.compile(r\"цена\", re.I)\nSUM = re.compile(r\"стоимост|сумм|итого\"\
+          , re.I)\nHEIGHT = re.compile(r\"высот\", re.I)\nWIDTH = re.compile(r\"ширин\", re.I)\nSIZE = re.compile(r\"размер|габарит\", re.I)\nUNIT = re.compile(r\"ед\\.?\\s*изм|^ед\\.?$\", re.I)\nEMPTY = {\"\", \"nan\", \"none\", \"-\", \"—\"}\nPREVIEW = 1500\nSCAN_CHARS = 200  # pdf с меньшим количеством текста считаем сканом\nMAX_ITEMS = 300\n\nMONTHS = {\"январ\": 1, \"феврал\": 2, \"март\": 3, \"апрел\": 4, \"ма\": 5, \"июн\": 6, \"июл\": 7, \"август\": 8,\n          \"сентябр\": 9, \"октябр\": 10, \"ноябр\": 11, \"декабр\": 12}\n\n\ndef cells(line):\n    return [c.strip() for c in line.strip().strip(\"|\").split(\"|\")]\n\n\ndef blank(v):\n    return v.strip().lower() in EMPTY\n\n\ndef number(v):\n    \"\"\"«16 180», «16180.0», «1,2», «14 400 ₽» → число; иначе None.\"\"\"\n    s = re.sub(r\"[\\s ₽$€]|руб\\.?|тг\\.?|kzt|rub\", \"\", (v or \"\").strip().lower())\n    if not s or not re.fullmatch(r\"-?\\d+(?:[.,]\\d+)?\", s):\n        return None\n    n = float(s.replace(\",\", \".\"))\n\
+          \    return int(n) if n.is_integer() else n\n\n\ndef tables(text):\n    \"\"\"Группы подряд идущих строк «| … |» без разделителей «| --- |».\"\"\"\n    out, cur = [], []\n    for line in (text or \"\").splitlines():\n        if line.lstrip().startswith(\"|\"):\n            row = cells(line)\n            if all(re.fullmatch(r\":?-{3,}:?\", c) for c in row if c):\n                continue\n            cur.append(row)\n        elif cur:\n            out.append(cur)\n            cur = []\n    if cur:\n        out.append(cur)\n    return out\n\n\ndef find(header, pattern, after=-1):\n    for i, c in enumerate(header):\n        if i > after and pattern.search(c):\n            return i\n    return None\n\n\ndef parse_table(rows):\n    \"\"\"Лучшая таблица позиций внутри одной markdown-таблицы (шапка может быть не в первой строке).\"\"\"\n    best = None\n    for h, header in enumerate(rows):\n        name, qty = find(header, NAME), find(header, QTY)\n        if name is None or qty is\
+          \ None:\n            continue\n        price = find(header, PRICE)\n        total = find(header, SUM, price if price is not None else -1)\n        height, width, size = find(header, HEIGHT), find(header, WIDTH), find(header, SIZE)\n        unit = find(header, UNIT)\n        items, doc_total = [], None\n        for row in rows[h + 1:]:\n            get = lambda i: row[i] if i is not None and i < len(row) else \"\"  # noqa: E731\n            q = number(get(qty))\n            if blank(get(name)):\n                if q is not None and items:  # строка итогов: без названия, с количеством\n                    doc_total = {\"qty\": q, \"sum\": number(get(total))}\n                    break\n                continue\n            if q is None:\n                if items and NAME.search(get(name)):  # следующая шапка — конец таблицы\n                    break\n                continue\n            dims = \"\"\n            if height is not None and width is not None and number(get(height))\
+          \ and number(get(width)):\n                dims = f\"{number(get(height))}х{number(get(width))}\"\n            elif size is not None and not blank(get(size)):\n                dims = get(size)\n            items.append({\n                \"name\": re.sub(r\"\\s+\", \" \", get(name)), \"size\": dims or None, \"qty\": q,\n                \"unit\": None if blank(get(unit)) else get(unit) or None,\n                \"price\": number(get(price)), \"sum\": number(get(total)),\n            })\n        if items and (best is None or len(items) > len(best[0])):\n            best = (items, doc_total)\n    return best\n\n\ndef meta(text):\n    head = (text or \"\")[:4000]\n    number_m = re.search(r\"(?:спецификаци[яи]|сч[её]т(?:-фактура)?|накладн\\w*|кп|коммерческое предложение|\"\n                         r\"договор\\w*|акт\\w*)\\s*№\\s*([\\w./-]+)\", head, re.I)\n    date = None\n    m = re.search(r\"\\b(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})\\b\", head)\n    if m:\n        date = f\"{int(m.group(1)):02d}.{int(m.group(2)):02d}.{m.group(3)}\"\
+          \n    else:\n        m = re.search(r\"«?(\\d{1,2})»?\\s+([а-я]+)\\s+(\\d{4})\", head, re.I)\n        month = next((v for k, v in MONTHS.items() if m and m.group(2).lower().startswith(k)), None)\n        if m and month:\n            date = f\"{int(m.group(1)):02d}.{month:02d}.{m.group(3)}\"\n    parties = []\n    # Стороны — по всему тексту: в xlsx шапка с реквизитами бывает на втором листе.\n    for p in re.findall(r\"\\b(?:ООО|ТОО|АО|ОАО|ЗАО|ИП)\\s*[«\\\"][^»\\\"]{2,60}[»\\\"]\", text or \"\"):\n        p = re.sub(r\"\\s+\", \" \", p)\n        if p not in parties and not re.search(r\"банк\", p, re.I):  # банк из реквизитов — не сторона сделки\n            parties.append(p)\n    return {\"number\": number_m.group(1).rstrip(\".\") if number_m else None, \"date\": date, \"parties\": parties[:4]}\n\n\ndef main(text: str, ext: str = \"\") -> dict:\n    text = text or \"\"\n    chars = len(text.strip())\n    found = None\n    for rows in tables(text):\n        res = parse_table(rows)\n\
+          \        if res and (found is None or len(res[0]) > len(found[0])):\n            found = res\n    need_ocr = ext == \"pdf\" and chars < SCAN_CHARS\n    summary = {\"doc_type\": None, **meta(text), \"items\": [], \"totals\": {}, \"notes\": [], \"readable\": chars > 0,\n               \"method\": \"table\" if found else \"text\", \"need_ocr\": need_ocr}\n    if found:\n        items, doc_total = found\n        qty = sum(i[\"qty\"] for i in items)\n        sums = [i[\"sum\"] for i in items if i[\"sum\"] is not None]\n        total = sum(sums) if sums else None\n        summary[\"items\"] = items[:MAX_ITEMS]\n        summary[\"totals\"] = {\"positions\": len(items), \"qty\": qty, \"sum\": total, \"currency\": None}\n        if doc_total:\n            # Итог в документе разошёлся с суммой строк — это важно показать, а не молча выбрать одно.\n            if doc_total[\"qty\"] is not None and doc_total[\"qty\"] != qty:\n                summary[\"notes\"].append(f\"в строке итогов {doc_total['qty']}\
+          \ шт, по строкам {qty} шт\")\n            if doc_total[\"sum\"] is not None and total is not None and abs(doc_total[\"sum\"] - total) > 1:\n                summary[\"notes\"].append(f\"в строке итогов сумма {doc_total['sum']}, по строкам {total}\")\n        if len(items) > MAX_ITEMS:\n            summary[\"notes\"].append(f\"в выжимке первые {MAX_ITEMS} позиций из {len(items)}\")\n    else:\n        flat = re.sub(r\"\\|\\s*nan\\s*\", \"| \", text)\n        summary[\"preview\"] = re.sub(r\"[ \\t]+\", \" \", re.sub(r\"\\n{3,}\", \"\\n\\n\", flat)).strip()[:PREVIEW]\n    return {\"chars\": chars, \"positions\": len(found[0]) if found else 0,\n            \"summary\": json.dumps(summary, ensure_ascii=False)}\n"
+        variables:
+        - variable: text
+          value_selector:
+          - extract
+          - text
+        - variable: ext
+          value_selector:
+          - start
+          - ext
+        outputs:
+          chars:
+            type: number
+            children: null
+          positions:
+            type: number
+            children: null
+          summary:
+            type: string
+            children: null
+      height: 90
+      id: parse
+      position:
+        x: 930
+        y: 420
+      positionAbsolute:
+        x: 930
+        y: 420
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: Таблица в тексте OCR
+        type: code
+        code_language: python3
+        code: "\"\"\"Выжимка документа без модели: таблица позиций из текста, который отдал Document Extractor Dify.\n\nЭтот файл целиком встраивается в узел Code воркфлоу doc-reader (tools/gen_doc_reader.py), поэтому\nтолько стандартная библиотека и точка входа main(text, ext) -> {\"chars\", \"summary\"}.\n\nxlsx Dify отдаёт как markdown-таблицы (по листу), пустые ячейки — «nan». Ищем строку-шапку\nс «Наименование» и «Кол-во», берём строки ниже, где есть название и число в количестве,\nстроку без названия с числами — как итог документа. Таблицы нет (договор, письмо, pdf без\nсетки) — в выжимку идёт начало текста.\n\npdf, из которого текста почти нет, — скан: need_ocr=true, мост распознаёт его Google Vision и присылает\nтекст в тот же воркфлоу (ext=\"ocr\").\n\"\"\"\n\nimport json\nimport re\n\nNAME = re.compile(r\"наименов|изделие|номенклатур|товар\", re.I)\nQTY = re.compile(r\"кол-?\\s*во|количеств|кол\\.\", re.I)\nPRICE = re.compile(r\"цена\", re.I)\nSUM = re.compile(r\"стоимост|сумм|итого\"\
+          , re.I)\nHEIGHT = re.compile(r\"высот\", re.I)\nWIDTH = re.compile(r\"ширин\", re.I)\nSIZE = re.compile(r\"размер|габарит\", re.I)\nUNIT = re.compile(r\"ед\\.?\\s*изм|^ед\\.?$\", re.I)\nEMPTY = {\"\", \"nan\", \"none\", \"-\", \"—\"}\nPREVIEW = 1500\nSCAN_CHARS = 200  # pdf с меньшим количеством текста считаем сканом\nMAX_ITEMS = 300\n\nMONTHS = {\"январ\": 1, \"феврал\": 2, \"март\": 3, \"апрел\": 4, \"ма\": 5, \"июн\": 6, \"июл\": 7, \"август\": 8,\n          \"сентябр\": 9, \"октябр\": 10, \"ноябр\": 11, \"декабр\": 12}\n\n\ndef cells(line):\n    return [c.strip() for c in line.strip().strip(\"|\").split(\"|\")]\n\n\ndef blank(v):\n    return v.strip().lower() in EMPTY\n\n\ndef number(v):\n    \"\"\"«16 180», «16180.0», «1,2», «14 400 ₽» → число; иначе None.\"\"\"\n    s = re.sub(r\"[\\s ₽$€]|руб\\.?|тг\\.?|kzt|rub\", \"\", (v or \"\").strip().lower())\n    if not s or not re.fullmatch(r\"-?\\d+(?:[.,]\\d+)?\", s):\n        return None\n    n = float(s.replace(\",\", \".\"))\n\
+          \    return int(n) if n.is_integer() else n\n\n\ndef tables(text):\n    \"\"\"Группы подряд идущих строк «| … |» без разделителей «| --- |».\"\"\"\n    out, cur = [], []\n    for line in (text or \"\").splitlines():\n        if line.lstrip().startswith(\"|\"):\n            row = cells(line)\n            if all(re.fullmatch(r\":?-{3,}:?\", c) for c in row if c):\n                continue\n            cur.append(row)\n        elif cur:\n            out.append(cur)\n            cur = []\n    if cur:\n        out.append(cur)\n    return out\n\n\ndef find(header, pattern, after=-1):\n    for i, c in enumerate(header):\n        if i > after and pattern.search(c):\n            return i\n    return None\n\n\ndef parse_table(rows):\n    \"\"\"Лучшая таблица позиций внутри одной markdown-таблицы (шапка может быть не в первой строке).\"\"\"\n    best = None\n    for h, header in enumerate(rows):\n        name, qty = find(header, NAME), find(header, QTY)\n        if name is None or qty is\
+          \ None:\n            continue\n        price = find(header, PRICE)\n        total = find(header, SUM, price if price is not None else -1)\n        height, width, size = find(header, HEIGHT), find(header, WIDTH), find(header, SIZE)\n        unit = find(header, UNIT)\n        items, doc_total = [], None\n        for row in rows[h + 1:]:\n            get = lambda i: row[i] if i is not None and i < len(row) else \"\"  # noqa: E731\n            q = number(get(qty))\n            if blank(get(name)):\n                if q is not None and items:  # строка итогов: без названия, с количеством\n                    doc_total = {\"qty\": q, \"sum\": number(get(total))}\n                    break\n                continue\n            if q is None:\n                if items and NAME.search(get(name)):  # следующая шапка — конец таблицы\n                    break\n                continue\n            dims = \"\"\n            if height is not None and width is not None and number(get(height))\
+          \ and number(get(width)):\n                dims = f\"{number(get(height))}х{number(get(width))}\"\n            elif size is not None and not blank(get(size)):\n                dims = get(size)\n            items.append({\n                \"name\": re.sub(r\"\\s+\", \" \", get(name)), \"size\": dims or None, \"qty\": q,\n                \"unit\": None if blank(get(unit)) else get(unit) or None,\n                \"price\": number(get(price)), \"sum\": number(get(total)),\n            })\n        if items and (best is None or len(items) > len(best[0])):\n            best = (items, doc_total)\n    return best\n\n\ndef meta(text):\n    head = (text or \"\")[:4000]\n    number_m = re.search(r\"(?:спецификаци[яи]|сч[её]т(?:-фактура)?|накладн\\w*|кп|коммерческое предложение|\"\n                         r\"договор\\w*|акт\\w*)\\s*№\\s*([\\w./-]+)\", head, re.I)\n    date = None\n    m = re.search(r\"\\b(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})\\b\", head)\n    if m:\n        date = f\"{int(m.group(1)):02d}.{int(m.group(2)):02d}.{m.group(3)}\"\
+          \n    else:\n        m = re.search(r\"«?(\\d{1,2})»?\\s+([а-я]+)\\s+(\\d{4})\", head, re.I)\n        month = next((v for k, v in MONTHS.items() if m and m.group(2).lower().startswith(k)), None)\n        if m and month:\n            date = f\"{int(m.group(1)):02d}.{month:02d}.{m.group(3)}\"\n    parties = []\n    # Стороны — по всему тексту: в xlsx шапка с реквизитами бывает на втором листе.\n    for p in re.findall(r\"\\b(?:ООО|ТОО|АО|ОАО|ЗАО|ИП)\\s*[«\\\"][^»\\\"]{2,60}[»\\\"]\", text or \"\"):\n        p = re.sub(r\"\\s+\", \" \", p)\n        if p not in parties and not re.search(r\"банк\", p, re.I):  # банк из реквизитов — не сторона сделки\n            parties.append(p)\n    return {\"number\": number_m.group(1).rstrip(\".\") if number_m else None, \"date\": date, \"parties\": parties[:4]}\n\n\ndef main(text: str, ext: str = \"\") -> dict:\n    text = text or \"\"\n    chars = len(text.strip())\n    found = None\n    for rows in tables(text):\n        res = parse_table(rows)\n\
+          \        if res and (found is None or len(res[0]) > len(found[0])):\n            found = res\n    need_ocr = ext == \"pdf\" and chars < SCAN_CHARS\n    summary = {\"doc_type\": None, **meta(text), \"items\": [], \"totals\": {}, \"notes\": [], \"readable\": chars > 0,\n               \"method\": \"table\" if found else \"text\", \"need_ocr\": need_ocr}\n    if found:\n        items, doc_total = found\n        qty = sum(i[\"qty\"] for i in items)\n        sums = [i[\"sum\"] for i in items if i[\"sum\"] is not None]\n        total = sum(sums) if sums else None\n        summary[\"items\"] = items[:MAX_ITEMS]\n        summary[\"totals\"] = {\"positions\": len(items), \"qty\": qty, \"sum\": total, \"currency\": None}\n        if doc_total:\n            # Итог в документе разошёлся с суммой строк — это важно показать, а не молча выбрать одно.\n            if doc_total[\"qty\"] is not None and doc_total[\"qty\"] != qty:\n                summary[\"notes\"].append(f\"в строке итогов {doc_total['qty']}\
+          \ шт, по строкам {qty} шт\")\n            if doc_total[\"sum\"] is not None and total is not None and abs(doc_total[\"sum\"] - total) > 1:\n                summary[\"notes\"].append(f\"в строке итогов сумма {doc_total['sum']}, по строкам {total}\")\n        if len(items) > MAX_ITEMS:\n            summary[\"notes\"].append(f\"в выжимке первые {MAX_ITEMS} позиций из {len(items)}\")\n    else:\n        flat = re.sub(r\"\\|\\s*nan\\s*\", \"| \", text)\n        summary[\"preview\"] = re.sub(r\"[ \\t]+\", \" \", re.sub(r\"\\n{3,}\", \"\\n\\n\", flat)).strip()[:PREVIEW]\n    return {\"chars\": chars, \"positions\": len(found[0]) if found else 0,\n            \"summary\": json.dumps(summary, ensure_ascii=False)}\n"
+        variables:
+        - variable: text
+          value_selector:
+          - start
+          - text
+        - variable: ext
+          value_selector:
+          - start
+          - ext
+        outputs:
+          chars:
+            type: number
+            children: null
+          positions:
+            type: number
+            children: null
+          summary:
+            type: string
+            children: null
+      height: 90
+      id: parse_ocr
+      position:
+        x: 630
+        y: 140
+      positionAbsolute:
+        x: 630
+        y: 140
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: Таблица нашлась?
+        type: if-else
+        cases:
+        - case_id: 'yes'
+          id: 'yes'
+          logical_operator: and
+          conditions:
+          - comparison_operator: '>'
+            id: c_pos
+            value: '0'
+            varType: number
+            variable_selector:
+            - parse_ocr
+            - positions
+      height: 90
+      id: found
+      position:
+        x: 930
+        y: 140
+      positionAbsolute:
+        x: 930
+        y: 140
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        context:
+          enabled: false
+          variable_selector: []
+        model:
+          completion_params:
+            temperature: 0.1
+            thinking_level: Low
+          mode: chat
+          name: gemini-flash-latest
+          provider: langgenius/gemini/google
+        prompt_template:
+        - role: system
+          text: "Ты разбираешь документ сделки Entryx (поставка и монтаж дверей).\nТип документа в сделке: {{#start.kind#}}. Файл: {{#start.name#}}. Текст распознан OCR со скана или фото:\nтаблицы в нём идут построчно, ячейки могут быть разорваны по строкам.\n\nВерни ТОЛЬКО JSON без пояснений и без ```:\n{\n  \"doc_type\": \"что это за документ по содержанию (спецификация, КП, счёт, накладная, договор, акт, платёжка, другое)\",\n  \"number\": \"номер документа или null\",\n  \"date\": \"дата документа ДД.ММ.ГГГГ или null\",\n  \"parties\": [\"организации и ИП из документа: продавец, покупатель, перевозчик\"],\n  \"items\": [{\"name\": \"наименование\", \"size\": \"размер или null\", \"qty\": число или null, \"unit\": \"шт/м2/компл или null\", \"price\": число или null, \"sum\": число или null}],\n  \"totals\": {\"positions\": число строк-позиций, \"qty\": общее количество изделий или null, \"sum\": итоговая сумма или null, \"currency\": \"KZT/RUB/... или null\"},\n  \"notes\": [\"до 3 коротких\
+            \ фраз: что важно для сделки (сроки, условия оплаты, расхождения, неразборчивые места)\"],\n  \"readable\": true или false,\n  \"method\": \"ocr\"\n}\n\nПравила:\n- Бери только то, что есть в тексте. Чего нет — null. Не придумывай и не пересчитывай.\n- В items — позиции-изделия, не справочники и не варианты выбора. Больше 150 позиций — первые 150, totals по всему документу.\n- Если текст пустой или это не документ — readable: false, items: [].\n\nТекст документа:\n{{#start.text#}}"
+        - role: user
+          text: Верни JSON.
+        title: Выжимка текста OCR (модель)
+        type: llm
+        variables: []
+        retry_config:
+          retry_enabled: true
+          max_retries: 5
+          retry_interval: 5000
+        vision:
+          enabled: false
+      height: 90
+      id: summary
+      position:
+        x: 1230
+        y: 40
+      positionAbsolute:
+        x: 1230
+        y: 40
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: Текст документа
+        type: variable-aggregator
+        output_type: string
+        variables:
+        - - extract
+          - text
+        - - start
+          - text
+      height: 90
+      id: text_out
+      position:
+        x: 1530
+        y: 280
+      positionAbsolute:
+        x: 1530
+        y: 280
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: Выжимка
+        type: variable-aggregator
+        output_type: string
+        variables:
+        - - summary
+          - text
+        - - parse_ocr
+          - summary
+        - - parse
+          - summary
+      height: 90
+      id: summary_out
+      position:
+        x: 1830
+        y: 280
+      positionAbsolute:
+        x: 1830
+        y: 280
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: End
+        type: end
+        outputs:
+        - variable: text
+          value_selector:
+          - text_out
+          - output
+        - variable: summary
+          value_selector:
+          - summary_out
+          - output
+      height: 90
+      id: end
+      position:
+        x: 2130
+        y: 280
+      positionAbsolute:
+        x: 2130
+        y: 280
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.6

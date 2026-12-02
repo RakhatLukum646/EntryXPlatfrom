@@ -1,0 +1,171 @@
+import io
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bridge"))
+import doc_table  # noqa: E402
+from doc_check import check, classify  # noqa: E402
+from stamp import stamp, stamped_name  # noqa: E402
+
+FILLER = " Стороны обязуются исполнять обязательства надлежащим образом." * 40
+
+CONTRACT = f"""ДОГОВОР ПОСТАВКИ № 15/26
+г. Астана «04» сентября 2026 г.
+ТОО «Строй Инвест», именуемое в дальнейшем Покупатель, и ТОО «Entryx», именуемое в дальнейшем Поставщик.
+1. Предмет договора
+1.1. Поставщик поставляет двери металлические технические противопожарные EI-60 согласно спецификации.
+1.2. Адрес объекта: г. Астана, пр. Туран, 55, блок 2; доставка силами Поставщика.
+3. Порядок расчётов
+3.1. Покупатель вносит предоплату 30% от суммы договора в течение 5 (пяти) банковских дней с даты подписания договора.
+3.2. Оставшаяся сумма оплачивается в течение 15 (пятнадцати) календарных дней после поставки товара.
+{FILLER}"""
+
+SPEC = """Приложение № 1 к договору № 15/26
+Спецификация № 1 от 04.09.2026
+| № | Наименование | Кол-во | Цена | Сумма |
+| 1 | Дверь ДПМ-01 2080х960 | 10 | 100000 | 1000000 |
+| 2 | Дверь ДПМ-02 2080х1260 | 5 | 150000 | 750000 |
+"""
+
+INVOICE = """Счёт на оплату № 77 от 10.10.2026
+Поставщик: ТОО «Гладиум»
+Аванс за двери по спецификации.
+Итого к оплате: 525 000,00
+Оплатить до 15.10.2026
+"""
+
+
+def summary(text):
+    import json
+    return json.loads(doc_table.main(text)["summary"])
+
+
+class DocCheckTests(unittest.TestCase):
+    def test_contract_is_recognised_and_terms_are_prefilled(self):
+        res = check(CONTRACT, summary(CONTRACT), "contract")
+        self.assertTrue(res["ok"])
+        p = res["prefill"]
+        self.assertEqual(p["techDoors"], "Технические")
+        self.assertEqual(p["needCustomerAdvance"], "Нужен")
+        self.assertEqual(p["customerAdvanceDue"], "2026-09-11")  # 5 банковских дней от пятницы 04.09
+        self.assertEqual(p["paymentDays"], "15")
+        self.assertEqual(p["objectAddress"], "г. Астана, пр. Туран, 55, блок 2")
+        self.assertEqual(p["ourCompany"], "Entryx")
+        self.assertIn("Аванс 30%, оплатить до 11.09.2026", res["facts"])
+        self.assertEqual(res["ask"], [])
+
+    def test_spec_in_contract_slot_is_rejected(self):
+        res = check(SPEC, summary(SPEC), "contract")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["message"].startswith("Это не договор: похоже, это спецификация"))
+
+    def test_contract_in_spec_slot_is_rejected_and_spec_counts_doors(self):
+        self.assertTrue(check(CONTRACT, summary(CONTRACT), "spec")["message"].startswith("Не вижу спецификацию"))
+        res = check(SPEC, summary(SPEC), "spec")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["prefill"]["doorsCount"], "15")
+
+    def test_no_advance_and_unknown_door_type_are_said_plainly(self):
+        text = CONTRACT.replace("двери металлические технические противопожарные EI-60", "двери") \
+            .replace("3.1. Покупатель вносит предоплату 30% от суммы договора в течение 5 (пяти) банковских дней с даты подписания договора.",
+                     "3.1. Предоплата не предусмотрена.")
+        res = check(text, summary(text), "contract")
+        self.assertEqual(res["prefill"]["needCustomerAdvance"], "Не нужен")
+        self.assertIn("Аванс по договору не вижу", res["facts"])
+        self.assertNotIn("techDoors", res["prefill"])
+        self.assertTrue(res["ask"][0].startswith("Это что за двери?"))
+
+    def test_invoice_sum_and_due(self):
+        self.assertEqual(classify(INVOICE, {}), "invoice")
+        res = check(INVOICE, summary(INVOICE), "invoice")
+        self.assertEqual(res["prefill"], {"factoryAdvanceSum": "525000", "factoryAdvanceDue": "2026-10-15"})
+        self.assertFalse(check(INVOICE, summary(INVOICE), "payment")["ok"])
+
+    def test_scan_is_not_blocked(self):
+        res = check("", {}, "contract")
+        self.assertTrue(res["ok"])
+        self.assertIn("скан", res["message"])
+
+
+@unittest.skipUnless(any(f.exists() for f in __import__("stamp").FONTS), "нет шрифта с кириллицей")
+class StampTests(unittest.TestCase):
+    TEXT = "Подписал Менеджер Данил, 22.10.2026 в 9:38"
+
+    def test_pdf_gets_signature_line_and_signatures_stack(self):
+        import fitz
+        doc = fitz.open()
+        doc.new_page().insert_text((50, 72), "Specification")
+        once = stamp("spec.pdf", doc.tobytes(), self.TEXT)
+        twice = stamp("spec.pdf", once, "Подписал Закупщик Юлия, 22.10.2026 в 10:01")
+        text = " ".join(fitz.open(stream=twice, filetype="pdf")[0].get_text().split())
+        self.assertIn(self.TEXT, text)
+        self.assertIn("Подписал Закупщик Юлия", text)
+
+    def test_xlsx_gets_signature_row(self):
+        from openpyxl import Workbook, load_workbook
+        wb = Workbook()
+        wb.active.append(["Дверь", 2])
+        buf = io.BytesIO()
+        wb.save(buf)
+        out = stamp("spec.xlsx", buf.getvalue(), self.TEXT)
+        values = [c.value for row in load_workbook(io.BytesIO(out)).active.iter_rows() for c in row]
+        self.assertIn(self.TEXT, values)
+
+    def test_unknown_or_broken_file_is_left_alone(self):
+        self.assertIsNone(stamp("spec.docx", b"x", self.TEXT))
+        self.assertIsNone(stamp("spec.pdf", b"not a pdf", self.TEXT))
+        self.assertEqual(stamped_name("spec (подписано).pdf"), "spec (подписано).pdf")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class SealTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from engine import Store
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.temp.name) / "t.db")
+
+    def tearDown(self):
+        self.store.db.close()
+        self.temp.cleanup()
+
+    def test_seal_runs_in_background_only_for_contract(self):
+        from doc_check import Checker, sha
+
+        class Reader:
+            def read(self, name, data, kind):
+                return {"text": CONTRACT, "summary": doc_table.main(CONTRACT)["summary"]}
+
+        class Seal:
+            calls = []
+
+            def check(self, name, data):
+                self.calls.append(name)
+                return {"customer_signature": "yes", "supplier_signature": "no", "customer_stamp": "yes",
+                        "supplier_stamp": "no", "comment": "нет подписи поставщика"}
+
+        seal = Seal()
+        c = Checker(self.store, Reader(), seal)
+        res = c.run("contract.pdf", b"%PDF-1", "contract")
+        self.assertEqual(res["seal"]["status"], "running")
+        c.pool.shutdown(wait=True)
+        state = c.seal(sha(b"%PDF-1"))
+        self.assertEqual(state["status"], "done")
+        self.assertFalse(state["ok"])
+        self.assertEqual(state["text"], "Проверьте: подпись нашей стороны: нет. нет подписи поставщика")
+        c.pool = type(c.pool)(max_workers=1)
+        self.assertEqual(c.run("contract.pdf", b"%PDF-1", "contract")["seal"]["status"], "done")  # повторно не зовём
+        self.assertNotIn("seal", c.run("spec.pdf", b"%PDF-2", "spec"))
+        self.assertEqual(seal.calls, ["contract.pdf"])
+
+    def test_all_signed_text(self):
+        from doc_check import seal_text
+        text, ok = seal_text({"customer_signature": "yes", "supplier_signature": "yes", "customer_stamp": "yes"})
+        self.assertTrue(ok)
+        self.assertEqual(text, "Подписи обеих сторон и печать заказчика есть")
+        text, ok = seal_text({"customer_signature": "unclear", "supplier_signature": "yes", "customer_stamp": "no"})
+        self.assertEqual(text, "Проверьте: подпись заказчика: не разобрать, печать заказчика: нет")

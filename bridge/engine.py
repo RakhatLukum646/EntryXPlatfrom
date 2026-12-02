@@ -168,6 +168,10 @@ class TaskUnavailableError(ValueError):
     """Задача или связанная сделка больше не доступны для подтверждения."""
 
 
+class Pending(ValueError):
+    """Ответ принят в работу, но задачу закроет бот позже (ПТО переводит файл). Текст — для человека."""
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -437,6 +441,8 @@ def step_of(row: tuple) -> dict | None:
 
 class Engine:
     before_apply = None  # проверка перед ответом на задачу (подключает сервис ПТО)
+    mailer = None  # письма заводу с почты бота (mailer.Mailer), кнопка с `mail: true`
+    registry = None  # реестр платежей (registry.Registry), кнопка с `registry: true`
 
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
@@ -625,6 +631,11 @@ class Engine:
             return f"{text} с {later.strftime('%d.%m')}" if later else text
 
         people = " · ".join(who(r) for r in rows)
+        # Все задачи этапа ещё по расписанию (заявка на логистику — за 7 дней до готовности): сейчас никто
+        # ничего не должен. Пишем «Ждём до …», а не «на Юлии» — иначе кажется, что у Юли задача висит.
+        if rows and deal is not None and not any(self.available(step_of(r[:8]) or {}, deal) for r in rows):
+            first = min(self.available_on(step_of(r[:8]) or {}, deal) for r in rows)
+            people = f"Ждём до {first.strftime('%d.%m')}: дальше {people}"
         if stage_key == "OPLACHENO":
             return {"nowOn": "Всё сделано", "nextStep": "", "processStatus": "Оплачено"}
         if stage.get("service"):
@@ -835,6 +846,13 @@ class Engine:
                   for k, f in field_defs.items()}
         if opt.get("save") and any(not values[f["key"]] for f in step.get("fields") or [] if f.get("required", True)):
             raise ValueError("Заполните все поля.")
+        for key in opt.get("need") or []:  # поле, обязательное только для этой кнопки («Нет» → через сколько дней)
+            if key in field_defs and not values.get(key):
+                raise ValueError(f"Заполните поле «{field_defs[key]['label']}».")
+        if opt.get("mail") and not self.mailer:
+            raise ValueError("Почта бота не подключена. Отправьте письмо сами и нажмите «Внести вручную».")
+        if opt.get("registry") and not self.registry:
+            raise ValueError("Реестр платежей не подключён. Поставьте счёт сами и нажмите «Уже в реестре».")
         for f in step.get("fields") or []:
             value = values.get(f["key"])
             if not value or not opt.get("save"):
@@ -877,6 +895,28 @@ class Engine:
                 day = (datetime.now(BUSINESS_TZ).date() + timedelta(days=int(days))).isoformat()
                 self.crm.update("opportunities", deal_id, {opt["stamp"]: day})
                 deal = {**deal, opt["stamp"]: day}
+        person = PROCESS["roles"][role]["person"]
+        if opt.get("mail"):
+            mail = step.get("mail") or {}
+            values_ = {**deal, "person": person}
+            paths = [p for kind in mail.get("attach") or [] for p in [self.doc_path(deal_id, kind, files_dir)] if p]
+            self.mailer.send(str(deal.get(mail.get("to")) or ""), fill(mail.get("subject") or "", values_) or "",
+                             fill(mail.get("body") or "", values_) or "", paths)
+            self.store.log(deal_id, "mail", f"Письмо «{fill(mail.get('subject') or '', values_)}» → {deal.get(mail.get('to'))}")
+        if opt.get("registry"):
+            invoice = self.store.docs(deal_id, "factory_invoice")
+            link = self.registry.add({
+                "service": "Аванс заводу", "supplier": deal.get("factory") or "",
+                "description": f"{fill('{deal}', deal)}: аванс по счёту завода" + (f" ({invoice[-1]['name']})" if invoice else ""),
+                "due": fill("{factoryAdvanceDue}", deal) or "", "amount": deal.get("factoryAdvanceSum") or "",
+                "currency": "KZT", "comment": f"Поставил бот по задаче {person}" + (
+                    f". Счёт: {public_url}/files/{invoice[-1]['id']}" if invoice else ""),
+            })
+            if link:
+                self.crm.update("opportunities", deal_id, {"registryLink": link})
+                deal = {**deal, "registryLink": link}
+        if opt.get("sign"):
+            saved += self.stamp_signed(deal_id, task_id, step, role, files_dir, public_url)
         groups = opt.get("group") or []
         posted = [fill(g, deal) or g for g in ([groups] if isinstance(groups, str) else groups)]
         for title in posted:
@@ -910,7 +950,35 @@ class Engine:
             self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"]}
 
+    def doc_path(self, deal_id: str, kind: str, files_dir: Path | None) -> Path | None:
+        """Файл последней версии документа этого вида в сделке."""
+        docs = self.store.docs(deal_id, kind)
+        if not docs:
+            return None
+        return next(((files_dir or Path("files")) / deal_id).glob(f"{docs[-1]['id']}_*"), None)
+
+    def stamp_signed(self, deal_id: str, task_id: str, step: dict, role: str, files_dir: Path | None,
+                     public_url: str) -> list[dict]:
+        """Подпись в приложении → новая версия каждого подписанного документа с отметкой внизу."""
+        import stamp  # PyMuPDF и openpyxl грузим только при подписи
+
+        r = PROCESS["roles"][role]
+        now = datetime.now(BUSINESS_TZ)
+        text = f"Подписал {r.get('name', '').strip()} {r['person']}, {now:%d.%m.%Y} в {now.hour}:{now:%M}".replace("  ", " ")
+        out = []
+        for kind in step.get("docs") or []:
+            path = self.doc_path(deal_id, kind, files_dir)
+            if not path:
+                continue
+            name = path.name.split("_", 1)[-1]
+            data = stamp.stamp(name, path.read_bytes(), text)
+            if data:
+                out += self.save_files(deal_id, task_id, kind, [(stamp.stamped_name(name), data)], role,
+                                       files_dir, public_url)
+        return out
+
     def save_files(self, deal_id: str, task_id: str, kind: str, files: list[tuple[str, bytes]], role: str,
+
                    files_dir: Path | None, public_url: str) -> list[dict]:
         """Файлы — в папку моста (data/files/<сделка>) для приложения и во вкладку «Файлы» сделки в CRM."""
         saved = []

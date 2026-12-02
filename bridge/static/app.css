@@ -995,3 +995,5 @@ a.btn{text-decoration:none;color:var(--ink)}
 .as-row .pr-t{min-width:0}
 .as-row .pr-t>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .g-ro{padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+.fcard.mail .mail-b{white-space:pre-wrap;font-size:14px}
+.fcard.mail .doc-list{margin-top:4px}

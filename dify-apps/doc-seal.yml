@@ -1,0 +1,157 @@
+app:
+  description: 'Есть ли на договоре подписи сторон и печать заказчика: файл смотрит модель. Вызывает мост Entryx. Сгенерировано tools/gen_doc_seal.py.'
+  icon: 🖋️
+  icon_background: '#E6EBFB'
+  icon_type: emoji
+  mode: workflow
+  name: doc-seal
+  use_icon_as_answer_icon: false
+dependencies: []
+kind: app
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    file_upload:
+      enabled: false
+    opening_statement: ''
+    retriever_resource:
+      enabled: false
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+  graph:
+    edges:
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: llm
+      id: start-source-seal-target
+      source: start
+      sourceHandle: source
+      target: seal
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: end
+      id: seal-source-end-target
+      source: seal
+      sourceHandle: source
+      target: end
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    nodes:
+    - data:
+        desc: ''
+        selected: false
+        title: Start
+        type: start
+        variables:
+        - label: Договор (pdf или фото)
+          variable: file
+          type: file
+          required: true
+          allowed_file_types:
+          - document
+          - image
+          allowed_file_extensions: []
+          allowed_file_upload_methods:
+          - local_file
+          - remote_url
+      height: 90
+      id: start
+      position:
+        x: 30
+        y: 280
+      positionAbsolute:
+        x: 30
+        y: 280
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        context:
+          enabled: false
+          variable_selector: []
+        model:
+          completion_params:
+            thinking_level: Low
+          mode: chat
+          name: gemini-3.5-flash-lite
+          provider: langgenius/gemini/google
+        prompt_template:
+        - role: user
+          text: "Посмотри на приложенный документ — договор между нашей компанией (поставщик дверей) и заказчиком.\nНужно только одно: есть ли на нём подписи и печати. Содержание договора не пересказывай.\n\nИщи на всех страницах, особенно в конце, в блоке «Реквизиты и подписи сторон». Подпись — рукописный росчерк\nили отметка ЭЦП; напечатанное «______ / Иванов И.И.» без росчерка — это НЕ подпись. Печать — круглый или\nпрямоугольный оттиск. Если страница размыта или обрезана и понять нельзя — \"unclear\", не угадывай.\n\nОтветь строго JSON, без пояснений вокруг:\n{\n  \"customer_signature\": \"yes\" | \"no\" | \"unclear\",\n  \"supplier_signature\": \"yes\" | \"no\" | \"unclear\",\n  \"customer_stamp\": \"yes\" | \"no\" | \"unclear\",\n  \"supplier_stamp\": \"yes\" | \"no\" | \"unclear\",\n  \"comment\": \"одна короткая фраза по-русски, только если что-то не так (нет подписи, размыто), иначе пустая строка\"\n}"
+        title: Подпись и печать
+        type: llm
+        variables: []
+        retry_config:
+          retry_enabled: true
+          max_retries: 5
+          retry_interval: 5000
+        vision:
+          enabled: true
+          configs:
+            detail: high
+            variable_selector:
+            - start
+            - file
+      height: 90
+      id: seal
+      position:
+        x: 330
+        y: 280
+      positionAbsolute:
+        x: 330
+        y: 280
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    - data:
+        desc: ''
+        selected: false
+        title: End
+        type: end
+        outputs:
+        - variable: seal
+          value_selector:
+          - seal
+          - text
+      height: 90
+      id: end
+      position:
+        x: 630
+        y: 280
+      positionAbsolute:
+        x: 630
+        y: 280
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 244
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.8
