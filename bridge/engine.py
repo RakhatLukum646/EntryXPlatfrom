@@ -635,7 +635,8 @@ class Engine:
         # ничего не должен. Пишем «Ждём до …», а не «на Юлии» — иначе кажется, что у Юли задача висит.
         if rows and deal is not None and not any(self.available(step_of(r[:8]) or {}, deal) for r in rows):
             first = min(self.available_on(step_of(r[:8]) or {}, deal) for r in rows)
-            people = f"Ждём до {first.strftime('%d.%m')}: дальше {people}"
+            names = " · ".join(f"{PROCESS['roles'][r[4]]['person']} ({r[5]})" for r in rows)
+            people = f"Ждём до {first.strftime('%d.%m')}: дальше {names}"
         if stage_key == "OPLACHENO":
             return {"nowOn": "Всё сделано", "nextStep": "", "processStatus": "Оплачено"}
         if stage.get("service"):

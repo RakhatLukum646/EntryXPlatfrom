@@ -483,6 +483,13 @@ class TargetFlowTests(unittest.TestCase):
         self.crm.update("opportunities", "project1", {"paymentDue": "2000-01-01"})
         self.assertEqual(len(self.views.live_items("manager")), 1)
 
+    def test_waiting_task_shows_date_once(self):
+        future = datetime.now(BUSINESS_TZ).date() + timedelta(days=10)
+        self.crm.update("opportunities", "project1", {"paymentDue": future.isoformat()})
+        self.start("13/2", stage="OZHIDAET_OPLATU")
+        now_on = self.engine.crm_fields("project1", self.crm.get("opportunities", "project1"))["nowOn"]
+        self.assertRegex(now_on, r"^Ждём до \d\d\.\d\d: дальше \S+ \(13\)$")
+
     def test_only_real_crew_history_is_suggested(self):
         history = [dict(id=f"old{i}", name=f"Проект {i}", stage="OPLACHENO", brigadeName=f"Бригада {i}", brigadeVolume=str(v), brigadeRate="8000") for i,v in enumerate([120, 130, 90, 400])]
         history += [dict(id="empty", stage="OPLACHENO", brigadeName="Нет ставки"),dict(history[0], id="duplicate")]
