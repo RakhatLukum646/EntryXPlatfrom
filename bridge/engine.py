@@ -258,7 +258,7 @@ class Store:
             "select spec, done from task where deal_id=? and stage=? and wave=? and coalesce(at, '9999') >= ?",
             (deal_id, stage, wave, since or ""),
         ).fetchall()
-        return [{**json.loads(s or "{}"), "_done": bool(d)} for s, d in rows]
+        return [{**json.loads(s or "{}"), "_done": d == 1} for s, d in rows]
 
     def log(self, deal_id: str, kind: str, text: str) -> None:
         """Журнал процесса для трекера: stage, task, done, held, manual."""
@@ -340,6 +340,12 @@ class Store:
                 self.db.execute("update task set done=1 where id=?", (task_id,))
                 self.db.commit()
             return row
+
+    def drop(self, task_id: str) -> None:
+        """Закрыть задачу без ответа (done=2): её цепочка не продолжается."""
+        with self.lock:
+            self.db.execute("update task set done=2 where id=? and done=0", (task_id,))
+            self.db.commit()
 
     def wave_open_blocking(self, deal_id: str, stage: str, wave: int) -> int:
         return self.db.execute(
@@ -506,6 +512,7 @@ class Engine:
             return
         if not STAGES[stage_key].get("service"):
             self.refresh_due(deal)
+            self.drop_stale(deal, stage_key)
         if not STAGES[stage_key].get("service") and stage_key != "OPLACHENO":
             self.repair_continuations(deal)
         known_stage, wave, held = self.store.deal(deal["id"])
@@ -522,6 +529,28 @@ class Engine:
         else:
             self.heal(deal, stage_key, wave)
 
+    def drop_stale(self, deal: dict, stage_key: str) -> None:
+        """Сделку перевели в CRM вручную через этапы: блокирующие задачи прежних этапов уже ничего не держат.
+
+        Бот сам переводит этап только когда блокирующих задач нет, поэтому открытая блокирующая задача
+        другого этапа — хвост ручного перевода. Закрываем её с пометкой, цепочку не продолжаем.
+        """
+        rows = self.store.db.execute(
+            "select id, stage, role, card from task where deal_id=? and done=0 and blocking=1 and stage<>?",
+            (deal["id"], stage_key)).fetchall()
+        label = STAGES[stage_key]["label"]
+        for task_id, stage, role, card in rows:
+            task = self.crm.get("tasks", task_id) or {}
+            if task.get("id"):
+                body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
+                self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {
+                    "markdown": body + f"\n\n**Закрыта ботом:** сделку перевели на этап «{label}»."}})
+            self.store.drop(task_id)
+            was = STAGES.get(stage, {}).get("label", stage)
+            self.store.log(deal["id"], "info",
+                           f"Закрыта задача {PROCESS['roles'][role]['person']}, карточка {card} · «{was}»: сделка уже на этапе «{label}»")
+            log.info("deal %s: dropped stale task %s (%s)", deal.get("name"), task_id, stage)
+
     def repair_continuations(self, deal: dict) -> None:
         """Retry missing handoffs, including parallel chains from an earlier stage."""
         rows = self.store.db.execute(
@@ -529,7 +558,7 @@ class Engine:
         ).fetchall()
         recorded = [(seq, json.loads(spec or "{}").get("id")) for seq, _, _, spec, _ in rows]
         for seq, stage, wave, spec, done in rows:
-            if not done or stage not in STAGES:
+            if done != 1 or stage not in STAGES:
                 continue
             step = json.loads(spec or "{}")
             nxt = chain_next(step)

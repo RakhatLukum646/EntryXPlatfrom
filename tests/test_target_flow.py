@@ -416,6 +416,8 @@ class TargetFlowTests(unittest.TestCase):
                 self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "OPLACHENO")
                 self.assertEqual(len(visited), 83 if advance else 78)
                 self.assertEqual(len(self.open_rows()), 0)
+                dropped = self.store.db.execute("select count(*) from task where done=2").fetchone()[0]
+                self.assertEqual(dropped, 0, "the bot closed a task without an answer")
                 self.assertTrue(self.crm.files)
                 self.assertEqual(self.crm.get("opportunities", "project1")["sntNumber"], "Значение")
                 self.assertEqual(self.crm.get("opportunities", "project1")["order1c"], "Значение")
@@ -489,6 +491,16 @@ class TargetFlowTests(unittest.TestCase):
         self.start("13/2", stage="OZHIDAET_OPLATU")
         now_on = self.engine.crm_fields("project1", self.crm.get("opportunities", "project1"))["nowOn"]
         self.assertRegex(now_on, r"^Ждём до \d\d\.\d\d: дальше \S+ \(13\)$")
+
+    def test_manual_stage_jump_closes_tasks_of_skipped_stage(self):
+        row = self.start("5/2", stage="POGRUZKA")
+        self.crm.update("opportunities", "project1", {"stage": "V_PUTI"})
+        for _ in range(2):
+            self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        self.assertIsNone(self.find("5/2"))
+        self.assertIsNone(self.find("5/5"))  # цепочку закрытой задачи не продолжаем
+        self.assertEqual(self.crm.get("tasks", row[0])["status"], "DONE")
+        self.assertTrue(any(r[2] == "V_PUTI" for r in self.open_rows()))
 
     def test_only_real_crew_history_is_suggested(self):
         history = [dict(id=f"old{i}", name=f"Проект {i}", stage="OPLACHENO", brigadeName=f"Бригада {i}", brigadeVolume=str(v), brigadeRate="8000") for i,v in enumerate([120, 130, 90, 400])]
