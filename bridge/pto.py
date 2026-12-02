@@ -1,4 +1,8 @@
-"""Сервис ПТО по кнопке в карточке: перевод спецификации в формат завода и сравнение спецификации с КП.
+"""СмартПТО по кнопке в карточке: запуск Entryx (/api/entryx/launches/) на сделку.
+
+Один запуск ведёт спецификацию сделки: v1 — спецификация заказчика (ПТО переводит её в Excel Гладиума),
+v2 — КП завода (ПТО сравнивает с v1), v3… — новые версии от завода после замечаний (сравнение с предыдущей).
+«Спецификации сходятся» утверждает последнюю версию в ПТО (approve_final).
 
 Сам по себе ничего не отправляет: файлы уходят в ПТО только когда человек нажал кнопку.
 Настройки (bridge/.env): PTO_API (…/api), PTO_LOGIN, PTO_PASSWORD; PTO_HOST — если ПТО ждёт другой Host.
@@ -21,9 +25,27 @@ from engine import PROCESS, STAGES, STEP_CATALOG, Engine, options_of, step_of
 
 log = logging.getLogger("entryx.pto")
 
-# Форматы, которые принимает ПТО для каждого вида обработки.
-ALLOWED = {"convert": (".xlsx", ".xls", ".pdf"), "specification": (".xlsx", ".pdf")}
-RESULT_NAMES = {"result:comparison_report": "Отчёт сравнения", "result:highlighted_spec": "Спецификация с отметками"}
+# Что принимает ПТО: спецификация заказчика — любой исходник, КП завода — только Excel Гладиума.
+ALLOWED = {"convert": (".xlsx", ".xls", ".pdf", ".jpg", ".jpeg", ".png"), "specification": (".xlsx",)}
+SUMMARY_LABELS = {"added": "добавлено", "removed": "удалено", "deleted": "удалено", "changed": "изменено",
+                  "modified": "изменено", "unchanged": "без изменений", "total": "всего"}
+
+
+class Conflict(RuntimeError):
+    """409: запуск успел измениться (revision устарел)."""
+
+
+def _error_text(res: httpx.Response) -> str:
+    try:
+        body = res.json()
+    except ValueError:
+        return res.text[:300]
+    if isinstance(body, list):
+        return "; ".join(map(str, body))[:300]
+    if isinstance(body, dict):
+        return "; ".join(f"{k}: {v}" if k not in ("detail", "non_field_errors") else str(v)
+                         for k, v in body.items())[:300]
+    return str(body)[:300]
 
 
 class Client:
@@ -33,7 +55,7 @@ class Client:
         self.api, self.login, self.password = api.rstrip("/"), login, password
         parts = urlsplit(self.api)
         self.origin = f"{parts.scheme}://{parts.netloc}"
-        self.http = httpx.Client(timeout=60, headers={"Host": host} if host else {})
+        self.http = httpx.Client(timeout=120, headers={"Host": host} if host else {})
 
     @classmethod
     def from_env(cls) -> "Client | None":
@@ -56,20 +78,49 @@ class Client:
                 self.http.cookies.clear()  # сессия истекла — входим заново
                 continue
             break
+        if res.status_code == 409:
+            raise Conflict(_error_text(res))
         if res.status_code >= 400:
-            raise RuntimeError(f"ПТО ответил {res.status_code}: {res.text[:300]}")
+            raise RuntimeError(f"ПТО ответил {res.status_code}: {_error_text(res)}")
         return res
 
-    def create(self, kind: str, title: str, files: list[tuple[str, bytes]]) -> dict:
-        parts = {role: item for role, item in zip(("primary_file", "secondary_file"), files)}
-        return self._request("POST", f"{self.api}/specflow/runs/", files=parts,
-                             data={"service_kind": kind, "title": title[:255]}).json()
+    def create(self, title: str, spec: tuple[str, bytes] | None = None,
+               factory: tuple[str, bytes] | None = None) -> dict:
+        files = {k: v for k, v in (("file", spec), ("factory_file", factory)) if v}
+        return self._request("POST", f"{self.api}/entryx/launches/", files=files,
+                             data={"title": title[:255], "start_step": "1", "factory": "gladium"}).json()
 
-    def get(self, run_id: str) -> dict:
+    def get(self, launch_id: str) -> dict:
+        return self._request("GET", f"{self.api}/entryx/launches/{launch_id}/").json()
+
+    def act(self, launch_id: str, action: str, file: tuple[str, bytes] | None = None, **data) -> dict:
+        """Действие над запуском. revision берём свежий; при 409 перечитываем и повторяем один раз."""
+        for attempt in (1, 2):
+            revision = self.get(launch_id)["revision"]
+            try:
+                return self._request("POST", f"{self.api}/entryx/launches/{launch_id}/",
+                                     data={"action": action, "revision": str(revision), **data},
+                                     files={"file": file} if file else None).json()
+            except Conflict:
+                if attempt == 2:
+                    raise
+        raise AssertionError("unreachable")
+
+    def run(self, run_id: str) -> dict:
+        """Обработка (конвертация или сравнение) с её файлами результата."""
         return self._request("GET", f"{self.api}/specflow/runs/{run_id}/").json()
 
     def download(self, path: str) -> bytes:
         return self._request("GET", self.origin + path).content
+
+
+def summary_text(summary) -> str:
+    """Короткая сводка сравнения из ПТО: «добавлено 4, изменено 7»."""
+    if not isinstance(summary, dict):
+        return ""
+    parts = [f"{SUMMARY_LABELS.get(k, k)} {v}" for k, v in summary.items()
+             if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return ", ".join(parts)
 
 
 class Pto:
@@ -82,22 +133,49 @@ class Pto:
             store.db.execute(
                 "create table if not exists pto_run(id text primary key, task_id text, deal_id text, role text,"
                 " status text, error text, docs text, at text)")
+            have = {r[1] for r in store.db.execute("pragma table_info(pto_run)")}
+            for col in ("launch", "version", "kind", "note"):
+                if col not in have:
+                    store.db.execute(f"alter table pto_run add column {col} text")
+            # Запуск СмартПТО, который ведёт спецификацию сделки.
+            store.db.execute("create table if not exists pto_launch(deal_id text primary key, launch_id text)")
             store.db.commit()
+
+    # --- состояние --------------------------------------------------------------
+    def launch_of(self, deal_id: str) -> str | None:
+        row = self.engine.store.db.execute("select launch_id from pto_launch where deal_id=?", (deal_id,)).fetchone()
+        return row[0] if row else None
+
+    def _set_launch(self, deal_id: str, launch_id: str) -> None:
+        with self.engine.store.lock:
+            self.engine.store.db.execute("insert or replace into pto_launch values (?,?)", (deal_id, launch_id))
+            self.engine.store.db.commit()
 
     def last(self, task_id: str) -> dict | None:
         row = self.engine.store.db.execute(
-            "select id, status, error, docs from pto_run where task_id=? order by rowid desc limit 1", (task_id,)).fetchone()
-        return {"id": row[0], "status": row[1], "error": row[2], "files": json.loads(row[3] or "[]")} if row else None
+            "select id, status, error, docs, launch, note from pto_run where task_id=? order by rowid desc limit 1",
+            (task_id,)).fetchone()
+        if not row:
+            return None
+        return {"id": row[0], "status": row[1], "error": row[2], "files": json.loads(row[3] or "[]"),
+                "note": row[5] or "", "link": launch_link(row[4])}
 
     def result_ids(self, deal_id: str) -> set[str]:
         return {d["id"] for (docs,) in self.engine.store.db.execute(
             "select docs from pto_run where deal_id=? and status='done'", (deal_id,)) for d in json.loads(docs or "[]")}
 
+    # --- ответ на карточку ------------------------------------------------------
     def before_answer(self, row: tuple, idx: int) -> None:
-        """Кнопка «использовать перевод» (`use_pto`): ждём результат и дальше по процессу идёт переведённый файл."""
+        """`use_pto`: ждём перевод, дальше по процессу идёт переведённый файл.
+        `pto_approve`: «Спецификации сходятся» — утвердить последнюю версию в ПТО."""
         step = step_of(row) or {}
         options = options_of(STEP_CATALOG.get(step.get("id")) or step)
-        if not 0 <= idx < len(options) or not options[idx].get("use_pto"):
+        if not 0 <= idx < len(options):
+            return
+        opt = options[idx]
+        if opt.get("pto_approve"):
+            self._approve(row)
+        if not opt.get("use_pto"):
             return
         run = self.last(row[0])
         if not run:
@@ -112,12 +190,26 @@ class Pto:
                                      (datetime.now(timezone.utc).isoformat(timespec="seconds"), doc["id"]))
                 store.db.commit()
 
+    def _approve(self, row: tuple) -> None:
+        """Утверждение в ПТО — вдогонку: ответ человека в сделке оно не держит."""
+        run = self.last(row[0])
+        launch_id = self.launch_of(row[1])
+        if not (self.client and run and run["status"] == "done" and launch_id):
+            return
+        try:
+            if self.client.get(launch_id).get("step") == 2:
+                self.client.act(launch_id, "approve_final")
+                self.engine.store.log(row[1], "pto", "СмартПТО: последняя версия спецификации утверждена.")
+        except (RuntimeError, httpx.HTTPError) as exc:
+            log.warning("pto approve for deal %s: %s", row[1], exc)
+
+    # --- кнопка «…в ПТО» --------------------------------------------------------
     def start(self, task_id: str, files: list[tuple[str, bytes]]) -> None:
         with self._starting:
             self._start(task_id, files)
 
     def _start(self, task_id: str, files: list[tuple[str, bytes]]) -> None:
-        """Кнопка «…в ПТО»: спецификация заказчика берётся из сделки, КП завода человек выбирает сам."""
+        """Спецификация заказчика берётся из сделки, КП завода человек выбирает сам."""
         if not self.client:
             raise ValueError("Мост не настроен на сервис ПТО: нет PTO_API, PTO_LOGIN, PTO_PASSWORD.")
         store = self.engine.store
@@ -140,57 +232,133 @@ class Pto:
         path = next((self.files_dir / deal_id).glob(f"{specs[-1]['id']}_*"), None) if specs else None
         if not path:
             raise ValueError("В сделке нет спецификации заказчика: сначала загрузите её.")
-        inputs = [(specs[-1]["name"], path.read_bytes())]
+        spec = (specs[-1]["name"], path.read_bytes())
         if kind == "specification":
             if len(files) != 1:
                 raise ValueError("Выберите файл КП завода.")
-            inputs.append(files[0])
-        for name, _ in inputs:
+            check = [files[0]]
+        else:
+            check = [spec]
+        for name, _ in check:
             if Path(name).suffix.lower() not in ALLOWED[kind]:
                 raise ValueError(f"«{name}»: ПТО принимает только {', '.join(ALLOWED[kind])}.")
+        title = f"{deal.get('name') or 'Сделка'} — {service['label']}"
         try:
-            run = self.client.create(kind, f"{deal.get('name') or 'Сделка'} — {service['label']}", inputs)
+            if kind == "specification":
+                launch_id, version = self._compare(deal_id, title, spec, files[0])
+            else:
+                launch = self.client.create(title, spec=spec)
+                launch_id, version = launch["id"], 1
+                self._set_launch(deal_id, launch_id)  # новая спецификация — новый запуск сделки
         except (RuntimeError, httpx.HTTPError) as exc:
             raise ValueError(f"Не получилось отправить в ПТО. {exc}") from exc
         if files:
             # task_id пустой: файл для ПТО не должен считаться ответом на задачу.
             self.engine.save_files(deal_id, "", "pto_factory", files, role, self.files_dir, self.public_url)
         with store.lock:
-            store.db.execute("insert into pto_run values (?,?,?,?,?,?,?,?)",
-                             (run["id"], task_id, deal_id, role, "running", "", "[]",
-                              datetime.now(timezone.utc).isoformat(timespec="seconds")))
+            store.db.execute(
+                "insert into pto_run (id, task_id, deal_id, role, status, error, docs, at, launch, version, kind)"
+                " values (?,?,?,?,?,?,?,?,?,?,?)",
+                (f"{launch_id}:{version}:{kind}", task_id, deal_id, role, "running", "", "[]",
+                 datetime.now(timezone.utc).isoformat(timespec="seconds"), launch_id, str(version), kind))
             store.db.commit()
 
+    def _compare(self, deal_id: str, title: str, spec: tuple[str, bytes], kp: tuple[str, bytes]) -> tuple[str, int]:
+        """КП завода в запуск сделки: первое — к спецификации заказчика, следующее — новой версией."""
+        launch = None
+        if launch_id := self.launch_of(deal_id):
+            try:
+                launch = self.client.get(launch_id)
+            except RuntimeError as exc:
+                log.warning("pto launch %s is gone: %s", launch_id, exc)
+        versions = (launch or {}).get("versions") or []
+        broken = any((v.get("conversion") or {}).get("status") == "failed" for v in versions[:1]) or \
+            (launch or {}).get("initial_review", {}).get("state") == "failed"
+        if launch and not launch.get("completed_at") and not broken:
+            if launch["step"] == 1 and len(versions) == 1:
+                self.client.act(launch["id"], "upload_factory", kp)
+                return launch["id"], 2
+            if launch["step"] == 2:
+                self.client.act(launch["id"], "add_version", kp)
+                return launch["id"], max(v["number"] for v in versions) + 1
+        created = self.client.create(title, spec=spec, factory=kp)
+        self._set_launch(deal_id, created["id"])
+        return created["id"], 2
+
+    # --- опрос -----------------------------------------------------------------
     def poll(self) -> None:
         """Забрать готовые результаты: файлы кладутся в сделку и показываются в карточке."""
         if not self.client:
             return
         store = self.engine.store
-        for run_id, deal_id, role in store.db.execute(
-                "select id, deal_id, role from pto_run where status='running'").fetchall():
+        for run_id, deal_id, role, launch_id, version, kind in store.db.execute(
+                "select id, deal_id, role, launch, version, kind from pto_run where status='running'").fetchall():
+            if not launch_id:
+                self._finish(run_id, "failed", "Обработка старого вида: запустите ПТО ещё раз.")
+                continue
             try:
-                run = self.client.get(run_id)
-                if run["status"] == "failed":
-                    self._finish(run_id, "failed", run.get("error_message") or "ПТО не смог обработать файлы.")
-                    continue
-                if run["status"] != "done":
-                    continue
-                results = [(a["artifact"]["original_filename"], self.client.download(a["artifact"]["download_url"]))
-                           for a in run["artifacts"] if a["role"].startswith("result:")]
+                outcome = self._check(self.client.get(launch_id), int(version), kind)
             except (RuntimeError, httpx.HTTPError) as exc:
                 log.warning("pto run %s: %s", run_id, exc)  # сеть или ПТО недоступны — спросим в следующий раз
                 continue
-            if not results:
-                self._finish(run_id, "failed", "ПТО закончил без файлов результата.")
+            if outcome is None:
                 continue
-            saved = self.engine.save_files(deal_id, "", "pto_result", results, role, self.files_dir, self.public_url)
-            self._finish(run_id, "done", "", saved)
+            status, error, results, note = outcome
+            saved = self.engine.save_files(deal_id, "", "pto_result", results, role, self.files_dir,
+                                           self.public_url) if results else []
+            self._finish(run_id, status, error, saved, note)
+            if status == "done" and note:
+                store.log(deal_id, "pto", f"СмартПТО: {note}")
 
-    def _finish(self, run_id: str, status: str, error: str, docs: list[dict] | None = None) -> None:
+    def _check(self, launch: dict, number: int, kind: str):
+        """None — ещё обрабатывается; иначе (status, error, файлы, сводка)."""
+        versions = {v["number"]: v for v in launch.get("versions") or []}
+        first, mine = versions.get(1) or {}, versions.get(number)
+        conv = first.get("conversion") or {}
+        if conv.get("status") == "failed":
+            return "failed", conv.get("error") or "ПТО не смог прочитать спецификацию заказчика.", [], ""
+        review = launch.get("initial_review") or {}
+        if review.get("state") == "failed":
+            return "failed", review.get("error") or "ПТО не смог подготовить спецификацию.", [], ""
+        if kind == "convert":
+            if conv.get("status") != "done" or not first.get("workbook"):
+                return None
+            wb = first["workbook"]
+            issues = review.get("issues") or []
+            rows = review.get("row_count")
+            note = f"перевёл спецификацию в формат Гладиум{f', строк: {rows}' if rows else ''}" + (
+                f", замечаний: {len(issues)}" if issues else "")
+            return "done", "", [(wb["name"], self.client.download(wb["url"]))], note
+        if not mine:
+            return "failed", "В запуске ПТО нет этой версии КП.", [], ""
+        comp = mine.get("comparison") or {}
+        if comp.get("status") == "failed":
+            return "failed", comp.get("error") or "ПТО не смог сравнить версии.", [], ""
+        if comp.get("status") != "done":
+            return None  # ждём перевода v1 или самого сравнения
+        run = self.client.run(comp["id"])
+        results = [(a["artifact"]["original_filename"], self.client.download(a["artifact"]["download_url"]))
+                   for a in run.get("artifacts") or [] if str(a.get("role", "")).startswith("result:")]
+        against = "спецификацией заказчика" if number == 2 else f"версией {number - 1}"
+        found = summary_text(comp.get("summary"))
+        note = f"сравнил КП завода (версия {number}) со {against}" + (f": {found}" if found else "")
+        return "done", "", results, note
+
+    def _finish(self, run_id: str, status: str, error: str, docs: list[dict] | None = None, note: str = "") -> None:
         with self.engine.store.lock:
-            self.engine.store.db.execute("update pto_run set status=?, error=?, docs=? where id=?",
-                                         (status, error[:500], json.dumps(docs or [], ensure_ascii=False), run_id))
+            self.engine.store.db.execute("update pto_run set status=?, error=?, docs=?, note=? where id=?",
+                                         (status, error[:500], json.dumps(docs or [], ensure_ascii=False),
+                                          note[:500], run_id))
             self.engine.store.db.commit()
+
+
+def launch_link(launch_id: str | None) -> str:
+    """Страница запуска в СмартПТО (адрес сервиса — `pto_url` в процессе)."""
+    url = PROCESS.get("pto_url") or ""
+    if not (launch_id and url):
+        return ""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}/entryx/launches/{launch_id}"
 
 
 def card_service(pto: Pto | None, task_id: str, step: dict, deal: dict | None = None) -> dict | None:

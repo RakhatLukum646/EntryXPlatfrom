@@ -602,19 +602,29 @@ class Engine:
                 self.on_deal(deal)
 
     # --- поля бота в CRM ----------------------------------------------------
-    def crm_fields(self, deal_id: str) -> dict | None:
+    def crm_fields(self, deal_id: str, deal: dict | None = None) -> dict | None:
         """«Сейчас на ком», «Дальше», «Статус процесса» по состоянию процесса (без LLM)."""
         stage_key, wave, held = self.store.deal(deal_id)
         if stage_key not in STAGES:
             return None
         stage = STAGES[stage_key]
         rows = self.store.db.execute(
-            "select role, card, due from task where deal_id=? and stage=? and wave=? and blocking=1 and done=0",
+            "select id, deal_id, stage, wave, role, card, blocking, spec, due from task"
+            " where deal_id=? and stage=? and wave=? and blocking=1 and done=0",
             (deal_id, stage_key, wave),
         ).fetchall()
         now = datetime.now(timezone.utc)
-        late = any(due and datetime.fromisoformat(due.replace("Z", "+00:00")) < now for _, _, due in rows)
-        people = " · ".join(f"{PROCESS['roles'][r]['person']} ({c})" for r, c, _ in rows)
+        late = any(due and datetime.fromisoformat(due.replace("Z", "+00:00")) < now for *_, due in rows)
+
+        def who(row: tuple) -> str:
+            # Задача, которая откроется только к дате (available_field), у человека ещё не видна:
+            # в CRM пишем дату, а не «сейчас на нём».
+            step = step_of(row[:8]) or {}
+            later = None if deal is None or self.available(step, deal) else self.available_on(step, deal)
+            text = f"{PROCESS['roles'][row[4]]['person']} ({row[5]})"
+            return f"{text} с {later.strftime('%d.%m')}" if later else text
+
+        people = " · ".join(who(r) for r in rows)
         if stage_key == "OPLACHENO":
             return {"nowOn": "Всё сделано", "nextStep": "", "processStatus": "Оплачено"}
         if stage.get("service"):

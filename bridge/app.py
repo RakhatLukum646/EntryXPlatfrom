@@ -162,7 +162,7 @@ def sync_once() -> dict:
         # Поля бота в карточке сделки: обновляем, только если что-то изменилось.
         for deal in deals:
             try:
-                fields = engine.crm_fields(deal["id"])
+                fields = engine.crm_fields(deal["id"], deal)
                 if fields and any((deal.get(k) or "") != v for k, v in fields.items()):
                     crm.update("opportunities", deal["id"], fields)
             except Exception:

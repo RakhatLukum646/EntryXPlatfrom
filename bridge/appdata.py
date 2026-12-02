@@ -105,7 +105,10 @@ def turn_line(views: ChatViews, deal: dict, roles: list[str] | None = None) -> s
             title = clean_title(views.crm.get("tasks", task_id).get("title"))
         except RuntimeError:
             title = f"карточка {card}"
-        parts.append(f"{PROCESS['roles'][role]['person']} — {title[:1].lower() + title[1:]}")
+        step = step_of(views.engine.store.task_row(task_id)) or {}
+        later = None if views.engine.available(step, deal) else views.engine.available_on(step, deal)
+        when = f" (с {later.strftime('%d.%m')})" if later else ""
+        parts.append(f"{PROCESS['roles'][role]['person']}{when} — {title[:1].lower() + title[1:]}")
     return "Сейчас шаг: " + "; ".join(parts)
 
 

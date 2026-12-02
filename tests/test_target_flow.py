@@ -56,6 +56,51 @@ class MemoryCRM:
         return [t for t in self.list("tasks") if t.get("status") != "DONE"]
 
 
+class FakeLaunches:
+    """Запуск Entryx в СмартПТО: v1 переводится, следующие версии сравниваются с предыдущей."""
+
+    def __init__(self):
+        self.calls, self.launch = [], None
+
+    def create(self, title, spec=None, factory=None):
+        self.calls.append(("create", spec and spec[0], factory and factory[0]))
+        versions = [{"number": 1, "workbook": None, "conversion": {"id": "c1", "status": "processing"}, "comparison": None}]
+        if factory:
+            versions.append({"number": 2, "workbook": {"name": factory[0], "url": "/kp"}, "conversion": None, "comparison": None})
+        self.launch = {"id": "L1", "step": 1, "revision": 1, "completed_at": None, "initial_review": {}, "versions": versions}
+        return self.launch
+
+    def get(self, launch_id):
+        return copy.deepcopy(self.launch)
+
+    def act(self, launch_id, action, file=None, **data):
+        self.calls.append((action, launch_id, file and file[0]))
+        if action == "add_version":
+            n = len(self.launch["versions"]) + 1
+            self.launch["versions"].append({"number": n, "workbook": {"name": file[0], "url": "/kp"},
+                                            "conversion": None, "comparison": {"id": f"d{n}", "status": "processing"}})
+        if action == "approve_final":
+            self.launch["step"] = 3
+        return self.launch
+
+    def finish_conversion(self):
+        v1 = self.launch["versions"][0]
+        v1["conversion"]["status"], v1["workbook"] = "done", {"name": "gladium.xlsx", "url": "/out"}
+        self.launch.update(step=2, initial_review={"state": "ready", "row_count": 65, "issues": []})
+
+    def finish_comparison(self, number, summary):
+        self.finish_conversion()
+        v = self.launch["versions"][number - 1]
+        v["comparison"] = {"id": f"d{number}", "status": "done", "summary": summary}
+
+    def run(self, run_id):
+        return {"artifacts": [{"role": "primary_input", "artifact": {"original_filename": "in.xlsx", "download_url": "/in"}},
+                              {"role": "result:version_diff", "artifact": {"original_filename": "kp_diff.xlsx", "download_url": "/diff"}}]}
+
+    def download(self, path):
+        return path.encode()
+
+
 class TargetFlowTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -111,54 +156,43 @@ class TargetFlowTests(unittest.TestCase):
         self.assertFalse(set(PROCESS["group_texts"]) - posted, "текст для статуса, которого нет в шагах")
 
     def test_pto_runs_only_on_demand_and_does_not_close_the_task(self):
-        class FakePto:
-            sent = None
-
-            def create(self, kind, title, files):
-                self.sent = (kind, [name for name, _ in files])
-                return {"id": "run1"}
-
-            def get(self, run_id):
-                return {"status": "done", "artifacts": [
-                    {"role": "primary_input", "artifact": {"original_filename": "spec.pdf", "download_url": "/in"}},
-                    {"role": "result:comparison_report", "artifact": {"original_filename": "report.xlsx", "download_url": "/out"}}]}
-
-            def download(self, path):
-                return path.encode()
-
         files_dir = Path(self.temp.name) / "files"
-        client = FakePto()
+        client = FakeLaunches()
         pto = Pto(self.engine, client, files_dir, "http://app")
         step = {**STEP_CATALOG["1/7"], "role": "yulia", "card": "1"}
         self.store.add_task("task1", "project1", "SVERKA", 0, step)
         with self.assertRaises(ValueError):  # без спецификации заказчика отправлять нечего
             pto.start("task1", [("kp.xlsx", b"kp")])
         self.engine.save_files("project1", "", "spec", [("spec.pdf", b"spec")], "manager", files_dir, "http://app")
-        self.assertIsNone(client.sent)
+        self.assertEqual(client.calls, [])
+        with self.assertRaisesRegex(ValueError, "только .xlsx"):  # КП завода — только Excel Гладиума
+            pto.start("task1", [("kp.pdf", b"kp")])
         pto.start("task1", [("kp.xlsx", b"kp")])
-        self.assertEqual(client.sent, ("specification", ["spec.pdf", "kp.xlsx"]))
+        self.assertEqual(client.calls, [("create", "spec.pdf", "kp.xlsx")])
+        pto.poll()
+        self.assertEqual(pto.last("task1")["status"], "running")  # v1 ещё переводится, сравнения нет
+        client.finish_comparison(2, {"added": 1, "changed": 3})
         pto.poll()
         run = pto.last("task1")
-        self.assertEqual((run["status"], [f["name"] for f in run["files"]]), ("done", ["report.xlsx"]))
+        self.assertEqual((run["status"], [f["name"] for f in run["files"]]), ("done", ["kp_diff.xlsx"]))
+        self.assertIn("добавлено 1, изменено 3", run["note"])
+        self.assertTrue(run["link"].endswith("/entryx/launches/L1"))
         self.assertFalse([d for d in self.store.docs("project1") if d["task_id"] == "task1"])
         self.assertIn("task1", self.store.open_task_ids())
+        # Новая версия от завода — в тот же запуск, сравнение с предыдущей.
+        pto.start("task1", [("kp_v3.xlsx", b"kp3")])
+        self.assertEqual(client.calls[-1], ("add_version", "L1", "kp_v3.xlsx"))
+        self.assertEqual(pto.last("task1")["status"], "running")
+        client.finish_comparison(3, {"changed": 0})
+        pto.poll()
+        self.assertIn("версия 3", pto.last("task1")["note"])
+        # «Спецификации сходятся» утверждает последнюю версию в ПТО.
+        pto.before_answer(self.store.task_row("task1"), 0)
+        self.assertEqual(client.calls[-1], ("approve_final", "L1", None))
 
     def test_converted_file_goes_on_to_signing_and_running_conversion_blocks_it(self):
-        class FakePto:
-            status = "processing"
-
-            def create(self, kind, title, files):
-                return {"id": "run2"}
-
-            def get(self, run_id):
-                return {"status": self.status, "artifacts": [{"role": "result:converted_workbook",
-                        "artifact": {"original_filename": "gladium.xlsx", "download_url": "/out"}}]}
-
-            def download(self, path):
-                return b"converted"
-
         files_dir = Path(self.temp.name) / "files"
-        client = FakePto()
+        client = FakeLaunches()
         pto = Pto(self.engine, client, files_dir, "http://app")
         self.engine.save_files("project1", "", "spec", [("original.pdf", b"spec")], "manager", files_dir, "http://app")
         self.store.add_task("task2", "project1", "DOGOVOR", 0, {**STEP_CATALOG["1/2a"], "role": "manager", "card": "1"})
@@ -168,7 +202,7 @@ class TargetFlowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ещё переводит"):
             self.engine.answer("task2", 0, files_dir=files_dir)
         self.assertEqual(self.crm.get("tasks", "task2")["status"], "TODO")
-        client.status = "done"
+        client.finish_conversion()
         pto.poll()
         self.engine.answer("task2", 0, files_dir=files_dir)
         self.assertEqual(self.store.docs("project1", "spec")[-1]["name"], "gladium.xlsx")

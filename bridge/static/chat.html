@@ -390,11 +390,15 @@ function ptoHTML(t, wait) {
   const s = t.service, link = s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">Открыть сервис ПТО</a>` : "";
   if (!s.ready) return link ? `<span class="hint">${link}</span>` : "";
   const run = s.run, busy = S.sending["pto:" + t.id] || (run && run.status === "running");
-  let h = `<div class="btns"><button class="btn" data-pto="${t.id}"${busy || wait ? " disabled" : ""}>${busy ? "ПТО обрабатывает…" : run ? "Запустить ПТО ещё раз" : esc(s.label)}</button></div>`;
-  if (run && run.status === "done") h += `<div class="doc-list">${run.files.map(docLink).join("")}</div>`;
+  let h = `<div class="btns"><button class="btn" data-pto="${t.id}"${busy || wait ? " disabled" : ""}>${busy ? "ПТО обрабатывает…" : run && s.kind === "specification" ? "Сравнить новую версию КП" : run ? "Запустить ПТО ещё раз" : esc(s.label)}</button></div>`;
+  if (run && run.status === "done" && run.note) h += `<span class="hint">СмартПТО ${esc(run.note)}.</span>`;
+  if (run && run.status === "done" && run.files.length) h += `<div class="doc-list">${run.files.map(docLink).join("")}</div>`;
   if (run && run.status === "failed") h += `<span class="hint bad">ПТО: ${esc(run.error)}</span>`;
+  if (run && run.link) h += `<span class="hint"><a href="${esc(run.link)}" target="_blank" rel="noopener">Открыть проверку в СмартПТО</a></span>`;
   if (S.err["pto:" + t.id]) h += `<span class="hint bad">${esc(S.err["pto:" + t.id])}</span>`;
-  const what = s.kind === "specification" ? "Нажмите и выберите КП завода: спецификация заказчика уйдёт из сделки."
+  const what = s.kind === "specification" ? (run && run.status === "done"
+      ? "Пришла новая версия от завода — нажмите и выберите её, сравню с предыдущей."
+      : "Нажмите и выберите КП завода (Excel Гладиума): сравню со спецификацией заказчика.")
     : run && run.status === "done" ? "Проверьте файл. «Да, перевести» отправит дальше, на подпись, именно его."
     : run && run.status === "failed" ? "Без результата ПТО дальше пойдёт исходная спецификация."
     : "Спецификация заказчика уйдёт из сделки.";
@@ -898,7 +902,9 @@ $("screen").addEventListener("touchend", e => {
   else if (h.startsWith("#deal=")) go("pchat", h.slice(6));
   else if (h.startsWith("#group=")) go("grp", h.slice(7));
   setInterval(() => { loadMe(); loadInbox(); }, 15000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) renderPhone(); });
+  // В фоне браузер почти останавливает таймер: вернулись на вкладку — сразу берём свежие задачи.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderPhone(); loadMe(); loadInbox(); } });
+  window.addEventListener("focus", () => { loadMe(); loadInbox(); });
 })();
 </script>
 <script src="/push-client.js" defer></script>
