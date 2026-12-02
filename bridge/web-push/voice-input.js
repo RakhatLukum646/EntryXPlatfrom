@@ -21,134 +21,158 @@ export function encodeWav(buffer) {
   return new Blob([bytes], { type: 'audio/wav' });
 }
 
+/** Record in the composer itself; recognized text joins the draft without sending it. */
 export function installVoiceInput() {
   if (window.__entryxVoiceInstalled) return;
   window.__entryxVoiceInstalled = true;
   const style = document.createElement('style');
   style.textContent = `
-    .voice-dialog{padding:0;border:0;border-radius:20px;width:min(480px,calc(100% - 24px));max-height:90vh;max-height:90dvh;color:#17191d;background:#fff;font:15px/1.5 system-ui}
-    .voice-dialog::backdrop{background:#11182780}.voice-head{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid #e8ebf0}.voice-head h2{font-size:18px;flex:1;margin:0}
-    .voice-close{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:#f1f3f6;color:#17191d;font:30px/1 system-ui;cursor:pointer}
-    .voice-body{padding:20px;overflow:auto}.voice-body p{margin:0 0 16px}.voice-muted{font-size:13px;color:#626b7a}.voice-timer{display:block;font-size:40px;font-variant-numeric:tabular-nums;text-align:center;padding:16px}.voice-recording{color:#bd3030}
-    .voice-action{display:block;width:100%;min-height:48px;padding:12px 16px;margin:12px 0 0;border:0;border-radius:12px;background:#2457d6;color:#fff;font:600 15px system-ui;text-align:center;cursor:pointer}.voice-action:disabled{opacity:.5}.voice-action.stop{background:#bd3030}
-    .voice-body textarea{box-sizing:border-box;width:100%;min-height:150px;padding:12px;border:1px solid #ccd2dd;border-radius:12px;resize:vertical;font:16px/1.5 system-ui;color:#17191d;background:#fff}.voice-body label{display:block;margin-bottom:8px;font-weight:600}.voice-error{color:#a52b29}
-    @media(max-width:560px){.voice-dialog{border-radius:18px}.voice-body{padding-bottom:calc(20px + env(safe-area-inset-bottom))}}
+    .comp.voice-active .cin,.comp.voice-active [data-attach]{display:none}
+    .voice-panel{display:flex;align-items:center;gap:8px;flex:1;min-width:0;min-height:46px;padding:4px 6px 4px 14px;border:1px solid var(--line,#dadce0);border-radius:23px;background:var(--card2,#f7f7f5)}
+    .voice-status{flex:1;min-width:0;font-size:14px;line-height:1.35;color:var(--mut,#626b7a);overflow-wrap:anywhere}
+    .voice-panel.recording .voice-status{color:#b92f35;font-variant-numeric:tabular-nums}
+    .voice-panel.recording::before{content:'';width:8px;height:8px;border-radius:50%;flex:none;background:#c8373d;animation:voice-pulse 1s ease-in-out infinite}
+    .voice-panel.error .voice-status{color:#a52b29;font-size:13px}
+    .voice-cancel,.voice-retry{display:grid;place-items:center;flex:none;min-width:40px;min-height:40px;padding:0;border:0;background:none;color:var(--ink,#17191d);font:25px/1 system-ui;cursor:pointer;border-radius:50%}
+    .voice-retry{color:var(--blue,#2457d6)}
+    .voice-retry[hidden]{display:none}
+    [data-voice][data-voice-view=recording]{background:#fff0f0;color:#b92f35;border-color:#edc6c8}
+    [data-voice]:disabled{opacity:.6}
+    @keyframes voice-pulse{50%{opacity:.35}}
+    @media(prefers-reduced-motion:reduce){.voice-panel.recording::before{animation:none}}
   `;
   document.head.append(style);
-  const dialog = document.createElement('dialog'); dialog.className = 'voice-dialog';
-  dialog.setAttribute('aria-labelledby', 'voice-title');
-  dialog.innerHTML = '<header class="voice-head"><h2 id="voice-title">Голосовой ввод</h2><button type="button" class="voice-close" aria-label="Отменить голосовой ввод">×</button></header><div class="voice-body"></div>';
-  document.body.append(dialog);
-  const body = dialog.querySelector('.voice-body');
-  let sequence = 0, context, stream, recorder, timer, controller, audioContext, recording = false, elapsed = 0;
+  let phase = 'idle', sequence = 0, context, stream, recorder, timer, controller, decoder, lastBlob, message = '', elapsed = 0;
+  const host = document.getElementById('screen') || document.body;
   const sameContext = () => typeof S === 'object' && context && S.agent === context.agent && S.scr === context.screen && S.pid === context.pid;
+  const icon = stop => stop
+    ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'
+    : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>';
+
+  function render() {
+    observer.disconnect();
+    for (const button of host.querySelectorAll('[data-voice]')) {
+      const comp = button.closest('.comp'), active = phase !== 'idle' && sameContext() && button.dataset.voice === context.key;
+      if (!comp) continue;
+      comp.classList.toggle('voice-active', active);
+      const view = active ? phase : 'idle';
+      if (button.dataset.voiceView !== view) {
+        button.dataset.voiceView = view; button.innerHTML = icon(view === 'recording');
+        button.setAttribute('aria-label', view === 'recording' ? 'Остановить запись и распознать' : 'Записать голосовое сообщение');
+        button.setAttribute('aria-pressed', String(view === 'recording'));
+      }
+      button.disabled = (typeof S === 'object' && S.busy) || (active && ['requesting', 'processing'].includes(phase));
+      let panel = comp.querySelector('.voice-panel');
+      if (!active) { panel?.remove(); continue; }
+      if (!panel) {
+        panel = document.createElement('div'); panel.className = 'voice-panel';
+        panel.innerHTML = '<span class="voice-status" role="status"></span><button type="button" class="voice-retry" aria-label="Повторить распознавание" title="Повторить распознавание">↻</button><button type="button" class="voice-cancel" aria-label="Отменить голосовой ввод" title="Отменить">×</button>';
+        panel.querySelector('.voice-cancel').onclick = cancel;
+        panel.querySelector('.voice-retry').onclick = () => { if (phase === 'error' && lastBlob) void transcribe(lastBlob, ++sequence); };
+        comp.querySelector('form').append(panel);
+      }
+      panel.className = 'voice-panel ' + phase;
+      const status = panel.querySelector('.voice-status');
+      const text = phase === 'recording' ? 'Запись · ' + Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0')
+        : phase === 'requesting' ? 'Разрешите микрофон…' : phase === 'processing' ? 'Распознаём речь…' : message;
+      status.setAttribute('role', phase === 'recording' ? 'timer' : 'status');
+      if (status.textContent !== text) status.textContent = text;
+      panel.querySelector('.voice-retry').hidden = phase !== 'error' || !lastBlob;
+    }
+    observer.observe(host, { childList: true, subtree: true });
+  }
   function releaseMicrophone() {
     clearInterval(timer); timer = null;
     if (recorder && recorder.state !== 'inactive') recorder.stop();
-    stream?.getTracks().forEach(track => track.stop()); stream = null; recording = false;
+    stream?.getTracks().forEach(track => track.stop()); stream = null;
   }
-  function close() {
+  function cancel() {
     sequence++; controller?.abort(); releaseMicrophone();
-    if (audioContext) { void audioContext.close().catch(() => {}); audioContext = null; }
-    dialog.close();
+    if (decoder) { void decoder.close().catch(() => {}); decoder = null; }
+    phase = 'idle'; context = null; lastBlob = null; message = ''; render();
   }
-  function fail(message, retry) {
-    body.replaceChildren();
-    const p = document.createElement('p'); p.className = 'voice-error'; p.setAttribute('role', 'alert'); p.textContent = message;
-    body.append(p);
-    if (retry) {
-      const again = document.createElement('button'); again.type = 'button'; again.className = 'voice-action'; again.textContent = 'Повторить распознавание'; again.onclick = retry; body.append(again);
-    }
-    const button = document.createElement('button'); button.type = 'button'; button.className = 'voice-action'; button.textContent = 'Записать заново'; button.onclick = ready;
-    body.append(button);
-  }
-  function ready() {
-    body.innerHTML = '<p>Запишите вопрос агенту. После распознавания можно проверить и исправить текст.</p><p class="voice-muted">До 2 минут. Запись отправляется на распознавание после остановки. Аудио в CRM не сохраняется.</p><button class="voice-action" type="button" data-record>Начать запись</button>';
-    body.querySelector('[data-record]').onclick = () => { void start(); };
-  }
+  function fail(text) { message = text; phase = 'error'; render(); }
   async function transcribe(blob, current) {
-    if (current !== sequence || !dialog.open || !sameContext()) return;
-    body.innerHTML = '<p role="status">Распознаём речь…</p><p class="voice-muted">Можно закрыть окно, чтобы отменить.</p>';
+    if (current !== sequence || !sameContext()) return;
+    phase = 'processing'; lastBlob = blob; render();
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    let localDecoder;
     try {
-      const Audio = window.AudioContext || window.webkitAudioContext;
-      const decoder = new Audio(); audioContext = decoder;
-      const decoded = await decoder.decodeAudioData(await blob.arrayBuffer());
+      localDecoder = new Audio(); decoder = localDecoder;
+      const decoded = await localDecoder.decodeAudioData(await blob.arrayBuffer());
       if (current !== sequence || !sameContext()) return;
       const wav = encodeWav(decoded);
-      await decoder.close(); if (audioContext === decoder) audioContext = null;
+      await localDecoder.close(); if (decoder === localDecoder) decoder = null;
       if (current !== sequence || !sameContext()) return;
       controller = new AbortController();
       const response = await fetch('/api/audio-to-text?agent=' + encodeURIComponent(context.agent) + '&scope=' + encodeURIComponent(context.key === 'a' ? '' : context.key.slice(0, 8)),
         { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav, signal: controller.signal });
       const result = await response.json();
-      if (current !== sequence || !dialog.open || !sameContext()) return;
+      if (current !== sequence || !sameContext()) return;
       if (!response.ok) throw Error(result.detail || 'Не удалось распознать запись.');
       if (typeof result.text !== 'string' || !result.text.trim()) throw Error('Речь не распознана. Попробуйте ещё раз.');
-      body.innerHTML = '<label for="voice-text">Проверьте текст</label><textarea id="voice-text" maxlength="12000"></textarea><p class="voice-muted">Проверьте суммы, даты и названия. Текст добавится к вашему черновику; отправка — обычной кнопкой чата.</p><button class="voice-action" type="button" data-apply>Вставить в сообщение</button>';
-      const input = body.querySelector('textarea'); input.value = result.text.trim();
-      body.querySelector('[data-apply]').onclick = () => {
-        const text = input.value.trim(); if (!text || !sameContext()) return;
-        const key = context.key;
-        S.draft[key] = [S.draft[key] || '', text].filter(Boolean).join(' ');
-        close(); if (typeof renderPhone === 'function') renderPhone();
-        const field = document.getElementById('in-' + key); field?.focus();
-      };
+      const key = context.key;
+      S.draft[key] = [S.draft[key] || '', result.text.trim()].filter(Boolean).join(' ');
+      cancel(); if (typeof renderPhone === 'function') renderPhone();
+      document.getElementById('in-' + key)?.focus();
     } catch (error) {
-      if (current === sequence && dialog.open && error.name !== 'AbortError') fail(error.message || 'Не удалось прочитать запись.', () => { void transcribe(blob, ++sequence); });
+      if (current === sequence && error.name !== 'AbortError') fail(error.message || 'Не удалось прочитать запись.');
     } finally {
-      if (audioContext && current === sequence) { void audioContext.close().catch(() => {}); audioContext = null; }
+      if (localDecoder && decoder === localDecoder) { void localDecoder.close().catch(() => {}); decoder = null; }
     }
   }
   async function start() {
-    if (!sameContext()) return close();
+    if (!sameContext()) return cancel();
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !(window.AudioContext || window.webkitAudioContext)) {
-      fail('Запись недоступна в этом браузере. Откройте приложение по HTTPS и разрешите доступ к микрофону.'); return;
+      fail('Запись недоступна. Откройте приложение по HTTPS и разрешите микрофон.'); return;
     }
     const current = ++sequence;
-    body.innerHTML = '<p role="status">Разрешите доступ к микрофону…</p>';
+    lastBlob = null; phase = 'requesting'; render();
     try {
       const acquired = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
-      if (current !== sequence || !dialog.open || !sameContext()) { acquired.getTracks().forEach(track => track.stop()); return; }
+      if (current !== sequence || !sameContext()) { acquired.getTracks().forEach(track => track.stop()); return; }
       stream = acquired;
       const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t));
       recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
       const chunks = []; let bytes = 0;
       recorder.ondataavailable = event => {
         if (event.data.size) { bytes += event.data.size; chunks.push(event.data); }
-        if (bytes > 8 * 1024 * 1024 && current === sequence) { sequence++; releaseMicrophone(); fail('Запись слишком большая. Попробуйте более короткое сообщение.'); }
+        if (bytes > 8 * 1024 * 1024 && current === sequence) { sequence++; releaseMicrophone(); fail('Запись слишком большая. Запишите короче.'); }
       };
       recorder.onerror = () => { if (current === sequence) { sequence++; releaseMicrophone(); fail('Не удалось записать звук. Попробуйте ещё раз.'); } };
       recorder.onstop = () => {
         if (current !== sequence) return;
         releaseMicrophone();
-        if (current === sequence && dialog.open) void transcribe(new Blob(chunks, { type: recorder.mimeType }), current);
+        void transcribe(new Blob(chunks, { type: recorder.mimeType }), current);
       };
-      elapsed = 0; recording = true; recorder.start(250);
-      body.innerHTML = '<p class="voice-muted">Идёт запись · максимум 2 минуты</p><output class="voice-timer voice-recording" aria-label="Длительность записи">0:00</output><button class="voice-action stop" type="button" data-stop>Остановить и распознать</button>';
-      body.querySelector('[data-stop]').onclick = releaseMicrophone;
+      elapsed = 0; recorder.start(250); phase = 'recording'; render();
       const started = Date.now();
       timer = setInterval(() => {
-        elapsed = Math.floor((Date.now() - started) / 1000);
-        const output = body.querySelector('output'); if (output) output.textContent = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
-        if (elapsed >= 120) releaseMicrophone();
+        elapsed = Math.floor((Date.now() - started) / 1000); render();
+        if (elapsed >= 120) stop();
       }, 250);
     } catch (error) {
       if (current !== sequence) return;
       releaseMicrophone();
-      if (current === sequence && dialog.open) fail(error.name === 'NotAllowedError' ? 'Доступ к микрофону запрещён. Разрешите его в настройках браузера.' : 'Микрофон недоступен. Проверьте подключение и попробуйте ещё раз.');
+      fail(error.name === 'NotAllowedError' ? 'Доступ к микрофону запрещён. Разрешите его в настройках браузера.' : 'Микрофон недоступен. Попробуйте ещё раз.');
     }
   }
-  dialog.querySelector('.voice-close').onclick = close;
-  dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden && dialog.open) close(); });
-  window.addEventListener('pagehide', close);
-  new MutationObserver(() => { if (dialog.open && !sameContext()) close(); }).observe(document.getElementById('screen') || document.body, { childList: true, subtree: true });
+  function stop() { if (phase === 'recording') { phase = 'processing'; render(); releaseMicrophone(); } }
+  const observer = new MutationObserver(() => {
+    if (phase !== 'idle' && (!sameContext() || S.busy)) cancel();
+    else render();
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && phase !== 'idle') cancel(); });
+  window.addEventListener('pagehide', cancel);
   document.addEventListener('click', event => {
     const button = event.target instanceof Element ? event.target.closest('[data-voice]') : null;
     if (!button) return;
     event.preventDefault(); event.stopPropagation();
-    if (dialog.open || typeof S !== 'object' || S.busy) return;
+    if (typeof S !== 'object' || S.busy) return;
+    if (phase === 'recording') return stop();
+    if (['requesting', 'processing'].includes(phase)) return;
     context = { agent: S.agent, screen: S.scr, pid: S.pid, key: button.dataset.voice };
-    ready(); dialog.showModal();
+    void start();
   }, true);
+  render();
 }
