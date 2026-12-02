@@ -1,0 +1,13 @@
+{
+  "appId": "kz.entryx.mobile",
+  "appName": "EntryX",
+  "webDir": "www",
+  "server": {
+    "hostname": "localhost",
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#f4f5f7",
+    "allowMixedContent": false
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/RakhatLukum646/EntryXPlatfrom",
+  "commit": "d73e0f66de9c54da79529bbf340cf48a3ad43666",
+  "source": "deployed bridge/static",
+  "files": [
+    "chat.html",
+    "app.css"
+  ]
+}

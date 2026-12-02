@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import threading
@@ -20,13 +21,14 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 
 load_dotenv(Path(__file__).with_name(".env"))
 
 from engine import PROCESS, STAGES, Agents, Engine, Store, slim_deal  # noqa: E402
 from chat_views import (  # noqa: E402
-    CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, ChatViews, kick,
+    CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
 )
 from inbox import hot_count, inbox  # noqa: E402
 from tracker import tracker  # noqa: E402
@@ -44,25 +46,50 @@ lock = threading.Lock()
 app = FastAPI(title="Entryx bridge")
 
 
+@app.middleware("http")
+async def prevent_callback_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path in ("/chat", "/context") or request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def sync_once() -> dict:
     with lock:
         deals = crm.list("opportunities")
         for deal in deals:
-            engine.on_deal(deal)
+            try:
+                engine.on_deal(deal)
+            except Exception:
+                log.exception("sync failed for deal %s", deal["id"])
         closed = 0
+        tasks = {t["id"]: t for t in crm.list("tasks")}
+        deal_ids = {d["id"] for d in deals}
         for task_id in engine.store.open_task_ids():
+<<<<<<< Updated upstream
             try:
                 task = crm.get("tasks", task_id)
-            except RuntimeError:
+            except (RuntimeError, httpx.HTTPError):
+=======
+            row = engine.store.task_row(task_id)
+            if not row or row[1] not in deal_ids:
+>>>>>>> Stashed changes
                 continue
+            task = tasks.get(task_id)
             if task and task.get("status") == "DONE":
-                engine.on_task_done(task_id)
-                closed += 1
+                try:
+                    engine.on_task_done(task_id)
+                    closed += 1
+                except Exception:
+                    log.exception("sync failed for task %s", task_id)
         # Поля бота в карточке сделки: обновляем, только если что-то изменилось.
         for deal in deals:
-            fields = engine.crm_fields(deal["id"])
-            if fields and any((deal.get(k) or "") != v for k, v in fields.items()):
-                crm.update("opportunities", deal["id"], fields)
+            try:
+                fields = engine.crm_fields(deal["id"])
+                if fields and any((deal.get(k) or "") != v for k, v in fields.items()):
+                    crm.update("opportunities", deal["id"], fields)
+            except Exception:
+                log.exception("failed to update status for deal %s", deal["id"])
         return {"deals": len(deals), "tasks_closed": closed}
 
 
@@ -99,7 +126,7 @@ def context(agent: str = "") -> str:
         d = slim_deal(deal)
         lines.append("- " + "; ".join(f"{k}: {v}" for k, v in d.items()))
     lines.append("\nОткрытые задачи роли:" if people else "\nОткрытые задачи:")
-    for task in crm.list("tasks"):
+    for task in crm.open_tasks():
         title = task.get("title") or ""
         if task.get("status") == "DONE" or (people and not any(title.startswith(p) for p in people)):
             continue
@@ -171,6 +198,76 @@ async def chat_api(request: Request) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+MAX_FILE = 25 * 1024 * 1024
+
+
+@app.post("/api/answer")
+async def answer_api(request: Request) -> dict:
+    """Ответ из карточки задачи: кнопка, отметки, поля, файлы (base64). Следующая задача создаётся сразу."""
+    body = await request.json()
+    task_id, agent = body.get("task_id") or "", body.get("agent") or ""
+    row = engine.store.task_row(task_id)
+    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    files = []
+    for f in body.get("files") or []:
+        data = base64.b64decode(f.get("data") or "")
+        if len(data) > MAX_FILE:
+            raise HTTPException(413, f"Файл «{f.get('name')}» больше 25 МБ.")
+        files.append((f.get("name") or "file", data))
+
+    def run() -> dict:
+        with lock:
+            res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
+                                files, body.get("reason"), FILES_DIR, PUBLIC_URL)
+            engine.on_task_done(task_id)
+            return res
+
+    try:
+        res = await run_in_threadpool(run)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "label": res["option"]["label"], "reply": res["reply"], "files": res["files"],
+            "fields": res["fields"]}
+
+
+@app.post("/api/docs")
+async def docs_api(request: Request) -> dict:
+    """Файл из чата сделки или из карточки старого вида: сохраняется в сделке, задача не закрывается."""
+    body = await request.json()
+    agent, deal_id, task_id = body.get("agent") or "", body.get("deal_id") or "", body.get("task_id") or ""
+    roles = PROCESS["agents"].get(agent, {}).get("roles", [])
+    row = engine.store.task_row(task_id) if task_id else None
+    if task_id and (not row or row[4] not in roles or row[1] != deal_id):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    mine = engine.store.db.execute(
+        f"select role from task where deal_id=? and role in ({','.join('?' * len(roles)) or 'null'})", (deal_id, *roles)
+    ).fetchone()
+    if not mine:
+        raise HTTPException(404, "Эта сделка не ваша: в ней нет ваших задач.")
+    files = []
+    for f in body.get("files") or []:
+        data = base64.b64decode(f.get("data") or "")
+        if len(data) > MAX_FILE:
+            raise HTTPException(413, f"Файл «{f.get('name')}» больше 25 МБ.")
+        files.append((f.get("name") or "file", data))
+    if not files:
+        raise HTTPException(400, "Нет файла.")
+    role = row[4] if row else mine[0]
+    saved = await run_in_threadpool(engine.save_files, deal_id, task_id, "other", files, role, FILES_DIR, PUBLIC_URL)
+    return {"ok": True, "files": saved}
+
+
+@app.get("/files/{doc_id}", include_in_schema=False)
+def file_api(doc_id: str) -> FileResponse:
+    doc = engine.store.doc(doc_id)
+    path = next((FILES_DIR / doc["deal_id"]).glob(f"{doc_id}_*"), None) if doc else None
+    if not path:
+        raise HTTPException(404, "Файл не найден")
+    return FileResponse(path, filename=doc["name"], content_disposition_type="inline")
 
 
 @app.get("/status", response_class=PlainTextResponse)
@@ -248,13 +345,14 @@ def sync() -> dict:
 
 
 @app.post("/twenty/webhook")
-async def webhook(request: Request) -> dict:
-    event = await request.json()
+def webhook(event: dict) -> dict:
     name = event.get("eventName", "")
     record = event.get("record") or {}
     with lock:
         if name.startswith("opportunity.") and record.get("id"):
+            crm.refresh("opportunities")  # CRM сообщила об изменении — снимок уже устарел
             engine.on_deal(crm.get("opportunities", record["id"]))
         elif name == "task.updated" and record.get("status") == "DONE":
+            crm.refresh("tasks")
             engine.on_task_done(record["id"])
     return {"ok": True}

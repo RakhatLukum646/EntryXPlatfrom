@@ -12,7 +12,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Callable
 
-from engine import PROCESS, STAGES, Engine, options_of, step_of
+from engine import PROCESS, STAGES, Engine, TaskUnavailableError, options_of, step_of
 from twenty import Twenty
 
 CMD_TODAY = "Сегодня"
@@ -109,11 +109,12 @@ class ChatViews:
     def live_items(self, agent: str) -> list[tuple]:
         """Открытые задачи агента: сначала горящие, потом держащие переход."""
         items = []
+        deals = {d["id"] for d in self.crm.list("opportunities")}
+        tasks = {t["id"]: t for t in self.crm.list("tasks")}
         for row in self.open_rows(agent):
-            try:
-                task = self.crm.get("tasks", row[0])
-            except RuntimeError:
+            if row[1] not in deals:
                 continue
+            task = tasks.get(row[0])
             if not task or task.get("status") == "DONE":
                 continue
             due_text, due_rank = self.due(task)
@@ -207,7 +208,21 @@ class ChatViews:
         return self.apply(agent, row, pend[1], text.strip()[:1000])
 
     def apply(self, agent: str, row: tuple, idx: int, reason: str | None = None) -> str:
+<<<<<<< Updated upstream
+        opts = options_of(step_of(row))
+        opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
+        if opt.get("upload") or opt.get("save"):
+            # Карточка нового вида ждёт файл или поля: из чата агента их не передать.
+            need = "файл" if opt.get("upload") else "заполнить поля карточки"
+            return (f"Эту задачу закрывают в приложении: нужен {need}. "
+                    f"[Открыть карточку]({PUBLIC_URL}/app?agent={agent}#deal={row[1]})\n\n{self.menu(agent)}")
         res = self.engine.apply_option(row[0], idx, reason)
+=======
+        try:
+            res = self.engine.apply_option(row[0], idx, reason)
+        except TaskUnavailableError as exc:
+            return f"Не могу подтвердить: {exc}\n\nОбновите список дел кнопкой «Что на мне сегодня».\n\n{self.menu(agent)}"
+>>>>>>> Stashed changes
         self.kick_sync()
         opt, title = res["option"], clean_title(res["title"])
         out = [f"Готово: **{title}** — «{opt['label']}»."]

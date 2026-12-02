@@ -12,7 +12,7 @@ import os
 import re
 import sqlite3
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -27,8 +27,84 @@ PROCESS = yaml.safe_load((ROOT / "process" / "stages.yaml").read_text(encoding="
 STAGES = {s["key"]: s for s in PROCESS["stages"]}
 OPTION_SETS = PROCESS.get("option_sets", {})
 BRANCHES = PROCESS.get("branches", {})
+DOC_TYPES = PROCESS.get("doc_types", {})
 DEFAULT_OPTIONS = [{"label": "Подтвердить"}]
 BOT_MARK = "Подготовил бот · подтвердите"
+DRAFT_WAIT_SECONDS = 5
+# Тексты задач агентами Dify. По умолчанию выключено: карточки — готовые тексты процесса (режим без ИИ),
+# так карточка появляется сразу. Шаги нового вида (с `title`) агент не переписывает никогда.
+AGENT_DRAFTS = os.getenv("AGENT_DRAFTS", "0") == "1"
+INHERIT = ("role", "card", "head", "blocking")  # что шаг цепочки берёт у первого шага
+
+
+def _normalize(step: dict) -> None:
+    """Шаг нового вида (карточка как в прототипе) пишет `title`; старый код и генераторы читают `task`."""
+    if step.get("title") and not step.get("task"):
+        step["task"] = step["title"]
+    for item in (step.get("chain") or []) + (step.get("spawn") or []):
+        _normalize(item)
+
+
+for _stage in PROCESS["stages"]:
+    for _wave in _stage.get("waves", []):
+        for _step in _wave:
+            _normalize(_step)
+
+
+def chain_next(step: dict) -> dict | None:
+    """Следующая задача цепочки: приходит тому же человеку после выполнения предыдущей."""
+    chain = step.get("chain") or []
+    if not chain:
+        return None
+    return {**{k: step[k] for k in INHERIT if k in step}, **chain[0], "chain": chain[1:]}
+
+
+def spawned(step: dict) -> list[dict]:
+    """Задачи, которые открываются параллельно после этой (например, «договор подписан → Саше и Султану»)."""
+    return [{**{k: step[k] for k in INHERIT if k in step}, **item} for item in step.get("spawn") or []]
+
+
+PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?(?:\|([^}]*))?\}")
+
+
+def fill(text: str, deal: dict) -> str | None:
+    """«{deal}: Данил, …» → «ЖК Атлант: Данил, …». Поля сделки — по имени. Нет значения — None.
+
+    `{поле:first}` — только до первой запятой: «16 ноября, по письму завода» → «16 ноября».
+    `{поле|текст}` — если поле пустое, подставить текст (тогда None не будет).
+    """
+    values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip()}
+    missing = False
+
+    def sub(m: re.Match) -> str:
+        nonlocal missing
+        v = values.get(m.group(1), deal.get(m.group(1)))
+        if v in (None, "", False):
+            if m.group(3) is not None:
+                return m.group(3)
+            missing = True
+            return ""
+        return str(v).split(",")[0].strip() if m.group(2) else str(v)
+
+    out = PLACEHOLDER.sub(sub, text or "")
+    return None if missing else out
+
+
+def checks_of(step: dict, deal: dict) -> list[str]:
+    """Пункты проверки для этой сделки: условия `when`/`unless`, подстановки, запасной текст `alt`."""
+    out = []
+    for c in step.get("checks") or []:
+        c = {"t": c} if isinstance(c, str) else c
+        if c.get("when") and not deal.get(c["when"]):
+            continue
+        if c.get("unless") and deal.get(c["unless"]):
+            continue
+        text = fill(c["t"], deal)
+        if text is None:
+            text = c.get("alt")
+        if text:
+            out.append(text)
+    return out
 
 
 DEAL_KEYS = ["name", "stage", "amount", "closeDate", *PROCESS["flags"], *PROCESS["fields"], *PROCESS.get("bot_fields", {})]
@@ -43,6 +119,10 @@ def slim_deal(deal: dict) -> dict:
     if amount.get("amountMicros"):
         out["amount"] = f"{amount['amountMicros'] / 1_000_000:,.0f} {amount.get('currencyCode', '')}".replace(",", " ")
     return out
+
+
+class TaskUnavailableError(ValueError):
+    """Задача или связанная сделка больше не доступны для подтверждения."""
 
 
 class Store:
@@ -66,8 +146,72 @@ class Store:
             self.db.execute("alter table task add column spec text")  # шаг или ветка задачи (JSON): варианты ответа
         except sqlite3.OperationalError:
             pass
+        try:
+            self.db.execute("alter table task add column at text")  # когда мост создал задачу: для досоздания волны
+        except sqlite3.OperationalError:
+            pass
         # Вариант ответа, для которого бот ждёт причину следующим сообщением (по агенту чата).
         self.db.execute("create table if not exists pending(agent text primary key, task_id text, opt integer)")
+        # Ответ человека на карточку (для ленты чата: что нажал, что отметил и вписал, что ответил бот).
+        self.db.execute(
+            "create table if not exists answer(task_id text primary key, deal_id text, role text, at text,"
+            " label text, reply text, data text)"
+        )
+        # Документы сделки: файл лежит в папке моста, в CRM — ссылка в задаче.
+        self.db.execute(
+            "create table if not exists doc(id text primary key, deal_id text, task_id text, kind text,"
+            " name text, size integer, at text, role text)"
+        )
+
+    def save_answer(self, task_id: str, deal_id: str, role: str, label: str, reply: str, data: dict) -> None:
+        with self.lock:
+            self.db.execute(
+                "insert or replace into answer values (?,?,?,?,?,?,?)",
+                (task_id, deal_id, role, datetime.now(timezone.utc).isoformat(timespec="seconds"), label, reply,
+                 json.dumps(data, ensure_ascii=False)),
+            )
+            self.db.commit()
+
+    def answers(self, deal_id: str, roles: list[str]) -> list[dict]:
+        marks = ",".join("?" * len(roles)) or "null"
+        rows = self.db.execute(
+            f"select a.task_id, a.at, a.label, a.reply, a.data, t.spec, t.role from answer a join task t on t.id=a.task_id"
+            f" where a.deal_id=? and a.role in ({marks}) order by a.at", (deal_id, *roles),
+        ).fetchall()
+        return [{"task_id": r[0], "at": r[1], "label": r[2], "reply": r[3], "data": json.loads(r[4] or "{}"),
+                 "step": json.loads(r[5] or "{}"), "role": r[6]} for r in rows]
+
+    def add_doc(self, doc_id: str, deal_id: str, task_id: str, kind: str, name: str, size: int, role: str) -> None:
+        with self.lock:
+            self.db.execute(
+                "insert into doc values (?,?,?,?,?,?,?,?)",
+                (doc_id, deal_id, task_id, kind, name, size, datetime.now(timezone.utc).isoformat(timespec="seconds"), role),
+            )
+            self.db.commit()
+
+    def docs(self, deal_id: str, kind: str | None = None) -> list[dict]:
+        q, args = "select id, task_id, kind, name, size, at, role from doc where deal_id=?", [deal_id]
+        if kind:
+            q, args = q + " and kind=?", args + [kind]
+        return [dict(zip(("id", "task_id", "kind", "name", "size", "at", "role"), r))
+                for r in self.db.execute(q + " order by at", args)]
+
+    def doc(self, doc_id: str) -> dict | None:
+        r = self.db.execute("select id, deal_id, kind, name from doc where id=?", (doc_id,)).fetchone()
+        return dict(zip(("id", "deal_id", "kind", "name"), r)) if r else None
+
+    def signed(self, deal_id: str, key: str) -> set[str]:
+        """Кто подписал документ `key` в этой сделке (роли)."""
+        return {role for role, data in self.db.execute(
+            "select role, data from answer where deal_id=?", (deal_id,)) if json.loads(data or "{}").get("sign") == key}
+
+    def tasks_after(self, deal_id: str, stage: str, wave: int, since: str | None) -> list[dict]:
+        """Шаги задач волны, созданных после входа в этап (для досоздания цепочек)."""
+        rows = self.db.execute(
+            "select spec, done from task where deal_id=? and stage=? and wave=? and coalesce(at, '9999') >= ?",
+            (deal_id, stage, wave, since or ""),
+        ).fetchall()
+        return [{**json.loads(s or "{}"), "_done": bool(d)} for s, d in rows]
 
     def log(self, deal_id: str, kind: str, text: str) -> None:
         """Журнал процесса для трекера: stage, task, done, held, manual."""
@@ -101,11 +245,19 @@ class Store:
     def add_task(self, task_id: str, deal_id: str, stage: str, wave: int, step: dict, due: str | None = None) -> None:
         with self.lock:
             self.db.execute(
-                "insert or replace into task(id, deal_id, stage, wave, role, card, blocking, due, spec) values (?,?,?,?,?,?,?,?,?)",
+                "insert or replace into task(id, deal_id, stage, wave, role, card, blocking, due, spec, at)"
+                " values (?,?,?,?,?,?,?,?,?,?)",
                 (task_id, deal_id, stage, wave, step["role"], step["card"], int(step.get("blocking", True)), due,
-                 json.dumps(step, ensure_ascii=False)),
+                 json.dumps(step, ensure_ascii=False), datetime.now(timezone.utc).isoformat(timespec="seconds")),
             )
             self.db.commit()
+
+    def wave_roles(self, deal_id: str, stage: str, wave: int, since: str | None) -> list[tuple[str, str]]:
+        """(роль, карточка) задач этой волны, созданных после входа в этап. Старые строки без `at` — считаем созданными."""
+        return self.db.execute(
+            "select role, card from task where deal_id=? and stage=? and wave=? and coalesce(at, '9999') >= ?",
+            (deal_id, stage, wave, since or ""),
+        ).fetchall()
 
     def task_row(self, task_id: str) -> tuple | None:
         return self.db.execute(
@@ -153,7 +305,7 @@ class Agents:
 
     def draft(self, agent: str, role: str, stage: dict, deal: dict, steps: list[dict]) -> list[dict]:
         key = self.key_for(agent)
-        if key:
+        if key and AGENT_DRAFTS and not any(s.get("title") for s in steps):
             try:
                 return self._call_dify(key, role, stage, deal, steps)
             except Exception as exc:  # агент недоступен — не останавливаем процесс
@@ -176,7 +328,7 @@ class Agents:
                 "response_mode": "blocking",
                 "user": "entryx-bridge",
             },
-            timeout=180,
+            timeout=DRAFT_WAIT_SECONDS,
         )
         if r.status_code >= 400:
             raise RuntimeError(f"{r.status_code}: {r.text[:300]}")
@@ -187,7 +339,14 @@ class Agents:
         return [{"title": d["title"], "body": d["body"], "by_agent": True} for d in drafted]
 
     @staticmethod
-    def _template(step: dict) -> dict:
+    def _template(step: dict, deal: dict | None = None) -> dict:
+        if step.get("title"):  # карточка нового вида: короткий текст и чек-лист
+            deal = deal or {}
+            body = fill(step.get("ask") or "", deal) or step.get("ask") or ""
+            checks = checks_of(step, deal)
+            if checks:
+                body += "\n\n" + "\n".join(f"- [ ] {c}" for c in checks)
+            return {"title": step["title"], "body": body.strip(), "by_agent": False}
         body = step["task"]
         if step.get("rules"):
             body += "\n\n**Правила**\n" + "\n".join(f"- {r}" for r in step["rules"])
@@ -195,8 +354,9 @@ class Agents:
 
 
 def options_of(step: dict | None) -> list[dict]:
-    """Кнопки ответа на задачу: набор из option_sets или одна «Подтвердить»."""
-    return OPTION_SETS.get((step or {}).get("opts"), DEFAULT_OPTIONS)
+    """Кнопки ответа на задачу: свои кнопки шага, набор из option_sets или одна «Подтвердить»."""
+    step = step or {}
+    return step.get("options") or OPTION_SETS.get(step.get("opts"), DEFAULT_OPTIONS)
 
 
 def step_of(row: tuple) -> dict | None:
@@ -214,6 +374,7 @@ def step_of(row: tuple) -> dict | None:
 class Engine:
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
+        self.draft_pool = ThreadPoolExecutor(max_workers=len(PROCESS["roles"]))
         self.default_member = os.getenv("TWENTY_DEFAULT_MEMBER_ID") or None
         if not self.default_member:
             members = crm.list("workspaceMembers")
@@ -243,6 +404,45 @@ class Engine:
             self.open_wave(deal, stage_key, 0)
         elif held:
             self.try_advance(deal, stage_key)
+        else:
+            self.heal(deal, stage_key, wave)
+
+    def heal(self, deal: dict, stage_key: str, wave: int) -> None:
+        """Волна открыта, а задач нет: создание упало (Twenty или сеть не ответили). Досоздаём недостающие.
+
+        Без этого сделка стоит навсегда: мост уже записал этап и волну, а закрывать нечего.
+        Пока в волне есть открытая блокирующая задача, ничего не трогаем (флаг мог поменяться позже — это не сбой).
+        """
+        waves = STAGES[stage_key].get("waves", [])
+        if wave >= len(waves):
+            self.try_advance(deal, stage_key)  # этап пройден, а перевод в CRM не прошёл — повторяем (без next ничего не делает)
+            return
+        if self.store.wave_open_blocking(deal["id"], stage_key, wave):
+            return
+        # Цепочка оборвалась: задача закрыта, а следующая за ней не создалась.
+        made = self.store.tasks_after(deal["id"], stage_key, wave, self.store.stage_since(deal["id"]))
+        ids = {s.get("id") for s in made}
+        for s in made:
+            nxt = chain_next(s) if s["_done"] else None
+            if nxt and nxt.get("id") not in ids:
+                log.warning("deal %s: chain %s broke after %s, creating %s", deal.get("name"), stage_key, s.get("id"), nxt.get("id"))
+                self.create_tasks(deal, STAGES[stage_key], wave, [nxt])
+                return
+        # Сверяем по роли и карточке, а не по тексту шага: текст в stages.yaml могли поправить после создания.
+        have = [(r, c) for r, c in self.store.wave_roles(deal["id"], stage_key, wave, self.store.stage_since(deal["id"]))]
+        missing = []
+        for s in waves[wave]:
+            if not self.needed(deal, s):
+                continue
+            if (s["role"], s["card"]) in have:
+                have.remove((s["role"], s["card"]))
+            else:
+                missing.append(s)
+        if missing:
+            log.warning("deal %s: wave %s/%s without tasks, creating %d", deal.get("name"), stage_key, wave, len(missing))
+            self.create_tasks(deal, STAGES[stage_key], wave, missing)
+        else:
+            self.open_wave(deal, stage_key, wave + 1)  # задачи волны закрыты, а следующая не открылась
 
     def on_task_done(self, task_id: str) -> None:
         row = self.store.mark_done(task_id)
@@ -251,13 +451,29 @@ class Engine:
         deal_id, stage_key, wave = row
         role, card = self.store.db.execute("select role, card from task where id=?", (task_id,)).fetchone()
         person = PROCESS["roles"][role]["person"]
-        self.store.log(deal_id, "done", f"{person} подтвердил(а) задачу, карточка {card}")
+        stage_label = STAGES.get(stage_key, {}).get("label", stage_key)
+        self.store.log(deal_id, "done", f"{person} подтвердил(а) задачу, карточка {card} · «{stage_label}»")
         known_stage, current_wave, _ = self.store.deal(deal_id)
+        # Цепочка и вилка задач: продолжаются и после смены этапа (дорожка монтажа идёт параллельно),
+        # но не у отменённой или отложенной сделки.
+        step = step_of(self.store.task_row(task_id)) or {}
+        nxt = chain_next(step)
+        more = ([nxt] if nxt else []) + spawned(step)
+        if more and known_stage in STAGES and not STAGES[known_stage].get("service") and stage_key in STAGES:
+            deal = self.crm.get("opportunities", deal_id)
+            self.create_tasks(deal, STAGES[stage_key], wave, more)
         if known_stage != stage_key or current_wave != wave:
             return  # закрыли неблокирующую задачу прошлого этапа
+        if any(s.get("blocking", True) for s in more):
+            return
         if self.store.wave_open_blocking(deal_id, stage_key, wave) == 0:
             deal = self.crm.get("opportunities", deal_id)
-            self.open_wave(deal, stage_key, wave + 1)
+<<<<<<< Updated upstream
+            self.on_deal(deal)
+=======
+            if deal:
+                self.open_wave(deal, stage_key, wave + 1)
+>>>>>>> Stashed changes
 
     # --- поля бота в CRM ----------------------------------------------------
     def crm_fields(self, deal_id: str) -> dict | None:
@@ -331,14 +547,25 @@ class Engine:
         by_role: dict[str, list[dict]] = {}
         for step in steps:
             by_role.setdefault(step["role"], []).append(step)
-        # Агенты разных ролей одной волны работают параллельно: волна ждёт самого медленного, а не сумму.
-        with ThreadPoolExecutor(max_workers=len(by_role)) as pool:
-            futures = {
-                role: pool.submit(self.agents.draft, PROCESS["roles"][role]["agent"], role, stage, deal, role_steps)
-                for role, role_steps in by_role.items()
-            }
+        if not AGENT_DRAFTS:  # режим без ИИ: готовые тексты процесса, карточка сразу
+            for step in steps:
+                self._create_task(deal, stage, wave, step, Agents._template(step, deal))
+            return
+        # Один срок для всей волны. Карточки запаздывающих агентов создаются по шаблону процесса.
+        futures = {
+            role: self.draft_pool.submit(self.agents.draft, PROCESS["roles"][role]["agent"], role, stage, deal, role_steps)
+            for role, role_steps in by_role.items()
+        }
+        ready, pending = wait(futures.values(), timeout=DRAFT_WAIT_SECONDS)
+        if pending:
+            log.info("deal %s: using task templates for %d slow agents at %s/%s",
+                     deal["id"], len(pending), stage["key"], wave)
+        for future in pending:
+            future.cancel()
         for role, role_steps in by_role.items():
-            for step, draft in zip(role_steps, futures[role].result()):
+            future = futures[role]
+            drafts = future.result() if future in ready else [Agents._template(step) for step in role_steps]
+            for step, draft in zip(role_steps, drafts):
                 self._create_task(deal, stage, wave, step, draft)
 
     def _create_task(self, deal: dict, stage: dict, wave: int, step: dict, draft: dict, extra: str = "") -> str:
@@ -346,14 +573,18 @@ class Engine:
         opts = options_of(step)
         if len(opts) > 1:
             extra += "**Варианты ответа:** " + " / ".join(o["label"] for o in opts) + "\n\n"
-        source = "агент Dify" if draft["by_agent"] else "шаблон процесса"
-        body = (
-            f"**{BOT_MARK}** ({source})\n\n"
-            f"Роль: {role['person']} · {role['name']}  \nЭтап: {stage['label']} · карточка {step['card']}\n\n"
-            f"{draft['body']}\n\n---\n"
-            f"{extra}Ответ — кнопкой варианта в чате агента («Что на мне сегодня») или отметкой задачи выполненной. "
-            f"{'Когда закрыты все задачи этапа, сделка перейдёт дальше.' if step.get('blocking', True) else 'Задача не держит переход этапа.'}"
-        )
+        if step.get("title"):  # карточка нового вида: в CRM тот же короткий текст, что в приложении
+            body = (f"{step.get('head', '')} · {stage['label']}\n\n{draft['body']}\n\n---\n{extra}"
+                    "Ответ — в карточке задачи в приложении Entryx: там загрузка файлов, поля и отметки.")
+        else:
+            source = "агент Dify" if draft["by_agent"] else "шаблон процесса"
+            body = (
+                f"**{BOT_MARK}** ({source})\n\n"
+                f"Роль: {role['person']} · {role['name']}  \nЭтап: {stage['label']} · карточка {step['card']}\n\n"
+                f"{draft['body']}\n\n---\n"
+                f"{extra}Ответ — кнопкой варианта в чате агента («Что на мне сегодня») или отметкой задачи выполненной. "
+                f"{'Когда закрыты все задачи этапа, сделка перейдёт дальше.' if step.get('blocking', True) else 'Задача не держит переход этапа.'}"
+            )
         payload: dict = {
             "title": f"[{role['person']}] {step['card']} · {draft['title']}"[:200],
             "bodyV2": {"markdown": body},
@@ -372,17 +603,108 @@ class Engine:
         return task["id"]
 
     # --- ответы на задачу: варианты, проблемные ветки -------------------------
-    def apply_option(self, task_id: str, idx: int, reason: str | None = None) -> dict:
+    def answer(self, task_id: str, idx: int, checks: list[str] | None = None, fields: dict | None = None,
+               files: list[tuple[str, bytes]] | None = None, reason: str | None = None,
+               files_dir: Path | None = None, public_url: str = "") -> dict:
+        """Ответ из карточки приложения: файлы, поля, отметки чек-листа, подпись, кнопка.
+
+        Проверяет, что сделано всё, чего требует кнопка, иначе ValueError с текстом для человека.
+        Переход дальше (следующая задача цепочки, волна, этап) вызывающий делает сразу: engine.on_task_done.
+        """
+        row = self.store.task_row(task_id)
+        if not row or self.store.db.execute("select done from task where id=?", (task_id,)).fetchone()[0]:
+            raise ValueError("На эту задачу уже ответили.")
+        _, deal_id, stage_key, wave, role, card, _, _ = row
+        step = step_of(row) or {}
+        opts = options_of(step)
+        if not 0 <= idx < len(opts):
+            raise ValueError("Нет такой кнопки.")
+        opt = opts[idx]
+        deal = self.crm.get("opportunities", deal_id) or {}
+        problem = bool(opt.get("then") or opt.get("reason") or opt.get("stage"))
+        files, fields, checks = files or [], fields or {}, checks or []
+        if opt.get("reason") and not (reason or "").strip():
+            raise ValueError("Напишите, что случилось: это уйдёт в задачу следующему.")
+        need = checks_of(step, deal)
+        if need and not problem and any(c not in checks for c in need):
+            raise ValueError("Сначала отметьте все пункты проверки.")
+        had = self.store.docs(deal_id) if opt.get("upload") else []
+        if opt.get("upload") and not files and not any(d["task_id"] == task_id for d in had):
+            raise ValueError("Загрузите файл: без него задачу не закрыть.")
+        keys = [f["key"] for f in step.get("fields") or []]
+        values = {k: str(fields.get(k, deal.get(k)) or "").strip() for k in keys}
+        if opt.get("save") and any(not v for v in values.values()):
+            raise ValueError("Заполните все поля.")
+
+        saved = self.save_files(deal_id, task_id, opt.get("upload") or "other", files, role, files_dir, public_url)
+        if values and opt.get("save"):
+            self.crm.update("opportunities", deal_id, values)
+            deal = {**deal, **values}
+        groups = opt.get("group") or []
+        for g in [groups] if isinstance(groups, str) else groups:
+            self.store.log(deal_id, "group", f"В группу: {fill(g, deal) or g}")
+
+        lines = []
+        if checks:
+            lines.append("**Проверено:** " + "; ".join(checks))
+        for f in step.get("fields") or []:
+            if values.get(f["key"]):
+                lines.append(f"**{f['label']}:** {values[f['key']]}")
+        for d in saved:
+            lines.append(f"**Файл:** [{d['name']}]({public_url}/files/{d['id']})")
+        if opt.get("sign"):
+            lines.append(f"**Подписал(а):** {PROCESS['roles'][role]['person']}")
+        res = self.apply_option(task_id, idx, reason, "\n\n".join(lines))
+        reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
+        data = {"checks": checks, "fields": {k: v for k, v in values.items() if opt.get("save")},
+                "files": saved, "sign": opt.get("sign"), "reason": reason or "", "pri": idx == 0}
+        self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
+        return {**res, "reply": reply, "files": saved, "fields": data["fields"]}
+
+    def save_files(self, deal_id: str, task_id: str, kind: str, files: list[tuple[str, bytes]], role: str,
+                   files_dir: Path | None, public_url: str) -> list[dict]:
+        """Файлы — в папку моста (data/files/<сделка>), запись в базе моста, заметка со ссылкой в сделке CRM."""
+        saved = []
+        for name, data in files:
+            doc_id = os.urandom(8).hex()
+            safe = re.sub(r"[^\w.\- ()«»№]+", "_", name)[-120:] or "file"
+            folder = (files_dir or Path("files")) / deal_id
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{doc_id}_{safe}").write_bytes(data)
+            self.store.add_doc(doc_id, deal_id, task_id, kind, name, len(data), role)
+            saved.append({"id": doc_id, "name": name, "size": len(data)})
+            self._deal_note(deal_id, kind, name, f"{public_url}/files/{doc_id}", role)
+        return saved
+
+    def _deal_note(self, deal_id: str, kind: str, name: str, url: str, role: str) -> None:
+        """Документ виден в самой сделке в CRM: заметка со ссылкой на файл (вкладка «Заметки» сделки)."""
+        try:
+            note = self.crm.create("notes", {
+                "title": f"{DOC_TYPES.get(kind, 'Документ')}: {name}"[:200],
+                "bodyV2": {"markdown": f"[{name}]({url})\n\nЗагрузил(а): {PROCESS['roles'][role]['person']}"},
+            })
+            self.crm.create("noteTargets", {"noteId": note["id"], "targetOpportunityId": deal_id})
+        except Exception as exc:  # файл уже сохранён у моста; заметка — только витрина в CRM
+            log.warning("deal %s: note for %s not created: %s", deal_id, name, exc)
+
+    def apply_option(self, task_id: str, idx: int, reason: str | None = None, note_md: str = "") -> dict:
         """Человек выбрал вариант ответа: флаги в сделку, задача ветки, итог в задачу, задача закрыта.
 
         Переход по волнам делает обычная синхронизация: она увидит закрытую задачу в CRM.
         """
         row = self.store.task_row(task_id)
+        if not row:
+            raise TaskUnavailableError("Задача больше не доступна.")
         _, deal_id, stage_key, wave, role, card, _, _ = row
+        deal = self.crm.get("opportunities", deal_id)
+        if not deal:
+            raise TaskUnavailableError("Связанная сделка удалена или больше не доступна в CRM.")
+        task = self.crm.get("tasks", task_id)
+        if not task or task.get("status") == "DONE":
+            raise TaskUnavailableError("Задача уже закрыта или удалена в CRM.")
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
         person = PROCESS["roles"][role]["person"]
-        deal = self.crm.get("opportunities", deal_id)
         if opt.get("set"):
             self.crm.update("opportunities", deal_id, opt["set"])
             deal = {**deal, **opt["set"]}
@@ -397,9 +719,10 @@ class Engine:
                               f"**Откуда задача:** {note}\n\n")
         # Прогноз считаем до закрытия задачи в CRM: потом её подхватит опрос и откроет следующий шаг.
         forecast = "" if opt.get("stage") else self.forecast(deal, stage_key, wave, task_id)
-        task = self.crm.get("tasks", task_id) or {}
         body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
         body += f"\n\n**Ответ:** {opt['label']}" + (f"  \n**Причина:** {reason}" if reason else "")
+        if note_md:
+            body += "\n\n" + note_md
         self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {"markdown": body}})
         if opt.get("stage"):
             self.move(deal, opt["stage"], note)

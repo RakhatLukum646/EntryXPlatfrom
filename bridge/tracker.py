@@ -29,6 +29,7 @@ def tracker(crm: Twenty, engine: Engine) -> dict:
     now = datetime.now(timezone.utc)
     store = engine.store
     deals_out = []
+    tasks = {t["id"]: t for t in crm.list("tasks")}
     for deal in crm.list("opportunities"):
         key = deal.get("stage")
         if key not in STAGES:
@@ -40,10 +41,7 @@ def tracker(crm: Twenty, engine: Engine) -> dict:
         ).fetchall()
         now_items, side_items, overdue = [], [], False
         for task_id, role, card, blocking, st, wv in rows:
-            try:
-                task = crm.get("tasks", task_id)
-            except RuntimeError:
-                continue
+            task = tasks.get(task_id)
             if not task or task.get("status") == "DONE":
                 continue
             due = _parse(task.get("dueAt"))

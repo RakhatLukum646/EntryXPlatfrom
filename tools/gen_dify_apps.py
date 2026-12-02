@@ -410,6 +410,10 @@ def main() -> None:
     ap.add_argument("--model", default="gemini-flash-latest")
     args = ap.parse_args()
     process = yaml.safe_load((ROOT / "process" / "stages.yaml").read_text(encoding="utf-8"))
+    for st in process["stages"]:  # шаг нового вида пишет `title` вместо `task`
+        for w in st.get("waves", []):
+            for sp in w:
+                sp.setdefault("task", sp.get("title", ""))
     OUT.mkdir(exist_ok=True)
     for key in process["agents"]:
         app = build_app(process, key, args.provider, args.model)

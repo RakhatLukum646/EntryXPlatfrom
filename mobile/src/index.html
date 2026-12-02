@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>EntryX</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#f4f5f7;color:#171b25;font-family:system-ui,sans-serif}
+    .login{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:32px 24px;padding-top:max(32px,env(safe-area-inset-top))}
+    .card{width:100%;max-width:360px}.logo{display:grid;place-items:center;width:64px;height:64px;border-radius:18px;background:#192333;color:white;font-size:30px;font-weight:700}
+    h1{font-size:30px;margin:24px 0 8px}p{color:#596171;line-height:1.5}label{display:block;margin:20px 0 8px;font-size:14px;font-weight:600}
+    input,button{font:inherit;width:100%;border-radius:12px;min-height:52px;padding:14px}input{border:1px solid #cbd0d8;background:white}
+    button{margin-top:24px;background:#2457d6;color:white;border:0;font-weight:650}button:disabled{opacity:.6}
+    #error{color:#b42318;min-height:24px;font-size:14px}small{display:block;color:#707785;margin-top:16px;line-height:1.5}
+  </style>
+</head>
+<body>
+  <main class="login"><section class="card">
+    <div class="logo">E</div><h1>Войти в EntryX</h1>
+    <p>Задачи, документы и чат вашей команды.</p>
+    <form id="login-form">
+      <label for="username">Логин</label><input id="username" name="username" autocomplete="username" value="admin" required>
+      <label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button id="submit" type="submit">Войти</button>
+      <p id="error" role="alert"></p>
+    </form>
+    <small>Для работы требуется подключение к интернету.</small>
+  </section></main>
+  <script type="module" src="./mobile.js"></script>
+</body>
+</html>
