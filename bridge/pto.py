@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from engine import PROCESS, STAGES, STEP_CATALOG, Engine, options_of, step_of
+from engine import PROCESS, STAGES, STEP_CATALOG, Engine, Pending, options_of, step_of
 
 log = logging.getLogger("entryx.pto")
 
@@ -127,6 +127,7 @@ class Pto:
     def __init__(self, engine: Engine, client: Client | None, files_dir: Path, public_url: str) -> None:
         self.engine, self.client, self.files_dir, self.public_url = engine, client, files_dir, public_url
         self._starting = threading.Lock()  # два нажатия одновременно (две вкладки) не должны дать два прогона
+        self.on_auto = None  # (task_id, idx) → закрыть задачу, когда авто-перевод готов (подключает app.py)
         engine.before_apply = self.before_answer
         store = engine.store
         with store.lock:
@@ -178,6 +179,19 @@ class Pto:
         if not opt.get("use_pto"):
             return
         run = self.last(row[0])
+        service = (STEP_CATALOG.get(step.get("id")) or step).get("pto") or {}
+        deal = self.engine.crm.get("opportunities", row[1]) or {}
+        auto = service.get("auto") and (not service.get("when") or deal.get(service["when"]))
+        if auto and (not run or run["status"] == "failed"):
+            # «Да, перевести»: файл готовит бот, задача закроется сама, когда версия будет в сделке.
+            if not self.client:
+                raise ValueError("Сервис ПТО на этом сервере не подключён — попросите администратора. "
+                                 "Пока переведите вручную и нажмите «Нет».")
+            self.start(row[0], [])
+            raise Pending("Перевожу спецификацию в формат Гладиум. Файл появится рядом с оригиналом, "
+                          "задача закроется сама.")
+        if auto and run["status"] == "running":
+            raise Pending("ПТО ещё переводит спецификацию. Задача закроется сама, когда файл будет готов.")
         if not run:
             return  # ПТО по желанию: не запускали — идём как раньше
         if run["status"] == "running":
@@ -233,6 +247,17 @@ class Pto:
         if not path:
             raise ValueError("В сделке нет спецификации заказчика: сначала загрузите её.")
         spec = (specs[-1]["name"], path.read_bytes())
+        if kind == "specification" and not files:
+            # Спецификация завода уже в сделке (шаг 1/6) — сверяем её, выбирать файл заново не нужно.
+            final = store.docs(deal_id, "spec_final")
+            fpath = next((self.files_dir / deal_id).glob(f"{final[-1]['id']}_*"), None) if final else None
+            if fpath:
+                files = [(final[-1]["name"], fpath.read_bytes())]
+                fresh = False
+            else:
+                fresh = True
+        else:
+            fresh = True
         if kind == "specification":
             if len(files) != 1:
                 raise ValueError("Выберите файл КП завода.")
@@ -252,7 +277,7 @@ class Pto:
                 self._set_launch(deal_id, launch_id)  # новая спецификация — новый запуск сделки
         except (RuntimeError, httpx.HTTPError) as exc:
             raise ValueError(f"Не получилось отправить в ПТО. {exc}") from exc
-        if files:
+        if files and fresh:
             # task_id пустой: файл для ПТО не должен считаться ответом на задачу.
             self.engine.save_files(deal_id, "", "pto_factory", files, role, self.files_dir, self.public_url)
         with store.lock:
@@ -309,6 +334,25 @@ class Pto:
             self._finish(run_id, status, error, saved, note)
             if status == "done" and note:
                 store.log(deal_id, "pto", f"СмартПТО: {note}")
+            if status == "done" and kind == "convert":
+                self._auto_close(run_id)
+
+    def _auto_close(self, run_id: str) -> None:
+        """Перевод, запущенный кнопкой «Да, перевести», готов — закрываем задачу этой же кнопкой."""
+        row = self.engine.store.db.execute("select task_id from pto_run where id=?", (run_id,)).fetchone()
+        task = self.engine.store.task_row(row[0]) if row and row[0] else None
+        if not (task and self.on_auto and row[0] in self.engine.store.open_task_ids()):
+            return
+        step = step_of(task) or {}
+        if not (STEP_CATALOG.get(step.get("id")) or step).get("pto", {}).get("auto"):
+            return
+        idx = next((i for i, o in enumerate(options_of(STEP_CATALOG.get(step.get("id")) or step)) if o.get("use_pto")), None)
+        if idx is not None:
+            try:
+                self.on_auto(row[0], idx)
+            except Exception:
+                log.exception("pto: auto-close of task %s failed", row[0])
+
 
     def _check(self, launch: dict, number: int, kind: str):
         """None — ещё обрабатывается; иначе (status, error, файлы, сводка)."""
@@ -368,5 +412,5 @@ def card_service(pto: Pto | None, task_id: str, step: dict, deal: dict | None = 
     if not service or (service.get("when") and not (deal or {}).get(service["when"])):
         return None  # например, перевод в Гладиум — только для технических дверей
     ready = bool(pto and pto.client)
-    return {"label": service["label"], "kind": service["kind"], "url": PROCESS.get("pto_url") or "",
+    return {"label": service["label"], "kind": service["kind"], "url": PROCESS.get("pto_url") or "", "auto": bool(service.get("auto")),
             "ready": ready, "accept": ",".join(ALLOWED[service["kind"]]), "run": pto.last(task_id) if ready else None}

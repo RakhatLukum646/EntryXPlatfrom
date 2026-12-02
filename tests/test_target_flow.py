@@ -18,7 +18,7 @@ def group_titles(node):
     """Все записи «group» из шагов процесса, на любой глубине."""
     if isinstance(node, dict):
         for key, value in node.items():
-            if key == "group":
+            if key in ("group", "overdue_group"):
                 yield from [value] if isinstance(value, str) else value
             else:
                 yield from group_titles(value)
@@ -110,6 +110,9 @@ class TargetFlowTests(unittest.TestCase):
         self.crm = MemoryCRM(self.deal)
         self.store = Store(Path(self.temp.name) / "test.db")
         self.engine = Engine(self.crm, None, self.store)
+        self.mails, self.rows = [], []
+        self.engine.mailer = type("M", (), {"send": lambda _, *a: self.mails.append(a)})()
+        self.engine.registry = type("R", (), {"add": lambda _, row: self.rows.append(row) or "https://sheet/#A2"})()
         self.views = ChatViews(self.crm, self.engine, lambda: None)
 
     def tearDown(self):
@@ -211,6 +214,43 @@ class TargetFlowTests(unittest.TestCase):
             self.store.db.execute("update task set done=1 where id='task2'")
             pto.start("task2", [])
 
+    def test_yes_translate_starts_pto_itself_and_closes_task_when_file_is_ready(self):
+        from engine import Pending
+        files_dir = Path(self.temp.name) / "files"
+        client = FakeLaunches()
+        pto = Pto(self.engine, client, files_dir, "http://app")
+        closed = []
+        pto.on_auto = lambda task_id, idx: closed.append(self.engine.answer(task_id, idx, files_dir=files_dir))
+        self.engine.save_files("project1", "", "spec", [("original.pdf", b"spec")], "manager", files_dir, "http://app")
+        self.crm.update("opportunities", "project1", {"techDoors": True})
+        row = self.start("1/2a", "SVERKA")
+        with self.assertRaisesRegex(Pending, "Перевожу"):
+            self.engine.answer(row[0], 0, files_dir=files_dir)
+        self.assertEqual(client.calls, [("create", "original.pdf", None)])
+        self.assertEqual(self.crm.get("tasks", row[0])["status"], "TODO")
+        client.finish_conversion()
+        pto.poll()
+        self.assertEqual(closed[0]["reply"], "Версия Гладиум готова, лежит рядом с оригиналом.")
+        self.assertEqual(self.crm.get("tasks", row[0])["status"], "DONE")
+        self.assertEqual(self.store.docs("project1", "spec")[-1]["name"], "gladium.xlsx")
+
+    def test_flat_doors_are_not_translated(self):
+        self.crm.update("opportunities", "project1", {"techDoors": False})
+        row = self.start("1/2a", "SVERKA")
+        res = self.engine.answer(row[0], 0)
+        self.assertEqual(res["reply"], "Формат СТР пока не подключен, попросите администратора его разработать.")
+
+    def test_sverka_compares_factory_spec_already_in_deal(self):
+        files_dir = Path(self.temp.name) / "files"
+        client = FakeLaunches()
+        pto = Pto(self.engine, client, files_dir, "http://app")
+        self.engine.save_files("project1", "", "spec", [("spec.pdf", b"spec")], "manager", files_dir, "http://app")
+        self.engine.save_files("project1", "t", "spec_final", [("kp.xlsx", b"kp")], "yulia", files_dir, "http://app")
+        row = self.start("1/7", "SVERKA")
+        pto.start(row[0], [])
+        self.assertEqual(client.calls, [("create", "spec.pdf", "kp.xlsx")])
+        self.assertEqual(len(self.store.docs("project1", "spec_final")), 1)  # файл завода не задвоился
+
     def test_manual_return_stays_in_the_group_feed(self):
         self.store.log("project1", "group", "В группу: Сделка в «Сверке»")
         self.store.log("project1", "manual", "Сделку перевели вручную: «Сверка» → «Договор с заказчиком»")
@@ -289,8 +329,55 @@ class TargetFlowTests(unittest.TestCase):
 
     def test_registry_date_is_stamped_for_madina(self):
         row = self.start("1а/2", "AVANS_ZAVOD")
-        self.answer(row)
-        self.assertRegex(self.crm.get("opportunities", "project1")["factoryInvoiceRegistered"], r"^\d{4}-\d{2}-\d{2}$")
+        self.answer(row, 0, {"factoryAdvanceSum": "500000", "factoryAdvanceDue": "2099-01-05"})
+        deal = self.crm.get("opportunities", "project1")
+        self.assertRegex(deal["factoryInvoiceRegistered"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(self.rows[0]["amount"], "500000")
+        self.assertEqual(self.rows[0]["supplier"], "Гладиум")
+        self.assertEqual(deal["registryLink"], "https://sheet/#A2")
+        self.assertIn("Реестр: https://sheet/#A2", group_text("Счёт на аванс заводу в реестре", deal))
+
+    def test_registry_not_connected_leaves_manual_button(self):
+        self.engine.registry = None
+        row = self.start("1а/2", "AVANS_ZAVOD")
+        with self.assertRaisesRegex(ValueError, "Уже в реестре"):
+            self.answer(row, 0)
+        self.answer(row, 1)
+        self.assertIsNone(self.find("1а/2"))
+
+    def test_ready_to_launch_letter_goes_with_both_signed_specs(self):
+        files_dir = Path(self.temp.name) / "files"
+        for kind in ("spec", "spec_final"):
+            self.engine.save_files("project1", "", kind, [(f"{kind}.pdf", b"%PDF")], "manager", files_dir, "")
+        row = self.start("1/16", "PODPIS", wave=2)
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertIn("ЖК Атлант", card["mail"]["subject"])
+        self.assertIn("Юлия, Entryx", card["mail"]["body"])
+        self.assertEqual([f["name"] for f in card["mail"]["files"]], ["spec.pdf", "spec_final.pdf"])
+        self.answer(row, 0, {"factoryEmail": "zakaz@zavod.kz"})
+        to, subject, body, paths = self.mails[0]
+        self.assertEqual(to, "zakaz@zavod.kz")
+        self.assertEqual([p.name.split("_", 1)[1] for p in paths], ["spec.pdf", "spec_final.pdf"])
+        self.assertIsNotNone(self.find("1/17"))
+
+    def test_launch_not_confirmed_reminds_after_given_days(self):
+        row = self.start("1а/8", "AVANS_ZAVOD", wave=3)
+        with self.assertRaisesRegex(ValueError, "Напомнить через"):
+            self.engine.answer(row[0], 1, fields={"launchRemindDays": ""}, reason="завод молчит")
+        self.engine.answer(row[0], 1, fields={"launchRemindDays": "3"}, reason="завод молчит")
+        deal = self.crm.get("opportunities", "project1")
+        expected = (datetime.now(BUSINESS_TZ).date() + timedelta(days=3)).isoformat()
+        self.assertEqual(deal["launchRemindOn"], expected)
+        remind = self.find("launch_remind") or next(r for r in self.open_rows() if step_of(r).get("branch") == "launch_remind")
+        self.assertFalse(self.engine.available(step_of(remind), deal))  # появится только через 3 дня
+
+    def test_group_post_is_shown_under_the_answer_in_deal_chat(self):
+        from appdata import answers_of
+        row = self.start("1а/7", "AVANS_ZAVOD", wave=3)
+        self.answer(row, 1)
+        log = answers_of(self.views, self.deal, ["yulia"])
+        self.assertEqual(log[-1]["posted"], ["Аванс заводу оплачен"])
+
 
     def test_payment_date_is_counted_from_signed_invoices(self):
         self.crm.update("opportunities", "project1", {"paymentDays": "15", "paymentDue": ""})
@@ -360,7 +447,7 @@ class TargetFlowTests(unittest.TestCase):
         self.assertEqual(sum(step_of(r).get("id") == "2.1/20" for r in self.open_rows()), 1)
 
     def test_invalid_dates_cannot_complete_task(self):
-        row = self.start("1/20", stage="SVERKA")
+        row = self.start("1/17", stage="PODPIS", wave=2)
         for invalid in ("20 нобрября", "31 февраля", "2026-02-31", "2026-13-01"):
             with self.subTest(value=invalid), self.assertRaises(ValueError):
                 self.engine.answer(row[0], 0, fields={"productionDue": invalid})

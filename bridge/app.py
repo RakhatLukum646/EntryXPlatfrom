@@ -12,10 +12,13 @@
 from __future__ import annotations
 
 import base64
+import json
+import re
 import logging
 import os
 import threading
 import time
+from datetime import datetime, timezone
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote
@@ -30,7 +33,8 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import (  # noqa: E402
-    DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Store, chain_next, options_of, slim_deal, spawned, step_of,
+    DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
+    step_of,
 )
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
@@ -40,6 +44,10 @@ from tracker import all_tasks, tracker  # noqa: E402
 from twenty import Twenty  # noqa: E402
 import appdata  # noqa: E402
 from pto import Client, Pto  # noqa: E402
+import doc_reader  # noqa: E402
+import doc_check  # noqa: E402
+from mailer import Mailer  # noqa: E402
+from registry import Registry  # noqa: E402
 import webchat  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -181,7 +189,40 @@ def poll_forever() -> None:
             pto.poll()  # вне lock: ПТО может отвечать долго, а карточки должны работать
         except Exception:
             log.exception("pto poll failed")
+        try:
+            reader.poll()  # только ставит в фон: разбор документа идёт минуты, опрос не ждёт
+        except Exception:
+            log.exception("doc reader poll failed")
+        try:
+            overdue_posts()
+        except Exception:
+            log.exception("overdue posts failed")
         time.sleep(interval)
+
+
+def overdue_posts() -> int:
+    """Шаг с `overdue_group` просрочен (сверка у Юлии) — один раз пишем в группу проекта."""
+    store, now, posted = engine.store, datetime.now(timezone.utc), 0
+    with store.lock:
+        store.db.execute("create table if not exists overdue_post(task_id text primary key, at text)")
+        store.db.commit()
+    for task_id, deal_id, spec, due in store.db.execute(
+            "select id, deal_id, spec, due from task where done=0 and due is not null and due != ''"
+            " and id not in (select task_id from overdue_post)").fetchall():
+        step = STEP_CATALOG.get(json.loads(spec or "{}").get("id")) or {}
+        title = step.get("overdue_group")
+        try:
+            late = title and datetime.fromisoformat(due) < now
+        except ValueError:
+            late = False
+        if not late:
+            continue
+        with store.lock:
+            store.db.execute("insert or ignore into overdue_post values (?,?)", (task_id, now.isoformat(timespec="seconds")))
+            store.db.commit()
+        store.log(deal_id, "group", f"В группу: {title}")
+        posted += 1
+    return posted
 
 
 @app.on_event("startup")
@@ -249,10 +290,32 @@ def deal_facts(deal: dict) -> list[str]:
     if gate and engine.flag(deal, gate.get("when")):
         state = "выполнено" if engine.flag(deal, gate["flag"]) else f"НЕ выполнено. {gate['message']}"
         out.append(f"  шлюз на выходе из этапа, отметка «{PROCESS['flags'][gate['flag']]}»: {state}")
-    latest = {d["kind"]: d["id"] for d in engine.store.docs(deal_id) if d["kind"] in DOC_TYPES}
+    docs = engine.store.docs(deal_id)
+    latest = {d["kind"]: d["id"] for d in docs if d["kind"] in DOC_TYPES}
     from_pto = views.pto.result_ids(deal_id) if views.pto else set()
     names = [DOC_TYPES[k] + (" (последняя версия из сервиса ПТО)" if v in from_pto else "") for k, v in latest.items()]
     out.append("  загруженные документы: " + (", ".join(names) or "нет"))
+    # Что внутри документов (воркфлоу Dify doc-reader): последняя версия каждого типа и до 3 файлов из чата.
+    shown = [(DOC_TYPES[k], i) for k, i in latest.items()]
+    shown += [(f"файл «{d['name']}»", d["id"]) for d in docs if d["kind"] not in DOC_TYPES][-3:]
+    for label, doc_id in shown:
+        lines = reader.brief(doc_id)
+        if lines:
+            out.append(f"  содержимое · {label}: {lines[0]}")
+            out += [f"    {line}" for line in lines[1:]]
+    # Подпись и печать договора — что увидела модель по самому файлу (doc-seal).
+    if "contract" in latest:
+        path = next((FILES_DIR / deal_id).glob(f"{latest['contract']}_*"), None)
+        state = checker.seal(doc_check.sha(path.read_bytes())) if path else {"status": "none"}
+        if state["status"] == "done":
+            out.append(f"  подпись и печать договора: {state['text']}")
+    # Договор агент читает целиком (до CONTRACT_IN_CONTEXT знаков): «о чём договор, дата, условия оплаты».
+    if "contract" in latest:
+
+        text = ((reader.result(latest["contract"]) or {}).get("text") or "").strip()
+        if text:
+            out.append(f"  текст договора (первые {min(len(text), CONTRACT_IN_CONTEXT)} знаков):")
+            out.append("    " + re.sub(r"\s+", " ", text[:CONTRACT_IN_CONTEXT]))
     return out
 
 
@@ -404,6 +467,7 @@ async def answer_api(request: Request) -> dict:
 
     def run() -> dict:
         with lock:
+            prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
                                 files, body.get("reason"), FILES_DIR, PUBLIC_URL)
             if not res.get("kept"):  # «keep»: задача остаётся у человека, дальше ничего не открываем
@@ -412,10 +476,62 @@ async def answer_api(request: Request) -> dict:
 
     try:
         res = await run_in_threadpool(run)
+    except Pending as exc:  # ответ принят, задачу закроет бот (ПТО готовит файл)
+        return {"ok": True, "pending": True, "reply": str(exc), "files": [], "fields": {}}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, "label": res["option"]["label"], "reply": res["reply"], "files": res["files"],
             "fields": res["fields"]}
+
+
+def prefill_from_checks(deal_id: str, files: list[tuple]) -> None:
+    """Поля сделки, которые бот нашёл в файлах при проверке (адрес, ТОО, дверей, сумма счёта), — только в пустые.
+    Поля самой карточки (тип дверей, аванс) приходят из формы: их человек уже подтвердил."""
+    deal = crm.get("opportunities", deal_id) or {}
+    update = {}
+    for name, data, kind in files:
+        hit = checker.cached(data)
+        if not hit:
+            continue
+        res = doc_check.check(hit["text"], hit["summary"], doc_check.EXPECT.get(kind))
+        for key, value in res.get("prefill", {}).items():
+            if key in PROCESS["fields"] and not deal.get(key) and key not in update:
+                update[key] = value
+    if update:
+        crm.update("opportunities", deal_id, update)
+
+
+@app.post("/api/check")
+async def check_api(request: Request) -> dict:
+    """Файл выбран в слоте карточки: что это за документ, подходит ли он и что из него подставить в поля."""
+    body = await request.json()
+    task_id, agent = body.get("task_id") or "", body.get("agent") or ""
+    check_agent(request, agent)
+    row = engine.store.task_row(task_id)
+    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    try:
+        data = base64.b64decode(body.get("data") or "", validate=True)
+    except ValueError as exc:
+        raise HTTPException(400, "Файл передан с ошибкой.") from exc
+    if len(data) > MAX_FILE:
+        raise HTTPException(413, f"Файл «{body.get('name')}» больше 25 МБ.")
+    try:
+        return await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "")
+    except Exception as exc:  # проверка — помощь, а не замок: не вышло — файл всё равно можно отправить
+        log.warning("doc check %s: %s", body.get("name"), exc)
+        return {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [],
+                "message": "Не успел проверить файл: проверьте его сами."}
+
+
+@app.get("/api/seal")
+def seal_api(request: Request, agent: str, task_id: str, sha: str) -> dict:
+    """Карточка ждёт проверку подписи и печати договора (модель отвечает десятки секунд)."""
+    check_agent(request, agent)
+    row = engine.store.task_row(task_id)
+    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    return checker.seal(sha)
 
 
 @app.post("/api/docs")
@@ -524,6 +640,22 @@ def status() -> str:
 
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
+reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())
+checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env())
+engine.mailer, engine.registry = Mailer.from_env(), Registry.from_env()
+CONTRACT_IN_CONTEXT = 6000
+
+
+def auto_answer(task_id: str, idx: int) -> None:
+    """ПТО закончил перевод по кнопке «Да, перевести» — закрываем задачу той же кнопкой."""
+    with lock:
+        res = engine.answer(task_id, idx, files_dir=FILES_DIR, public_url=PUBLIC_URL)
+        if not res.get("kept"):
+            engine.on_task_done(task_id)
+
+
+pto.on_auto = auto_answer
+
 
 
 @app.get("/chat", response_class=PlainTextResponse)

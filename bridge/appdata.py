@@ -169,15 +169,30 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
         "info": [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
                  if (v := fill(i["value"], deal))],
+        "mail": mail_preview(store, step, deal, row),
         "crew_history": bool(step.get("crew_history")),
         "crews": crew_options(deal, views.crm.list("opportunities")) if step.get("crew_history") else [],
         "open": step.get("open") or ("Открыть" if any(o.get("sign") for o in opts) else ""),
         "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
                   # Несколько документов одной кнопкой: у каждого своя кнопка выбора файла в карточке.
-                  "slots": [{"kind": k, "label": DOC_TYPES.get(k, k)} for k in upload_kinds(o)] if len(upload_kinds(o)) > 1 else [],
+                  # `slot: true` — один документ тоже своей кнопкой выбора («Счёт на аванс» рядом с ответом завода).
+                  "slots": [{"kind": k, "label": DOC_TYPES.get(k, k)} for k in upload_kinds(o)]
+                  if len(upload_kinds(o)) > 1 or o.get("slot") else [],
+                  "mail": bool(o.get("mail")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
                   "pri": i == 0 and o["label"] != "Загрузить"} for i, o in enumerate(opts)],
     }
+
+
+def mail_preview(store, step: dict, deal: dict, row: tuple) -> dict | None:
+    """Письмо, которое бот отправит по кнопке «Отправить»: кому, тема, текст, вложения."""
+    mail = step.get("mail")
+    if not mail:
+        return None
+    values = {**deal, "person": PROCESS["roles"][row[4]]["person"]}
+    files = [doc_out(d[-1]) for kind in mail.get("attach") or [] for d in [store.docs(deal.get("id") or row[1], kind)] if d]
+    return {"to_field": mail.get("to"), "subject": fill(mail.get("subject") or "", values) or "",
+            "body": fill(mail.get("body") or "", values) or "", "files": files}
 
 
 def task_name(views: ChatViews, task_id: str) -> str:
@@ -203,6 +218,9 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
             "fields": [{"label": f["label"], "value": fill("{" + f["key"] + "}", a["data"].get("fields", {})) or ""}
                        for f in step.get("fields") or [] if a["data"].get("fields", {}).get(f["key"])],
             "reason": a["data"].get("reason") or "", "checks": a["data"].get("checks") or [],
+            # Что этот ответ написал в группу проекта — показываем и в чате сделки (замечание босса).
+            "posted": a["data"].get("posted") or [],
+
             # «Подписано. Дальше — подпись Жени. · Юлия ✓ · Женя»: кто уже подписал этот документ.
             "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed}
                         for signed in [views.engine.store.signed(deal["id"], a["data"]["sign"]) if a["data"].get("sign") else set()]

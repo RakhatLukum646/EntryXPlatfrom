@@ -1,0 +1,341 @@
+"""Проверка файла в карточке задачи, пока человек выбирает его (до кнопки ответа).
+
+Что за документ (договор, спецификация, счёт, платёжка) и что из него подставить в сделку — без модели,
+по тексту, который отдаёт воркфлоу doc-reader в Dify (xlsx, docx, pdf с текстом). Сканы пока не читаем:
+о них честно говорим «прочитать не могу».
+
+Договор: тип дверей, аванс (есть ли, процент, до какой даты), дни оплаты после поставки, адрес объекта,
+наша ТОО, дата и стороны. Спецификация: позиции и количество дверей. Счёт: сумма и «оплатить до».
+Результат кэшируется по sha256 файла: при ответе на задачу мост подставляет найденное в пустые поля сделки.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import mimetypes
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+
+import httpx
+
+from doc_reader import ext_of, parse_summary
+from doc_table import MONTHS, meta, number
+
+# Какой документ ждёт слот карточки (ключ из doc_types процесса).
+EXPECT = {"contract": "contract", "spec": "spec", "spec_final": "spec", "factory_bill": "invoice",
+          "factory_invoice": "invoice", "factory_payment": "payment"}
+NAMES = {"contract": "договор", "spec": "спецификация", "invoice": "счёт на оплату",
+         "payment": "платёжное поручение", "other": "другой документ"}
+WRONG = {"contract": "Это не договор", "spec": "Не вижу спецификацию", "invoice": "Это не счёт на оплату",
+         "payment": "Это не платёжное поручение"}
+READABLE = {"xlsx", "xls", "docx", "pdf"}
+log = logging.getLogger("entryx.doc_check")
+
+TECH = re.compile(r"техническ\w*\s+двер|двер\w*\s+техническ|противопожарн|\bEI\s?-?\d{2}|дымогазонепрониц|"
+                  r"\bДПМ\b|\bДПС\b|двер\w*\s+(?:в\s+)?(?:тех\.?\s*помещ|электрощитов|венткамер)", re.I)
+FLAT = re.compile(r"квартирн\w*\s+двер|двер\w*\s+квартирн|входн\w*\s+двер\w*\s+(?:в\s+)?квартир", re.I)
+ADVANCE = re.compile(r"аванс|предоплат|предварительн\w*\s+оплат", re.I)
+NO_ADVANCE = re.compile(r"без\s+(?:аванс|предоплат)|(?:аванс|предоплат)\w*\s+не\s+(?:предусм|производ|выплач)|"
+                        r"не\s+(?:предусм\w*|производ\w*)\s+(?:аванс|предоплат)", re.I)
+DAYS = re.compile(r"(?:в\s+течени[ие]|не\s+позднее|в\s+срок)\s+(\d{1,3})\s*(?:\([^)]{0,40}\))?\s*"
+                  r"(рабоч|банковск|календарн)?\w*\s*дн", re.I)
+AFTER_DELIVERY = re.compile(r"поставк|отгрузк|приемк|приёмк|накладн|получени\w*\s+(?:товар|продукц)|передач", re.I)
+PERCENT = re.compile(r"(\d{1,3}(?:[.,]\d+)?)\s*(?:\([^)]{0,30}\))?\s*%")
+ABS_DATE = re.compile(r"\bдо\s+«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})", re.I)
+ADDRESS = re.compile(r"(?:адрес\w*\s+(?:объекта|поставки|доставки|строительства)|место\s+(?:поставки|доставки)|"
+                     r"объект\s+строительства)\s*[:\-–—]?\s*([^\n;]{8,200})", re.I)
+OURS = [("Entryx", re.compile(r"entryx|энтрикс|ентрикс", re.I)), ("MCPG", re.compile(r"mcpg|мспг|эмсипиджи", re.I))]
+TOTAL = re.compile(r"(?:всего\s+к\s+оплате|итого\s+к\s+оплате|к\s+оплате|итого|всего)\s*[:\-]?\s*"
+                   r"((?:\d{1,3}(?:[\s ]\d{3})+|\d+)(?:[.,]\d{1,2})?)", re.I)
+PAY_UNTIL = re.compile(r"(?:оплатить\s+до|срок\s+оплаты|сч[её]т\s+действителен\s+до|действителен\s+до)\s*[:\-]?\s*"
+                       r"«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})", re.I)
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sentences(text: str) -> list[str]:
+    flat = re.sub(r"[ \t ]+", " ", re.sub(r"\|\s*nan\s*", "| ", text or ""))
+    return [s.strip() for s in re.split(r"(?<=[.;])\s+(?=[А-ЯA-Z0-9«])|\n{2,}|\n(?=\d+\.\d*\s)", flat) if s.strip()]
+
+
+def parse_day(d: str, m: str, y: str) -> date | None:
+    try:
+        month = int(m) if m.isdigit() else next((v for k, v in MONTHS.items() if m.lower().startswith(k)), 0)
+        return date(int(y), month, int(d))
+    except (ValueError, TypeError):
+        return None
+
+
+def add_days(start: date, days: int, kind: str | None) -> date:
+    """Рабочие и банковские дни — без суббот и воскресений (праздники не учитываем)."""
+    if not kind or kind.lower().startswith("календар"):
+        return start + timedelta(days=days)
+    day = start
+    while days > 0:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            days -= 1
+    return day
+
+
+def classify(text: str, summary: dict) -> str:
+    head = (text or "")[:800].lower()
+    body = (text or "").lower()
+    positions = (summary.get("totals") or {}).get("positions") or 0
+    if re.search(r"плат[её]жн\w*\s+поручени", head):
+        return "payment"
+    if re.search(r"сч[её]т\s+(?:на\s+оплату|на\s+аванс|№|n\s?\d)|сч[её]т\s+на\s+предоплату", head) \
+            and not re.search(r"сч[её]т-фактур", head):
+        return "invoice"
+    contract_body = re.search(r"предмет\s+договора|именуем\w*\s+в\s+дальнейшем|настоящ\w+\s+договор", body)
+    spec_head = re.search(r"спецификаци", head)
+    if contract_body and len(body) > 2000 and not (spec_head and positions >= 2):
+        return "contract"
+    if spec_head or positions >= 1:
+        return "spec"
+    return "other"
+
+
+def contract_facts(text: str, signed: date | None) -> dict:
+    """Условия договора по тексту: что нашли — в `prefill` (поля сделки), что сказать человеку — в `facts`."""
+    prefill, facts, ask = {}, [], []
+    tech, flat = bool(TECH.search(text)), bool(FLAT.search(text))
+    if tech != flat:
+        prefill["techDoors"] = "Технические" if tech else "Квартирные"
+        facts.append(f"Двери: {prefill['techDoors'].lower()}")
+    else:
+        ask.append("Это что за двери? Технические или квартирные — в договоре прямо не сказано.")
+    adv = [s for s in sentences(text) if ADVANCE.search(s)]
+    if any(NO_ADVANCE.search(s) for s in adv) or not adv:
+        prefill["needCustomerAdvance"] = "Не нужен"
+        facts.append("Аванс по договору не вижу")
+    else:
+        prefill["needCustomerAdvance"] = "Нужен"
+        main = next((s for s in adv if PERCENT.search(s) or DAYS.search(s) or ABS_DATE.search(s)), adv[0])
+        pct = PERCENT.search(main)
+        due = None
+        if (m := ABS_DATE.search(main)):
+            due = parse_day(*m.groups())
+        elif (m := DAYS.search(main)) and signed:
+            due = add_days(signed, int(m.group(1)), m.group(2))
+        if due:
+            prefill["customerAdvanceDue"] = due.isoformat()
+        facts.append("Аванс" + (f" {pct.group(1)}%" if pct else "") +
+                     (f", оплатить до {due.strftime('%d.%m.%Y')}" if due else ", срок оплаты аванса не нашёл"))
+    for s in sentences(text):
+        if re.search(r"оплат|оплач|расч[её]т", s, re.I) and AFTER_DELIVERY.search(s) and not ADVANCE.search(s):
+            if (m := DAYS.search(s)):
+                prefill["paymentDays"] = m.group(1)
+                kind = (m.group(2) or "календарн").lower()
+                facts.append(f"Оплата: {m.group(1)} {'банковских' if kind.startswith('банк') else 'рабочих' if kind.startswith('рабоч') else 'календарных'} дней после поставки")
+                break
+    if (m := ADDRESS.search(text)):
+        prefill["objectAddress"] = re.sub(r"\s+", " ", m.group(1)).strip(" .,:")[:200]
+        facts.append(f"Адрес объекта: {prefill['objectAddress']}")
+    ours = [name for name, pat in OURS if pat.search(text)]
+    if len(ours) == 1:
+        prefill["ourCompany"] = ours[0]
+    return {"prefill": prefill, "facts": facts, "ask": ask}
+
+
+def invoice_facts(text: str, summary: dict) -> dict:
+    prefill, facts = {}, []
+    total = (summary.get("totals") or {}).get("sum")
+    if total is None:
+        found = [number(m.group(1)) for m in TOTAL.finditer(text or "")]
+        found = [n for n in found if n]
+        total = max(found) if found else None
+    if total:
+        prefill["factoryAdvanceSum"] = str(int(total) if float(total).is_integer() else total)
+        facts.append(f"Сумма: {fmt(total)}")
+    if (m := PAY_UNTIL.search(text or "")) and (due := parse_day(*m.groups())):
+        prefill["factoryAdvanceDue"] = due.isoformat()
+        facts.append(f"Оплатить до {due.strftime('%d.%m.%Y')}")
+    return {"prefill": prefill, "facts": facts, "ask": []}
+
+
+def fmt(n) -> str:
+    return f"{n:,.0f}".replace(",", " ") if isinstance(n, (int, float)) else str(n)
+
+
+def check(text: str, summary: dict | None, expect: str | None) -> dict:
+    """Что за документ и подходит ли он слоту. ok=False — карточка не примет файл и покажет `message`."""
+    summary = summary or {}
+    # pdf отдаёт «;» греческим знаком вопроса (U+037E) — выглядит так же, а регулярки его не видят.
+    text = (text or "").replace(";", ";")
+    if not (text or "").strip():
+        return {"ok": True, "found": None, "message": "Похоже на скан: текст прочитать не могу, проверьте файл сами.",
+                "facts": [], "prefill": {}, "ask": []}
+    found = classify(text, summary)
+    m = meta(text)
+    signed = parse_day(*m["date"].split(".")) if m.get("date") else None
+    out = {"ok": True, "found": found, "facts": [], "prefill": {}, "ask": []}
+    if expect and found != expect:
+        guess = f": похоже, это {NAMES[found]}" if found != "other" else ""
+        return {**out, "ok": False, "message": f"{WRONG.get(expect, 'Не тот документ')}{guess}. Выберите другой файл."}
+    title = NAMES[found].capitalize() + (f" № {m['number']}" if m.get("number") else "") + \
+        (f" от {m['date']}" if m.get("date") else "")
+    out["facts"].append(title)
+    if found == "contract":
+        extra = contract_facts(text, signed)
+        if m.get("parties"):
+            out["facts"].append("Стороны: " + ", ".join(m["parties"][:2]))
+        out["facts"] += extra["facts"]
+        out["prefill"], out["ask"] = extra["prefill"], extra["ask"]
+    elif found == "spec":
+        t = summary.get("totals") or {}
+        if t.get("positions"):
+            out["facts"].append(f"{t['positions']} позиций, {fmt(t.get('qty'))} шт" +
+                                (f", сумма {fmt(t['sum'])}" if t.get("sum") else ""))
+            if t.get("qty"):
+                out["prefill"]["doorsCount"] = str(int(t["qty"]) if float(t["qty"]).is_integer() else t["qty"])
+    elif found == "invoice":
+        extra = invoice_facts(text, summary)
+        out["facts"] += extra["facts"]
+        out["prefill"] = extra["prefill"]
+    out["message"] = " · ".join(out["facts"])
+    return out
+
+
+SEAL_EXT = {"pdf", "jpg", "jpeg", "png", "webp"}
+YES = {"yes": "есть", "no": "нет", "unclear": "не разобрать"}
+
+
+def seal_text(res: dict) -> tuple[str, bool]:
+    """Ответ модели → строка для карточки и «всё ли в порядке» (подписи обеих сторон и печать заказчика)."""
+    sig = {k: res.get(f"{k}_signature") for k in ("customer", "supplier")}
+    stamp = res.get("customer_stamp")
+    ok = all(v == "yes" for v in sig.values()) and stamp == "yes"
+    if ok:
+        line = "Подписи обеих сторон и печать заказчика есть"
+    else:
+        missing = [f"подпись {w}: {YES.get(sig[k], 'не разобрать')}" for k, w in
+                   (("customer", "заказчика"), ("supplier", "нашей стороны")) if sig[k] != "yes"]
+        if stamp != "yes":
+            missing.append(f"печать заказчика: {YES.get(stamp, 'не разобрать')}")
+        line = "Проверьте: " + ", ".join(missing)
+    if res.get("comment"):
+        line += f". {str(res['comment']).rstrip('.')}"
+    return line, ok
+
+
+class SealClient:
+    """Воркфлоу doc-seal: модель смотрит на сам файл договора и говорит, есть ли подписи и печать."""
+
+    def __init__(self, api: str, key: str, timeout: float = 600) -> None:
+        self.api, self.key, self.timeout = api.rstrip("/"), key, timeout
+
+    @classmethod
+    def from_env(cls) -> "SealClient | None":
+        key = os.getenv("DIFY_KEY_DOC_SEAL")
+        return cls(os.getenv("DIFY_API", "http://localhost/v1"), key) if key else None
+
+    def check(self, name: str, data: bytes) -> dict:
+        headers = {"Authorization": f"Bearer {self.key}"}
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        kind = "image" if ext_of(name) in {"jpg", "jpeg", "png", "webp"} else "document"
+        with httpx.Client(timeout=self.timeout) as http:
+            up = http.post(f"{self.api}/files/upload", headers=headers, data={"user": "bridge"},
+                           files={"file": (name, data, mime)})
+            up.raise_for_status()
+            r = http.post(f"{self.api}/workflows/run", headers=headers, json={
+                "inputs": {"file": {"type": kind, "transfer_method": "local_file", "upload_file_id": up.json()["id"]}},
+                "response_mode": "blocking", "user": "bridge"})
+            r.raise_for_status()
+        run = r.json().get("data") or {}
+        if run.get("status") not in ("succeeded", "partial-succeeded"):
+            raise RuntimeError(run.get("error") or f"воркфлоу: {run.get('status')}")
+        res = parse_summary((run.get("outputs") or {}).get("seal") or "")
+        if not isinstance(res, dict):
+            raise RuntimeError("модель ответила не JSON")
+        return res
+
+
+class Checker:
+    """Проверка через doc-reader с кэшем по содержимому файла (таблица doc_check в базе моста).
+    Подпись и печать договора — фоном через doc-seal (модель отвечает десятки секунд): таблица doc_seal."""
+
+    def __init__(self, store, client, seal: "SealClient | None" = None) -> None:
+        self.store, self.client, self.seal_client = store, client, seal
+        self.pool = ThreadPoolExecutor(max_workers=2)
+        with store.lock:
+            store.db.execute("create table if not exists doc_check(sha text primary key, result text, at text)")
+            store.db.execute("create table if not exists doc_seal(sha text primary key, status text, result text,"
+                             " error text, at text)")
+            # Перезапуск моста посреди проверки — сама она не закончится: при следующем выборе файла начнётся заново.
+            store.db.execute("delete from doc_seal where status='running'")
+            store.db.commit()
+
+    def cached(self, data: bytes) -> dict | None:
+        row = self.store.db.execute("select result from doc_check where sha=?", (sha(data),)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    # --- подпись и печать ------------------------------------------------------
+    def seal(self, digest: str) -> dict:
+        """Состояние проверки подписи и печати: none | running | done (text, ok) | failed."""
+        row = self.store.db.execute("select status, result from doc_seal where sha=?", (digest,)).fetchone()
+        if not row:
+            return {"status": "none"}
+        status, result = row
+        if status == "done":
+            text, ok = seal_text(json.loads(result))
+            return {"status": "done", "text": text, "ok": ok}
+        if status == "failed":
+            return {"status": "failed", "text": "Подпись и печать проверить не удалось — посмотрите в файле сами."}
+        return {"status": "running", "text": "Проверяю подписи и печать…"}
+
+    def start_seal(self, name: str, data: bytes) -> dict:
+        digest = sha(data)
+        state = self.seal(digest)
+        if state["status"] in ("running", "done"):
+            return {**state, "sha": digest}
+        with self.store.lock:
+            self.store.db.execute("insert or replace into doc_seal values (?,?,?,?,?)",
+                                  (digest, "running", "", "", datetime.now(timezone.utc).isoformat(timespec="seconds")))
+            self.store.db.commit()
+        self.pool.submit(self._seal, digest, name, data)
+        return {**self.seal(digest), "sha": digest}
+
+    def _seal(self, digest: str, name: str, data: bytes) -> None:
+        try:
+            res, status, error = self.seal_client.check(name, data), "done", ""
+        except Exception as exc:
+            log.warning("seal check %s: %s", name, exc)
+            res, status, error = {}, "failed", str(exc)[:500]
+        with self.store.lock:
+            self.store.db.execute("update doc_seal set status=?, result=?, error=? where sha=?",
+                                  (status, json.dumps(res, ensure_ascii=False), error, digest))
+            self.store.db.commit()
+
+    # --- проверка файла в слоте --------------------------------------------------
+    def run(self, name: str, data: bytes, slot: str) -> dict:
+        expect = EXPECT.get(slot)
+        ext = ext_of(name)
+        if ext not in READABLE:
+            out = {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [],
+                   "message": "Текст из файла не читаю: проверяю xlsx, docx и pdf."}
+        elif not self.client:
+            out = {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [],
+                   "message": "Проверка файлов не настроена (нет DIFY_KEY_DOC_READER)."}
+        else:
+            hit = self.cached(data)
+            if hit is None:
+                res = self.client.read(name, data, slot)
+                summary = parse_summary(res.get("summary") or "") or {}
+                hit = {"text": res.get("text") or "", "summary": summary}
+                with self.store.lock:
+                    self.store.db.execute("insert or replace into doc_check values (?,?,?)",
+                                          (sha(data), json.dumps(hit, ensure_ascii=False),
+                                           datetime.now(timezone.utc).isoformat(timespec="seconds")))
+                    self.store.db.commit()
+            out = check(hit["text"], hit["summary"], expect)
+        # Договор (и скан, и фото): подпись и печать смотрит модель по самому файлу.
+        if expect == "contract" and out["ok"] and ext in SEAL_EXT and self.seal_client:
+            out["seal"] = self.start_seal(name, data)
+        return out

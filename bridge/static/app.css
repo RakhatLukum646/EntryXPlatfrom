@@ -988,3 +988,5 @@ body{display:flex;flex-direction:column;overflow:hidden}
 .fcard div{display:flex;flex-direction:column;gap:2px;padding:8px 12px;font-size:13px;color:var(--mut)}
 .fcard b{font-size:15px;color:var(--ink);font-weight:500}
 a.btn{text-decoration:none;color:var(--ink)}
+.fcard.mail .mail-b{white-space:pre-wrap;font-size:14px}
+.fcard.mail .doc-list{margin-top:4px}
