@@ -14,7 +14,7 @@ from push_dispatch import PushService
 
 PROCESS = {'roles': {'sales': {'person': 'Sales'}, 'lawyer': {'person': 'Lawyer'}, 'lead': {'person': 'Lead'}},
            'agents': {'manager': {'roles': ['sales']}, 'legal': {'roles': ['lawyer']}, 'boss': {'roles': ['lead']}},
-           'escalation': {'to': 'lead'}}
+           'escalation': {'to': 'lead'}, 'stages': [{'key':'SVERKA','label':'Сверка'}, {'key':'PODPIS','label':'Подпись и запуск'}]}
 
 
 class PushEventTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class PushEventTests(unittest.TestCase):
         self.process = Mock()
         self.process.lock = threading.RLock()
         self.process.db = sqlite3.connect(Path(self.temp.name) / 'bridge.db', check_same_thread=False)
-        self.process.db.executescript('CREATE TABLE event(id INTEGER PRIMARY KEY,deal_id TEXT,kind TEXT,text TEXT); CREATE TABLE task(id TEXT,deal_id TEXT,role TEXT);')
+        self.process.db.executescript('CREATE TABLE event(id INTEGER PRIMARY KEY,deal_id TEXT,kind TEXT,text TEXT); CREATE TABLE task(id TEXT,deal_id TEXT,role TEXT); CREATE TABLE deal(id TEXT PRIMARY KEY,stage TEXT);')
         self.source = EventSource(self.process, PROCESS)
         self.store = PushStore(Path(self.temp.name) / 'push.db')
         self.store.register('device', 'token', 'manager')
@@ -64,6 +64,30 @@ class PushEventTests(unittest.TestCase):
     def test_new_task_targets_only_its_role(self):
         self.insert()
         self.assertEqual(self.source.recipients(self.source.pending()[0]), {'manager': 'new'})
+
+    def test_push_keeps_stage_at_creation_even_after_deal_moves(self):
+        self.process.db.execute("INSERT INTO deal VALUES('deal','SVERKA')")
+        self.insert('task', 'Задача для Sales: Загрузить спецификацию')
+        self.process.db.execute("UPDATE deal SET stage='PODPIS' WHERE id='deal'")
+        self.process.db.commit()
+        event = self.source.pending()[0]
+        self.assertEqual(event['stage'], 'Сверка')
+        self.store.queue_event(event, self.source.recipients(event))
+        import json
+        payload = json.loads(self.store.claim()['payload'])
+        self.assertEqual(payload['body'], 'Загрузить спецификацию\nЭтап: Сверка')
+
+    def test_old_outbox_migration_preserves_queued_event_without_replaying_history(self):
+        self.process.db.execute("INSERT INTO deal VALUES('deal','SVERKA')")
+        self.insert()
+        event = self.source.pending()[0]
+        self.process.db.executescript('DROP TABLE push_event_outbox; CREATE TABLE push_event_outbox(event_id INTEGER PRIMARY KEY,created_at REAL NOT NULL);')
+        self.process.db.execute('INSERT INTO push_event_outbox VALUES(?,?)', (event['id'], event['created_at']))
+        self.process.db.commit()
+        migrated = EventSource(self.process, PROCESS).pending()
+        self.assertEqual(len(migrated), 1)
+        self.assertEqual(migrated[0]['id'], event['id'])
+        self.assertEqual(migrated[0]['stage'], 'Сверка')
 
     def test_problem_excludes_author_and_targets_involved_roles_and_lead(self):
         self.process.db.executemany('INSERT INTO task VALUES(?,?,?)', [('1', 'deal', 'sales'), ('2', 'deal', 'lawyer')])

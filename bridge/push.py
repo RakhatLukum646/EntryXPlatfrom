@@ -1,4 +1,4 @@
-"""Firebase Web Push adapter. CRM data remains behind the existing inbox API."""
+"""Firebase Web Push adapter with task text and stage in notification previews."""
 from __future__ import annotations
 
 import json
@@ -17,12 +17,9 @@ from push_store import PushStore
 from push_events import EventSource
 from push_dispatch import PushService, ExpiredToken
 from realtime import RealtimeHub
+from push_content import TITLES
 
 log = logging.getLogger('entryx.push')
-TITLES = {'test': 'EntryX: тестовое уведомление', 'new': 'EntryX: новая задача', 'today': 'EntryX: задача на сегодня',
-          'overdue': 'EntryX: задача просрочена', 'escalation': 'EntryX: требуется внимание',
-          'held': 'EntryX: сделка ожидает решения', 'problem': 'EntryX: возникла проблема',
-          'soon': 'EntryX: приближается срок', 'info': 'EntryX: обновление по сделке'}
 
 
 
@@ -41,10 +38,10 @@ class FirebaseSender:
     def send(self, token: str, payload: dict):
         m = self.messaging
         url = self.public_url + '/app?' + urlencode({'agent': payload['agent']}) + '#notif'
-        title = TITLES.get(payload['kind'], TITLES['info'])
-        # Lock-screen content deliberately omits deal names, documents and task bodies.
+        title = payload.get('title') or TITLES.get(payload['kind'], TITLES['info'])
+        body = payload.get('body') or 'Откройте уведомления EntryX, чтобы посмотреть подробности.'
         message = m.Message(token=token, data={**payload, 'url': url},
-            notification=m.Notification(title=title, body='Откройте уведомления EntryX, чтобы посмотреть подробности.'),
+            notification=m.Notification(title=title, body=body),
             webpush=m.WebpushConfig(headers={'TTL': '86400', 'Urgency': 'normal'},
                 notification=m.WebpushNotification(tag=payload['notification_id']),
                 fcm_options=m.WebpushFCMOptions(link=url)))

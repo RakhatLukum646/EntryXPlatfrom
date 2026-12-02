@@ -40,7 +40,10 @@ async function start() {
     if (received.size > 200) received.delete(received.values().next().value);
     if (!refreshTimer) refreshTimer = setTimeout(() => { refreshTimer = null; refreshInbox(); }, 100);
     const inChat = typeof S === 'object' && (S.scr === 'achat' || (['pchat', 'grp'].includes(S.scr) && S.pid === data.deal_id));
-    if (!inChat && typeof toast === 'function') toast('Новое уведомление EntryX');
+    if (!inChat && typeof toast === 'function') {
+      const text = [data.title, data.body].filter(Boolean).join(' — ') || 'Новое уведомление EntryX';
+      toast(text.replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c])));
+    }
     window.dispatchEvent(new CustomEvent('entryx:notification', { detail: { ...data, transport } }));
     return true;
   }

@@ -7,11 +7,13 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from push_content import notification_content
 
 
 def event_payload(event: dict, agent: str, kind: str) -> dict:
     key = hashlib.sha256(f"event:{event['id']}".encode()).hexdigest()
-    return {'agent': agent, 'kind': kind, 'deal_id': event['deal_id'], 'notification_id': key}
+    return {'agent': agent, 'kind': kind, 'deal_id': event['deal_id'], 'notification_id': key,
+            **notification_content(event, kind)}
 
 class PushStore:
     def __init__(self, path: Path):
@@ -83,7 +85,8 @@ class PushStore:
             if device['last_test'] > now - 60:
                 return 'limited'
             key = hashlib.sha256(f'test:{device_id}:{now}'.encode()).hexdigest()
-            payload = {'agent': agent, 'kind': 'test', 'deal_id': '', 'notification_id': key}
+            payload = {'agent': agent, 'kind': 'test', 'deal_id': '', 'notification_id': key,
+                       'title': 'EntryX: тестовое уведомление', 'body': 'Проверка доставки push-уведомлений.'}
             db.execute('INSERT INTO push_job(device_id,event_key,agent,payload,available_at) VALUES(?,?,?,?,?)',
                        (device_id, key, agent, json.dumps(payload), now))
             db.execute('UPDATE push_device SET last_test=? WHERE id=?', (now, device_id))
