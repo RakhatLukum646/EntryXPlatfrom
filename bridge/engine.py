@@ -115,15 +115,32 @@ def field_value(f: dict, value) -> str:
     return "" if value in (None, False) else str(value)
 
 
+def delivery_date(deal: dict) -> str:
+    """Срок поставки на объект: вписанный в сделку, а до этого — готовность плюс дорога (`transit_days`)."""
+    try:
+        if deal.get("readyDate"):
+            return calendar_date(str(deal["readyDate"]).split(",")[0].strip())
+        day = datetime.fromisoformat(calendar_date(str(deal.get("productionDue") or "").split(",")[0].strip()))
+    except ValueError:
+        return str(deal.get("readyDate") or "")
+    return (day + timedelta(days=PROCESS.get("transit_days", 0))).date().isoformat()
+
+
+def next_weekday(weekday: int, after):
+    """Ближайший такой день недели строго после `after`: в день запуска статус не спрашиваем."""
+    return after + timedelta(days=(weekday - after.weekday() - 1) % 7 + 1)
+
+
 def fill(text: str, deal: dict) -> str | None:
     """«{deal}: Данил, …» → «ЖК Атлант: Данил, …». Поля сделки — по имени. Нет значения — None.
 
     `{поле:first}` — только до первой запятой: «16 ноября, по письму завода» → «16 ноября».
     `{поле|текст}` — если поле пустое, подставить текст (тогда None не будет).
     """
-    values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip()}
+    values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal)}
     missing = False
-    text = CONDITION.sub(lambda m: m.group(2) if deal.get(m.group(1)) else m.group(3), text or "")
+    text = CONDITION.sub(lambda m: m.group(2) if values.get(m.group(1), deal.get(m.group(1))) else m.group(3),
+                         text or "")
 
     def sub(m: re.Match) -> str:
         nonlocal missing
@@ -513,6 +530,8 @@ class Engine:
     def available_on(step: dict, deal: dict):
         if step.get('_test_opened_on'):
             return datetime.fromisoformat(step['_test_opened_on']).date()
+        if step.get('_on'):  # дата самой задачи (еженедельный запрос статуса), не поле сделки
+            return datetime.fromisoformat(step['_on']).date()
         value = deal.get(step.get("available_field"))
         if not value:
             return None
@@ -526,6 +545,8 @@ class Engine:
         """Срок задачи по дате из сделки (`due_field` ± `due_offset`), 18:00 по Астане."""
         if step.get('_test_opened_on'):
             return datetime.fromisoformat(step['_test_opened_on']).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
+        if step.get('_on'):
+            return datetime.fromisoformat(step['_on']).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
         value = deal.get(step.get("due_field"))
         if not value:
             return None
@@ -600,6 +621,88 @@ class Engine:
             self.try_advance(deal, stage_key)
         else:
             self.heal(deal, stage_key, wave)
+        self.repeat_weekly(deal)
+
+    # --- этап по дате и еженедельные задачи ----------------------------------
+    @staticmethod
+    def leave_date(deal: dict, stage_key: str):
+        """С какого дня бот переводит сделку с этапа (`leave_on`). None — даты в сделке нет."""
+        rule = STAGES.get(stage_key, {}).get("leave_on")
+        if not rule:
+            return None
+        try:
+            day = datetime.fromisoformat(calendar_date(str(deal.get(rule["field"]) or "").split(",")[0].strip()))
+        except ValueError:
+            return None
+        return day.date() + timedelta(days=rule.get("offset", 0))
+
+    def waits(self, deal: dict, stage_key: str) -> bool:
+        """Все задачи этапа закрыты, но переводить сделку рано."""
+        rule = STAGES[stage_key].get("leave_on")
+        if not rule:
+            return False
+        day = self.leave_date(deal, stage_key)
+        if day:
+            return datetime.now(BUSINESS_TZ).date() < day
+        made = self.store.tasks_after(deal["id"], stage_key, 0, self.store.stage_since(deal["id"]))
+        return not any(s.get("id") == rule["answer"] and s["_done"] for s in made)
+
+    def schedule_weekly(self, step: dict, deal: dict) -> dict | None:
+        """Дата еженедельной задачи. None — до перевода сделки такого дня уже не будет."""
+        today = datetime.now(BUSINESS_TZ).date()
+        day = next_weekday(step["weekly"], today)
+        stage_key = deal.get("stage")
+        leave = self.leave_date(deal, stage_key)
+        if leave and day >= leave:
+            return None
+        return {**step, "_on": day.isoformat()}
+
+    @staticmethod
+    def weekly_chains() -> dict[str, set[str]]:
+        """Еженедельный шаг → карточки его цепочки."""
+        return {s["id"]: {x.get("id") for x in process_steps(s)}
+                for st in STAGES.values() for w in st.get("waves", []) for s in w if "weekly" in s}
+
+    def repeat_weekly(self, deal: dict) -> None:
+        """Статус спрошен, а сделка всё ещё на этапе — ставим тот же вопрос на следующую неделю.
+        Сделка ушла с этапа — неотвеченные еженедельные вопросы закрываем."""
+        stage_key = deal.get("stage")
+        # `deal` мог устареть: пока шла обработка, бот перевёл сделку дальше (это уже обработано при переводе).
+        if stage_key not in STAGES or self.store.deal(deal["id"])[0] != stage_key:
+            return
+        rows = self.store.db.execute(
+            "select id, stage, spec, done from task where deal_id=? order by rowid", (deal["id"],)).fetchall()
+        specs = [(task_id, stage, json.loads(spec or "{}"), done) for task_id, stage, spec, done in rows]
+        chains = self.weekly_chains()
+        for ids in chains.values():
+            own = [t for t in specs if t[2].get("id") in ids]
+            for task_id, stage, step, done in own:
+                if not done and stage != stage_key:
+                    self.close_unasked(deal, task_id, stage_key)
+        if STAGES[stage_key].get("service"):
+            return
+        wave = self.store.deal(deal["id"])[1]
+        since = self.store.stage_since(deal["id"])
+        for number, steps in enumerate(STAGES[stage_key].get("waves", [])):
+            for step in steps:
+                if "weekly" not in step or not self.needed(deal, step):
+                    continue
+                made = self.store.tasks_after(deal["id"], stage_key, number, since)
+                made = [s for s in made if s.get("id") in chains[step["id"]]]
+                busy = any(not t[3] and t[1] == stage_key and t[2].get("id") in chains[step["id"]] for t in specs)
+                # Первую задачу ставит волна; здесь только повтор после ответа (или когда перенесли срок).
+                answered = any(s["_done"] for s in made) or wave > number
+                if not busy and answered:
+                    self.create_tasks(deal, STAGES[stage_key], number, [step])
+
+    def close_unasked(self, deal: dict, task_id: str, stage_key: str) -> None:
+        task = self.crm.get("tasks", task_id) or {}
+        label = STAGES[stage_key]["label"]
+        if task.get("id"):
+            body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
+            self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {
+                "markdown": body + f"\n\n**Закрыта ботом:** сделка уже на этапе «{label}»."}})
+        self.store.drop(task_id)
 
     def drop_stale(self, deal: dict, stage_key: str) -> None:
         """Сделку перевели в CRM вручную через этапы: блокирующие задачи прежних этапов уже ничего не держат.
@@ -742,10 +845,14 @@ class Engine:
             return {"nowOn": "Всё сделано", "nextStep": "", "processStatus": "Оплачено"}
         if stage.get("service"):
             return {"nowOn": "", "nextStep": "", "processStatus": stage["label"]}
+        waiting = ""
+        if not people and deal is not None and (day := self.leave_date(deal, stage_key)) \
+                and day > datetime.now(BUSINESS_TZ).date():
+            waiting = f"Ждём до {day.strftime('%d.%m')}: завод делает двери"
         if held:
             now_on = f"Стоит: {held}"
         else:
-            now_on = people or "Бот переводит дальше"
+            now_on = people or waiting or "Бот переводит дальше"
         nxt = [f"{PROCESS['roles'][s['role']]['person']} ({s['card']})"
                for w in stage.get("waves", [])[wave + 1:] for s in w if s.get("blocking", True)]
         nxt_stage = STAGES[stage["next"]]["label"] if stage.get("next") else ""
@@ -784,6 +891,8 @@ class Engine:
                 self.store.set_deal(deal["id"], stage_key, wave, held=gate["message"])
                 self.store.log(deal["id"], "held", f"Стоит: {gate['message']}")
             return
+        if self.waits(deal, stage_key):
+            return  # ждём даты (`leave_on`): следующий опрос повторит попытку
         while nxt and not self.needed(deal, STAGES[nxt]):
             nxt = STAGES[nxt].get("next")
         log.info("deal %s: advance %s -> %s", deal.get("name"), stage_key, nxt)
@@ -791,6 +900,7 @@ class Engine:
         self.store.log(deal["id"], "stage", f"Бот перевёл сделку: «{stage['label']}» → «{STAGES[nxt]['label']}»")
         deal = {**deal, "stage": nxt}
         self.open_wave(deal, nxt, 0)
+        self.repeat_weekly(deal)
 
     def upgrade(self) -> int:
         """Сделки, начатые до переноса шагов на новые карточки, — на новый флоу.
@@ -803,8 +913,13 @@ class Engine:
             "select id, deal_id, stage, wave, role, card, blocking, spec from task where done=0").fetchall()
         groups: dict[tuple, list[str]] = {}
         refreshed = 0
-        for task_id, deal_id, stage_key, wave, role, card, _, spec in rows:
+        weekly = {i for ids in self.weekly_chains().values() for i in ids}
+        for task_id, deal_id, stage_key, wave, role, card, blocking, spec in rows:
             step = json.loads(spec) if spec else {}
+            if blocking and step.get("id") in weekly and not step.get("branch"):
+                # Запрос статуса раньше держал этап сам; теперь этап держит дата (`leave_on`).
+                self.store.db.execute("update task set blocking=0 where id=?", (task_id,))
+                refreshed += 1
             if (role, card, stage_key) == ("manager", "1б", "DOGOVOR") and not step.get("branch") and step.get("blocking", True):
                 # Счёт на аванс раньше держал договор, и «Сверка» ждала его: открытые задачи делаем параллельными.
                 step = {**step, "blocking": False}
@@ -812,8 +927,8 @@ class Engine:
                                       (json.dumps(step, ensure_ascii=False), task_id))
                 refreshed += 1
             current = STEP_CATALOG.get("5/2" if step.get("id") == "5/3" else step.get("id"))
-            if current and step.get('_test_opened_on'):
-                current = {**current, '_test_opened_on': step['_test_opened_on']}
+            if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
+                current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on') if step.get(k)}}
             if current and current != step and not step.get("branch"):
                 # Refresh open cards in place, including their remaining chains. Completed history stays intact.
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(current, ensure_ascii=False), task_id))
@@ -879,9 +994,18 @@ class Engine:
             for step, draft in zip(role_steps, drafts):
                 self._create_task(deal, stage, wave, step, draft)
 
-    def _create_task(self, deal: dict, stage: dict, wave: int, step: dict, draft: dict, extra: str = "") -> str:
+    def _create_task(self, deal: dict, stage: dict, wave: int, step: dict, draft: dict,
+                     extra: str = "") -> str | None:
         if not deal or not deal.get("id"):
             raise TaskUnavailableError("Связанная сделка удалена или больше не доступна в CRM.")
+        if "weekly" in step and "_on" not in step:
+            step = self.schedule_weekly(step, {**deal, "stage": stage["key"]})
+            if not step:
+                return None
+            if not deal.get("orderNumber") and (number := self.found(deal).get("orderNumber")):
+                self.crm.update("opportunities", deal["id"], {"orderNumber": number})
+                deal = {**deal, "orderNumber": number}
+                draft = Agents._template(step, deal)
         role = PROCESS["roles"][step["role"]]
         opts = options_of(step)
         if len(opts) > 1:
@@ -921,8 +1045,10 @@ class Engine:
         """Чем заполнить пустые поля карточки (`autofill: logistics`) из сделки и её документов."""
         if step.get("autofill") != "logistics":
             return {}
-        found = logistics.defaults(deal, lambda kind: self.doc_text(deal.get("id"), kind) if self.doc_text else "")
-        return {k: v for k, v in found.items() if not deal.get(k)}
+        return {k: v for k, v in self.found(deal).items() if not deal.get(k)}
+
+    def found(self, deal: dict) -> dict:
+        return logistics.defaults(deal, lambda kind: self.doc_text(deal.get("id"), kind) if self.doc_text else "")
 
     # --- ответы на задачу: варианты, проблемные ветки -------------------------
     def answer(self, task_id: str, idx: int, checks: list[str] | None = None, fields: dict | None = None,
@@ -1092,6 +1218,8 @@ class Engine:
         if opt.get("keep") or opt.get("back") or opt.get("stage"):
             return ""
         nxt = chain_next(step)
+        if step.get("id") in self.weekly_answers() and not opt.get("then"):
+            return self.next_status(deal)
         if nxt and not self.available(nxt, deal):
             return (f"Следующий шаг: {nxt.get('title') or nxt.get('task')} — "
                     f"{self.available_on(nxt, deal).strftime('%d.%m.%Y')}. Задача появится на «Сегодня».")
@@ -1103,6 +1231,24 @@ class Engine:
                 names.append(f"{title[:1].lower() + title[1:]} — {PROCESS['roles'][s['role']]['person']}")
             return "Следующий шаг: " + "; ".join(names) + "."
         return forecast if step.get("blocking", True) and forecast.startswith(("Карточка", "На этом шаге", "Бот ")) else ""
+
+    @staticmethod
+    def weekly_answers() -> set[str]:
+        return {st["leave_on"]["answer"] for st in STAGES.values() if st.get("leave_on")}
+
+    def next_status(self, deal: dict) -> str:
+        """Что после ответа о статусе: вопрос в следующую среду или перевод этапа по дате."""
+        stage_key = deal.get("stage")
+        stage = STAGES.get(stage_key, {})
+        step = next((s for w in stage.get("waves", []) for s in w if "weekly" in s), None)
+        leave = self.leave_date(deal, stage_key)
+        if not step or not leave or leave <= datetime.now(BUSINESS_TZ).date():
+            return ""
+        if scheduled := self.schedule_weekly(step, deal):
+            day = datetime.fromisoformat(scheduled["_on"])
+            return f"Следующий шаг: снова спросить завод — {day.strftime('%d.%m.%Y')}. Задача появится на «Сегодня»."
+        return (f"Сделка перейдёт на этап «{STAGES[stage['next']]['label']}» {leave.strftime('%d.%m.%Y')}: "
+                "тогда придут задачи по отгрузке.")
 
     def doc_path(self, deal_id: str, kind: str, files_dir: Path | None) -> Path | None:
         """Файл последней версии документа этого вида в сделке."""
@@ -1252,6 +1398,8 @@ class Engine:
         gate = stage.get("gate")
         if gate and self.flag(deal, gate.get("when")) and not self.flag(deal, gate["flag"]):
             return f"Шаг закрыт, но сделка встанет: {gate['message']}."
+        if (day := self.leave_date(deal, stage_key)) and day > datetime.now(BUSINESS_TZ).date():
+            return f"Сделка останется на этапе «{stage['label']}» до {day.strftime('%d.%m.%Y')}."
         nxt = stage.get("next")
         while nxt and not self.needed(deal, STAGES[nxt]):
             nxt = STAGES[nxt].get("next")

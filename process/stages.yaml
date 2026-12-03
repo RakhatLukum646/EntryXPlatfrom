@@ -153,6 +153,10 @@ phases:
 # Суммы: в текстах бота и карточках — «2 400 000», в сделке хранится число.
 money_fields: [transportCost, loadersCost, factoryAdvanceSum]
 
+# Дорога от завода до объекта, дней (эталон ЖК «Атлант»: отгрузка 16-го, приёмка 23-го). Пока дату доставки
+# не вписали на границе, срок поставки на объект бот считает от готовности.
+transit_days: 7
+
 # Пояснения под статусами в группе проекта (тексты прототипа). Ключ — запись «group» из шага.
 # Каждый элемент списка — своя строка; строка с пустым полем сделки не показывается.
 group_texts:
@@ -395,13 +399,18 @@ stages:
   - key: IZGOTOVLENIE
     label: "На изготовлении"
     next: PODGOTOVKA
+    # Этап держится, пока завод делает двери: бот переводит сделку за 10 дней до готовности, а до этого
+    # каждую среду спрашивает статус (`weekly`). Без даты готовности — после первого ответа о статусе.
+    leave_on: {field: productionDue, offset: -10, answer: "2/2"}
     waves:
       - - role: yulia
           card: "2"
           id: "2/1"
           head: "Шаг 2 · Производство"
+          weekly: 2  # день недели: 0 — понедельник, 2 — среда
+          blocking: false
           title: "Запросить у завода статус заказа"
-          ask: "{deal}: Юль, уточни у завода, в работе ли заказ. Срок производства{productionDue? до :}{productionDue:first|} в силе?"
+          ask: "{deal}: Юль, уточни у завода, в работе ли заказ{orderNumber? :}{orderNumber|}. Срок производства{productionDue? до :}{productionDue:first|} в силе?"
           options: [{label: "Отправлено", reply: "Отмечено."}]
           chain:
             - id: "2/2"
@@ -584,17 +593,25 @@ stages:
         head: Шаг 2.2 · Готовность объекта
         due_days: 1
         title: Подтвердить деньги и готовность объекта
-        ask: '{deal}: Данил, отгрузка {productionDue:first|скоро}. Спроси снабженца и начальника участка и отметь, что они ответили.'
+        ask: '{deal}: Данил, отгрузка {productionDue:first|скоро}{deliveryDate?, доставка на объект :}{deliveryDate|}{doorsCount?, дверей — :}{doorsCount|}. Спроси снабженца и начальника участка и отметь, что они ответили.'
+        autofill: logistics  # груз и «откуда» для справки, пока заявку ещё не отправляли
         info:
+        - label: Срок поставки на объект (план)
+          value: '{deliveryDate}'
+        - label: Отгрузка с завода
+          value: '{productionDue:first}'
+        - label: Дверей
+          value: '{doorsCount}'
         - label: Груз
           value: '{cargoDescription}'
         - label: Направление
-          value: '{transportRoute}'
+          value: '{pickupAddress} → {objectAddress}'
         - label: Доставка, ₸
           value: '{transportCost}'
         checks:
         - Стоим в плане финансирования
-        - Примут двери к дате поставки
+        - t: Примут двери к {deliveryDate}
+          alt: Примут двери к дате поставки
         - Есть место хранения и поддоны
         - Проезд для фуры открыт
         options:

@@ -85,6 +85,9 @@ def turn_line(views: ChatViews, deal: dict, roles: list[str] | None = None) -> s
         "select id, role, card from task where deal_id=? and done=0 and blocking=1 and stage=?", (deal["id"], key)
     ).fetchall()
     if not rows:
+        day = views.engine.leave_date(deal, key)
+        if day and day > datetime.now(BUSINESS_TZ).date():
+            return f"Завод делает двери: следующий этап с {day.strftime('%d.%m')}"
         return "Бот переводит сделку дальше" if key in STAGES and STAGES[key].get("next") else ""
     own = [r for r in rows if r[1] in (roles or [])]
     if own:
@@ -163,6 +166,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         if o.get("sign"):
             signed |= store.signed(row[1], o["sign"])
     suggested = views.engine.suggested(step, deal)
+    shown = {**deal, **suggested}  # в справке карточки — и то, что бот подставил
     return {
         "v5": True,
         "service": card_service(views.pto, row[0], step, deal),
@@ -181,7 +185,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
         # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
         "info": [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
-                 if (v := fill(i["value"], deal))] + pto_info(views.pto, step, deal.get("id") or row[1]),
+                 if (v := fill(i["value"], shown))] + pto_info(views.pto, step, deal.get("id") or row[1]),
         "mail": mail_preview(store, step, deal, row),
         "crew_history": bool(step.get("crew_history")),
         "crews": crew_options(deal, views.crm.list("opportunities")) if step.get("crew_history") else [],

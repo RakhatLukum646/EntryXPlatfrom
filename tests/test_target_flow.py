@@ -496,6 +496,83 @@ class TargetFlowTests(unittest.TestCase):
         self.engine.refresh_due(self.crm.get("opportunities", "project1"))
         self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith("2099-02-19T18:00"))
 
+    def open_screen(self, screen):
+        return [r for r in self.open_rows() if step_of(r).get("id") == screen]
+
+    def start_production(self, due_in):
+        due = "" if due_in is None else (datetime.now(BUSINESS_TZ).date() + timedelta(days=due_in)).isoformat()
+        self.crm.update("opportunities", "project1", {"stage": "IZGOTOVLENIE", "productionDue": due, "readyDate": ""})
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+
+    def test_factory_status_is_asked_every_wednesday_until_the_deal_moves_on(self):
+        today = datetime.now(BUSINESS_TZ).date()
+        self.start_production(60)
+        deal = lambda: self.crm.get("opportunities", "project1")
+        [row] = self.open_screen("2/1")
+        first = self.engine.available_on(step_of(row), deal())
+        self.assertEqual(first.weekday(), 2)
+        self.assertTrue(today < first <= today + timedelta(days=7), "в день запуска не спрашиваем")
+        self.assertFalse(self.engine.available(step_of(row), deal()))
+        for _ in range(2):  # следующие опросы ничего не добавляют и этап не двигают
+            self.engine.on_deal(deal())
+        self.assertEqual(len(self.open_screen("2/1")), 1)
+        self.assertEqual(deal()["stage"], "IZGOTOVLENIE")
+        self.assertIn("завод делает двери", self.engine.crm_fields("project1", deal())["nowOn"])
+        self.engine.open_today(row[0])
+        self.answer(self.find("2/1"))
+        result = self.answer(self.find("2/2"))
+        self.assertIn("снова спросить завод", result["reply"])
+        self.engine.on_deal(deal())
+        self.assertEqual(len(self.open_screen("2/1")), 1)
+        self.assertEqual(self.open_screen("2/2"), [])
+        self.assertEqual(deal()["stage"], "IZGOTOVLENIE")
+        # Подошёл срок: этап меняется, неотвеченный вопрос закрыт, монтаж идёт дальше.
+        asked = self.open_screen("2/1")[0]
+        self.crm.update("opportunities", "project1", {"productionDue": (today + timedelta(days=10)).isoformat()})
+        for _ in range(2):
+            self.engine.on_deal(deal())
+        self.assertEqual(deal()["stage"], "PODGOTOVKA")
+        self.assertEqual(self.open_screen("2/1"), [])
+        self.assertEqual(self.crm.get("tasks", asked[0])["status"], "DONE")
+        self.assertEqual(len(self.open_screen("2.2/1")), 1)
+        self.assertEqual(len(self.open_screen("2.1/2")), 1)
+
+    def test_restart_keeps_the_schedule_and_unblocks_old_status_tasks(self):
+        self.start_production(60)
+        [row] = self.open_screen("2/1")
+        on = step_of(row)["_on"]
+        old = {k: v for k, v in step_of(row).items() if k != "weekly"}
+        self.store.db.execute("update task set blocking=1, spec=? where id=?", (json.dumps({**old, "blocking": True}), row[0]))
+        self.engine.upgrade()
+        [row] = self.open_screen("2/1")
+        self.assertEqual((step_of(row)["_on"], row[6]), (on, 0))
+        self.assertEqual(self.engine.upgrade(), 0)
+
+    def test_without_ready_date_the_deal_moves_after_the_first_status(self):
+        self.start_production(None)
+        [row] = self.open_screen("2/1")
+        self.engine.open_today(row[0])
+        self.answer(self.find("2/1"))
+        self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "IZGOTOVLENIE")
+        self.answer(self.find("2/2"))
+        self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "PODGOTOVKA")
+        self.assertEqual(self.open_screen("2/1"), [])
+
+    def test_manager_sees_delivery_date_and_door_count(self):
+        self.crm.update("opportunities", "project1", {"doorsCount": "120", "factory": "Белгород",
+                                                     "productionDue": "2099-12-01", "readyDate": ""})
+        row = self.start("2.2/1", stage="PODGOTOVKA")
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertIn("Примут двери к 8 декабря 2099", card["checks"])
+        self.assertIn("дверей — 120", card["ask"])
+        info = {i["label"]: i["value"] for i in card["info"]}
+        self.assertEqual(info["Срок поставки на объект (план)"], "8 декабря 2099")
+        self.assertEqual(info["Дверей"], "120")
+        self.assertIn("120 дверей", info["Груз"])
+        self.crm.update("opportunities", "project1", {"readyDate": "2099-12-20"})
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertIn("Примут двери к 20 декабря 2099", card["checks"])
+
     def test_complete_flow_with_and_without_factory_advance(self):
         for advance in (False, True):
             with self.subTest(advance=advance):
@@ -516,7 +593,7 @@ class TargetFlowTests(unittest.TestCase):
                     self.answer(row, int(advance) if screen == "1/17" else 0,
                                 {"needCustomerAdvance": "Не нужен"} if screen == "1/1" else None)
                 self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "OPLACHENO")
-                self.assertEqual(len(visited), 83 if advance else 78)
+                self.assertEqual(len(visited), 81 if advance else 76)
                 self.assertEqual(len(self.open_rows()), 0)
                 dropped = self.store.db.execute("select count(*) from task where done=2").fetchone()[0]
                 self.assertEqual(dropped, 0, "the bot closed a task without an answer")
