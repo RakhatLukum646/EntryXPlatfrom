@@ -214,7 +214,18 @@ def fmt(n) -> str:
     return f"{n:,.0f}".replace(",", " ") if isinstance(n, (int, float)) else str(n)
 
 
-def check(text: str, summary: dict | None, expect: str | None) -> dict:
+def prepay_facts(text: str, signed: date) -> dict:
+    """Договор на монтаж от заказчика: до какой даты обещана предоплата (если в договоре есть срок)."""
+    due = contract_facts(text, signed)["prefill"].get("customerAdvanceDue")
+    if not due:
+        ask = "Срок предоплаты в договоре не нашёл: когда заказчик обещал оплатить?"
+        return {"ok": True, "found": "contract", "facts": [], "prefill": {}, "ask": [ask], "message": "Договор выбран."}
+    message = f"Предоплата по договору до {date.fromisoformat(due).strftime('%d.%m.%Y')}"
+    return {"ok": True, "found": "contract", "facts": [message], "prefill": {"montPrepayDue": due}, "ask": [],
+            "message": message}
+
+
+def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -> dict:
     """Что за документ и подходит ли он слоту. ok=False — карточка не примет файл и покажет `message`."""
     summary = summary or {}
     # pdf отдаёт «;» греческим знаком вопроса (U+037E) — выглядит так же, а регулярки его не видят.
@@ -225,6 +236,8 @@ def check(text: str, summary: dict | None, expect: str | None) -> dict:
     found = classify(text, summary)
     m = meta(text)
     signed = parse_day(*m["date"].split(".")) if m.get("date") else None
+    if slot == "mont_contract_signed":
+        return prepay_facts(text, signed or date.today())
     out = {"ok": True, "found": found, "facts": [], "prefill": {}, "ask": []}
     if expect and found != expect:
         guess = f": похоже, это {NAMES[found]}" if found != "other" else ""
@@ -397,7 +410,7 @@ class Checker:
                                           (sha(data), json.dumps(hit, ensure_ascii=False),
                                            datetime.now(timezone.utc).isoformat(timespec="seconds")))
                     self.store.db.commit()
-            out = check(hit["text"], hit["summary"], expect)
+            out = check(hit["text"], hit["summary"], expect, slot)
         # Договор (и скан, и фото): подпись и печать смотрит модель по самому файлу.
         if expect == "contract" and out["ok"] and ext in SEAL_EXT and self.seal_client:
             out["seal"] = self.start_seal(name, data)

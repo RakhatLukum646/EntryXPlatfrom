@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from chat_views import CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, ChatViews, clean_title
 from engine import BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_value, upload_kinds, fill, options_of, step_of
-from pto import card_service
+from pto import card_service, launch_link
 
 COLORS = ["#2457D6", "#7C3AED", "#0E7490", "#15803D", "#B45309", "#BE185D", "#4338CA", "#16181D"]
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -132,12 +132,21 @@ def crew_options(deal: dict, history: list[dict]) -> list[dict]:
         if previous.get("id") == deal.get("id") or previous.get("stage") != "OPLACHENO" or not name or size <= 0 or rate <= 0:
             continue
         candidates.append({"name": name, "volume": previous["brigadeVolume"], "rate": previous["brigadeRate"],
+                           "doors": str(deal.get("doorsCount") or ""),  # объём — из спецификации этой сделки
                            "project": short_name(previous.get("name")), "distance": abs(size - volume) if volume else 0})
     candidates.sort(key=lambda c: (c["distance"], c["name"]))
     unique = {}
     for candidate in candidates:
         unique.setdefault(candidate["name"].casefold(), candidate)
     return list(unique.values())[:3]
+
+
+def pto_info(pto, step: dict, deal_id: str) -> list[dict]:
+    """Ссылка на СмартПТО в карточке (`pto_link: true`): запуск этой сделки, а если его нет — сам сервис."""
+    if not step.get("pto_link"):
+        return []
+    url = (launch_link(pto.launch_of(deal_id)) if pto else "") or PROCESS.get("pto_url") or ""
+    return [{"label": "СмартПТО", "value": url, "link": True}] if url else []
 
 
 def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
@@ -170,7 +179,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
         # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
         "info": [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
-                 if (v := fill(i["value"], deal))],
+                 if (v := fill(i["value"], deal))] + pto_info(views.pto, step, deal.get("id") or row[1]),
         "mail": mail_preview(store, step, deal, row),
         "crew_history": bool(step.get("crew_history")),
         "crews": crew_options(deal, views.crm.list("opportunities")) if step.get("crew_history") else [],

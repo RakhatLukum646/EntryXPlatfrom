@@ -258,8 +258,8 @@ class ChatViews:
             out.append(f"Открыл задачу: **{PROCESS['roles'][b['role']]['person']}** ({b['card']}) — {first[:1].lower() + first[1:]}.")
         if opt.get("stage"):
             out.append(f"Сделка переведена в «{STAGES[opt['stage']]['label']}». Новые задачи по ней не создаются.")
-        if res["forecast"]:
-            out.append(res["forecast"])
+        if res.get("next") or res["forecast"]:
+            out.append(res.get("next") or res["forecast"])
         out.append("\n" + self.menu(agent))
         return "\n".join(out)
 

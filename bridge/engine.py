@@ -461,6 +461,18 @@ def step_of(row: tuple) -> dict | None:
     return None
 
 
+def rework_step(row_step: dict, back: dict, who: str, reason: str) -> dict:
+    """Согласующий вернул документ: задача «исправить и загрузить» с той же цепочкой — согласование идёт заново."""
+    source = STEP_CATALOG[back["to"]]
+    kind = upload_kinds(options_of(source)[0])[0]
+    person = PROCESS["roles"][source["role"]]["person"]
+    why = re.sub(r"[{}]", "", reason or "").strip()  # фигурные скобки fill() принял бы за поле сделки
+    ask = (f"{{deal}}: {person}, замечания ({who}): «{why}». Исправь и загрузи новую версию. "
+           f"Согласование пойдёт заново: {back['order']}.")
+    return {**source, "title": back["title"], "task": back["title"], "ask": ask, "checks": [], "docs": [kind],
+            "open": "Открыть", "due_days": 1, "branch": "rework"}
+
+
 class Engine:
     before_apply = None  # проверка перед ответом на задачу (подключает сервис ПТО)
     mailer = None  # письма заводу с почты бота (mailer.Mailer), кнопка с `mail: true`
@@ -932,7 +944,8 @@ class Engine:
         if opt.get("mail") and not self.mailer:
             raise ValueError("Почта бота не подключена. Отправьте письмо сами и нажмите «Внести вручную».")
         if opt.get("registry") and not self.registry:
-            raise ValueError("Реестр платежей не подключён. Поставьте счёт сами и нажмите «Уже в реестре».")
+            manual = "Внесено вручную" if opt["registry"] == "smr" else "Уже в реестре"
+            raise ValueError(f"Реестр не подключён. Внесите сами и нажмите «{manual}».")
         for f in step.get("fields") or []:
             value = values.get(f["key"])
             if not value or not opt.get("save"):
@@ -971,7 +984,8 @@ class Engine:
             deal = {**deal, **stored}
         self.store.set_draft(task_id, None)
         if opt.get("stamp"):  # дата нажатия (плюс `stamp_days` дней из сделки) — в поле сделки
-            days = str(deal.get(opt.get("stamp_days")) or "").strip() if opt.get("stamp_days") else "0"
+            days = str(deal.get(opt.get("stamp_days")) or "").strip() if opt.get("stamp_days") else \
+                str(opt.get("stamp_in", 0))
             if days.isdigit():  # срок в договоре не указан — дату вписывает человек
                 day = (datetime.now(BUSINESS_TZ).date() + timedelta(days=int(days))).isoformat()
                 self.crm.update("opportunities", deal_id, {opt["stamp"]: day})
@@ -984,7 +998,17 @@ class Engine:
             self.mailer.send(str(deal.get(mail.get("to")) or ""), fill(mail.get("subject") or "", values_) or "",
                              fill(mail.get("body") or "", values_) or "", paths)
             self.store.log(deal_id, "mail", f"Письмо «{fill(mail.get('subject') or '', values_)}» → {deal.get(mail.get('to'))}")
-        if opt.get("registry"):
+        registry_link = ""
+        if opt.get("registry") == "smr":
+            contract = self.store.docs(deal_id, "smr_contract")
+            registry_link = self.registry.add({
+                "service": "Договор СМР с бригадой", "supplier": deal.get("brigadeName") or "",
+                "description": f"{fill('{deal}', deal)}: монтаж" + (f" ({contract[-1]['name']})" if contract else ""),
+                "due": "", "amount": deal.get("brigadeRate") or "", "currency": "KZT",
+                "comment": f"Поставил бот по задаче {person}" + (
+                    f". Договор: {public_url}/files/{contract[-1]['id']}" if contract else ""),
+            })
+        elif opt.get("registry"):
             invoice = self.store.docs(deal_id, "factory_invoice")
             link = self.registry.add({
                 "service": "Аванс заводу", "supplier": deal.get("factory") or "",
@@ -1015,9 +1039,11 @@ class Engine:
             lines.append(f"**Подписал(а):** {PROCESS['roles'][role]['person']}")
         res = self.apply_option(task_id, idx, reason, "\n\n".join(lines))
         reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
-        nxt = chain_next(step)
-        if nxt and not opt.get("keep") and not self.available(nxt, deal):
-            reply += f" Следующий шаг: {nxt['title']} — {self.available_on(nxt, deal).strftime('%d.%m.%Y')}. Задача появится на «Сегодня»."
+        if registry_link:
+            reply += f" Строка: {registry_link}"
+        following = self.next_line(step, opt, deal, res.get("forecast") or "")
+        if following:
+            reply = f"{reply} {following}".strip()
         if not reply and opt.get("then") in PROCESS.get("branches", {}):
             # Проблемная кнопка без своего текста: человек видит, кому ушла задача, а не пустой ответ.
             br = PROCESS["branches"][opt["then"]]
@@ -1029,7 +1055,24 @@ class Engine:
             data["snapshot"] = {k: deal[k] for k in ["name", *PROCESS["fields"]] if deal.get(k)}
         if not res.get("kept"):
             self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
-        return {**res, "reply": reply, "files": saved, "fields": data["fields"]}
+        return {**res, "reply": reply, "files": saved, "fields": data["fields"], "next": following}
+
+    def next_line(self, step: dict, opt: dict, deal: dict, forecast: str) -> str:
+        """«Следующий шаг: …» в конце действия, если дальше ждём человека или дату (замечание босса)."""
+        if opt.get("keep") or opt.get("back") or opt.get("stage"):
+            return ""
+        nxt = chain_next(step)
+        if nxt and not self.available(nxt, deal):
+            return (f"Следующий шаг: {nxt.get('title') or nxt.get('task')} — "
+                    f"{self.available_on(nxt, deal).strftime('%d.%m.%Y')}. Задача появится на «Сегодня».")
+        items = [s for s in ([nxt] if nxt else []) + spawned(step) if self.needed(deal, s)]
+        if items:
+            names = []
+            for s in items:
+                title = (s.get("title") or s.get("task") or "").split(".")[0]
+                names.append(f"{title[:1].lower() + title[1:]} — {PROCESS['roles'][s['role']]['person']}")
+            return "Следующий шаг: " + "; ".join(names) + "."
+        return forecast if step.get("blocking", True) and forecast.startswith(("Карточка", "На этом шаге", "Бот ")) else ""
 
     def doc_path(self, deal_id: str, kind: str, files_dir: Path | None) -> Path | None:
         """Файл последней версии документа этого вида в сделке."""
@@ -1122,8 +1165,12 @@ class Engine:
             branch = {**BRANCHES[opt["then"]], "branch": opt["then"]}
             self._create_task(deal, STAGES[cur_stage], cur_wave, branch, Agents._template(branch),
                               f"**Откуда задача:** {note}\n\n")
+        if opt.get("back") and stage_key in STAGES:
+            branch = rework_step(step_of(row), opt["back"], person, reason or "")
+            self._create_task(deal, STAGES[stage_key], wave, branch, Agents._template(branch, deal),
+                              f"**Откуда задача:** {note}\n\n")
         # Прогноз считаем до закрытия задачи в CRM: потом её подхватит опрос и откроет следующий шаг.
-        forecast = "" if opt.get("stage") else self.forecast(deal, stage_key, wave, task_id)
+        forecast = "" if opt.get("stage") or opt.get("back") else self.forecast(deal, stage_key, wave, task_id)
         body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
         body += f"\n\n**Ответ:** {opt['label']}" + (f"  \n**Причина:** {reason}" if reason else "")
         if note_md:
@@ -1133,6 +1180,8 @@ class Engine:
             self.crm.update("tasks", task_id, {"bodyV2": {"markdown": body}})
             return {"option": opt, "person": person, "title": task.get("title"), "branch": None, "deal": deal,
                     "stage": stage_key, "wave": wave, "card": card, "forecast": "", "kept": True}
+        if opt.get("back"):
+            self.store.drop(task_id)  # done=2: это не согласование, цепочку от этой задачи не продолжаем
         self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {"markdown": body}})
         if opt.get("stage"):
             self.move(deal, opt["stage"], note)

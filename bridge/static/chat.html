@@ -461,8 +461,8 @@ function v5HTML(t) {
   if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
   if (t.type === "letter") h += '<span class="hint">Напишите сами по почте или в WhatsApp, затем нажмите «Отправлено».</span>';
   if (t.crew_history) h += t.crews.length
-    ? `<div class="fcard"><span class="hint">По прошлым сделкам</span>${t.crews.map((c, i) => `<div><span>${esc(c.name)}<small> · ${esc(c.project)}</small></span><b>${esc(c.volume)} дверей · ${esc(c.rate)} ₸/дверь</b><button class="btn sm" data-crew="${t.id}" data-choice="${i}"${wait ? " disabled" : ""}>Выбрать</button></div>`).join("")}</div>`
-    : '<span class="hint">В завершённых сделках пока нет бригад с объёмами и ставками. Запишите выбранную бригаду ниже.</span>';
+    ? `<div class="fcard"><span class="hint">По прошлым сделкам</span>${t.crews.map((c, i) => `<div><span>${esc(c.name)}<small> · ${esc(c.project)}</small></span><b>${esc(c.rate)} ₸ за работу<small> · там ${esc(c.volume)} дверей</small></b><button class="btn sm" data-crew="${t.id}" data-choice="${i}"${wait ? " disabled" : ""}>Выбрать</button></div>`).join("")}</div>`
+    : '<span class="hint">В завершённых сделках пока нет бригад с объёмами и ценами. Запишите выбранную бригаду ниже.</span>';
   if (t.docs.length) h += `<div class="doc-list">${t.docs.map(docLink).join("")}</div>`;
   if (t.service) h += ptoHTML(t, wait);
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
@@ -907,7 +907,7 @@ document.addEventListener("click", e => {
   if (ds.task) { const tk = S.me && S.me.tasks.find(x => x.id === ds.task); if (tk) { S.from = S.scr; S.draft["active:" + tk.deal_id] = tk.id; S.focus = tk.id; go("pchat", tk.deal_id); } return; }
   if (ds.crew) {
     const task = S.me && S.me.tasks.find(x => x.id === ds.crew), crew = task && task.crews[+ds.choice];
-    if (crew) { for (const [key, value] of Object.entries({brigadeName: crew.name, brigadeVolume: crew.volume, brigadeRate: crew.rate})) S.draft[`fld:${task.id}:${key}`] = value; renderPhone(); }
+    if (crew) { for (const [key, value] of Object.entries({brigadeName: crew.name, brigadeVolume: crew.doors, brigadeRate: crew.rate})) if (value) S.draft[`fld:${task.id}:${key}`] = value; renderPhone(); }
     return;
   }
   if (ds.pid) { S.from = S.scr; go("pchat", ds.pid); return; }

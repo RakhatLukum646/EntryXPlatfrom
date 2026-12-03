@@ -70,6 +70,14 @@ class DocCheckTests(unittest.TestCase):
         self.assertEqual(doors_conflict("Технические", s["doors"]), "")
         self.assertEqual(doors_conflict(None, s["doors"]), "")
 
+    def test_montage_contract_gives_prepayment_date_or_asks(self):
+        res = check(CONTRACT, summary(CONTRACT), None, "mont_contract_signed")
+        self.assertEqual(res["prefill"], {"montPrepayDue": "2026-09-11"})
+        silent = CONTRACT.replace("в течение 5 (пяти) банковских дней с даты подписания договора", "по отдельному счёту")
+        res = check(silent, summary(silent), None, "mont_contract_signed")
+        self.assertEqual(res["prefill"], {})
+        self.assertIn("когда заказчик обещал оплатить", res["ask"][0])
+
     def test_parties_come_from_preamble_not_from_other_clauses(self):
         text = ("Договор поставки № 1 от 15.06.2026\nUlyDala Miras ТОО, именуемое в дальнейшем «Покупатель», с одной "
                 "стороны, и \nENTRYX ТОО, именуемое в дальнейшем «Поставщик», с другой стороны.\n1. Предмет договора\n"

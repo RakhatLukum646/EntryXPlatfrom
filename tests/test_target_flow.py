@@ -230,7 +230,7 @@ class TargetFlowTests(unittest.TestCase):
         self.assertEqual(self.crm.get("tasks", row[0])["status"], "TODO")
         client.finish_conversion()
         pto.poll()
-        self.assertEqual(closed[0]["reply"], "Версия Гладиум готова, лежит рядом с оригиналом.")
+        self.assertEqual(closed[0]["reply"], "Версия Гладиум готова, лежит рядом с оригиналом. Следующий шаг: загрузить счёт и спецификацию завода — Юлия.")
         self.assertEqual(self.crm.get("tasks", row[0])["status"], "DONE")
         self.assertEqual(self.store.docs("project1", "spec")[-1]["name"], "gladium.xlsx")
 
@@ -238,7 +238,7 @@ class TargetFlowTests(unittest.TestCase):
         self.crm.update("opportunities", "project1", {"techDoors": False})
         row = self.start("1/2a", "SVERKA")
         res = self.engine.answer(row[0], 0)
-        self.assertEqual(res["reply"], "Формат СТР пока не подключен, попросите администратора его разработать.")
+        self.assertEqual(res["reply"], "Формат СТР пока не подключен, попросите администратора его разработать. Следующий шаг: загрузить счёт и спецификацию завода — Юлия.")
 
     def test_sverka_compares_factory_spec_already_in_deal(self):
         files_dir = Path(self.temp.name) / "files"
@@ -451,6 +451,67 @@ class TargetFlowTests(unittest.TestCase):
                 self.assertEqual(self.crm.get("opportunities", "project1")["order1c"], "Значение")
                 for first, second in [("5/5", "5/8"), ("5/9", "5/10"), ("5/18", "5/19"), ("7/3", "7/4"), ("11/9", "11/4")]:
                     self.assertLess(visited.index(first), visited.index(second))
+
+    def screens(self):
+        return sorted(step_of(r).get("id") or "" for r in self.open_rows() if (step_of(r).get("id") or "").startswith("2.1/"))
+
+    def press(self, screen, label, **kw):
+        row = self.find(screen)
+        idx = next(i for i, o in enumerate(options_of(step_of(row))) if o["label"] == label)
+        res = self.engine.answer(row[0], idx, files_dir=Path(self.temp.name) / "files", **kw)
+        if not res.get("kept"):
+            self.engine.on_task_done(row[0])
+        return res
+
+    def test_remarks_return_contract_to_author_and_approvals_start_over(self):
+        self.start("2.1/2")
+        self.press("2.1/2", "Загрузить", files=[("m.pdf", b"m")])
+        self.press("2.1/3", "Согласовать")
+        res = self.press("2.1/4", "Есть замечания", reason="Предоплата должна быть {50}%")
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        self.assertEqual(self.screens(), ["2.1/2"])  # Женя не получает отклонённый договор
+        again = step_of(self.find("2.1/2"))
+        self.assertEqual(again["title"], "Исправить договор на монтаж")
+        self.assertIn("замечания (Мадина): «Предоплата должна быть 50%»", again["ask"])
+        self.assertIn("вернул договор Данилу", res["reply"])
+        for screen, label, kw in (("2.1/2", "Загрузить", {"files": [("m2.pdf", b"m2")]}),
+                                  ("2.1/3", "Согласовать", {}), ("2.1/4", "Согласовать", {}),
+                                  ("2.1/5", "Согласовать", {})):
+            self.press(screen, label, **kw)
+        self.assertEqual(self.screens(), ["2.1/6"])
+
+    def test_smr_contract_can_be_sent_back_and_goes_to_registry(self):
+        self.start("2.1/13")
+        self.press("2.1/13", "Загрузить", files=[("s.pdf", b"s")])
+        self.press("2.1/14", "Загрузить другой", reason="Не та бригада")
+        self.assertIsNotNone(self.find("2.1/13"))
+        self.assertIsNone(self.find("2.1/15"))
+        self.press("2.1/13", "Загрузить", files=[("s2.pdf", b"s2")])
+        self.press("2.1/14", "Согласовать")
+        self.press("2.1/15", "Согласовать")
+        self.crm.update("opportunities", "project1", {"brigadeName": "Ерлан", "brigadeRate": "900000"})
+        res = self.press("2.1/16", "Поставить в реестр")
+        self.assertEqual((self.rows[-1]["supplier"], self.rows[-1]["amount"]), ("Ерлан", "900000"))
+        self.assertIn("Следующий шаг: проверить допуски бригады — Игорь.", res["reply"])
+
+    def test_montage_prepayment_is_checked_on_the_promised_day(self):
+        today = datetime.now(BUSINESS_TZ).date()
+        self.start("2.1/7")
+        later = (today + timedelta(days=5)).isoformat()
+        res = self.press("2.1/7", "Подтвердить", fields={"montPrepayDue": later},
+                         files=[("z.pdf", b"z", "mont_contract_signed")])
+        self.assertIn("Задача появится на «Сегодня»", res["reply"])
+        row = self.find("2.1/9")
+        with self.assertRaisesRegex(ValueError, "запланирована"):
+            self.engine.answer(row[0], 0)
+        self.crm.update("opportunities", "project1", {"montPrepayDue": today.isoformat()})
+        res = self.press("2.1/9", "Ещё не пришла")
+        self.assertTrue(res["kept"])
+        self.assertEqual(self.crm.get("opportunities", "project1")["montPrepayDue"],
+                         (today + timedelta(days=2)).isoformat())
+        self.assertIn(row[0], self.store.open_task_ids())
+        self.assertTrue(any(text == "В группу: Предоплата за монтаж не пришла"
+                            for _, kind, text in self.store.events("project1")))
 
     def test_igor_receives_task_without_waiting_for_logistics(self):
         # Keep production status open while the installation branch runs independently.

@@ -513,7 +513,7 @@ def prefill_from_checks(deal_id: str, files: list[tuple]) -> None:
         hit = checker.cached(data)
         if not hit:
             continue
-        res = doc_check.check(hit["text"], hit["summary"], doc_check.EXPECT.get(kind))
+        res = doc_check.check(hit["text"], hit["summary"], doc_check.EXPECT.get(kind), kind)
         for key, value in res.get("prefill", {}).items():
             if key in PROCESS["fields"] and not deal.get(key) and key not in update:
                 update[key] = value
