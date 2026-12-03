@@ -399,7 +399,7 @@ def me(views: ChatViews, agent: str) -> dict:
         for row in views.open_rows(agent):
             step = step_of(row) or {}
             if row[1] == deal["id"] and not views.engine.available(step, deal):
-                scheduled.append({"title": step_title(step), "date": views.engine.available_on(step, deal).strftime('%d.%m.%Y')})
+                scheduled.append({"id": row[0], "title": step_title(step), "date": views.engine.available_on(step, deal).strftime('%d.%m.%Y')})
         projects.append({
             "id": deal["id"], "name": short_name(deal.get("name")), "full": deal.get("name") or "",
             # «Завершённые» на главной: оплаченные и отменённые — отдельным разделом под «Моими проектами».

@@ -400,9 +400,9 @@ def app_css() -> FileResponse:
 
 
 @app.get("/api/me")
-def me_api(agent: str) -> dict:
+def me_api(agent: str, request: Request) -> dict:
     """Экраны приложения: мои дела с вариантами ответа, мои проекты, на ком шаг, журнал сделки."""
-    return appdata.me(views, agent)
+    return {**appdata.me(views, agent), 'can_open_today': request.state.agents is None}
 
 
 @app.get("/api/agents")
@@ -462,6 +462,8 @@ async def chat_api(request: Request) -> StreamingResponse:
 
 
 FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+from open_today import configure_open_today
+configure_open_today(app, engine, lock)
 from voice import configure_voice
 configure_voice(app, webchat.audio_to_text, PROCESS['agents'])
 MAX_FILE = 25 * 1024 * 1024

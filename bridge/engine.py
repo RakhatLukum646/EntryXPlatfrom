@@ -484,6 +484,8 @@ class Engine:
 
     @staticmethod
     def available_on(step: dict, deal: dict):
+        if step.get('_test_opened_on'):
+            return datetime.fromisoformat(step['_test_opened_on']).date()
         value = deal.get(step.get("available_field"))
         if not value:
             return None
@@ -495,6 +497,8 @@ class Engine:
     @staticmethod
     def due_from_field(step: dict, deal: dict) -> str | None:
         """Срок задачи по дате из сделки (`due_field` ± `due_offset`), 18:00 по Астане."""
+        if step.get('_test_opened_on'):
+            return datetime.fromisoformat(step['_test_opened_on']).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
         value = deal.get(step.get("due_field"))
         if not value:
             return None
@@ -520,6 +524,31 @@ class Engine:
     def available(self, step: dict, deal: dict) -> bool:
         day = self.available_on(step, deal)
         return day is None or day <= datetime.now(BUSINESS_TZ).date()
+
+    def open_today(self, task_id: str) -> dict:
+        """Open this scheduled task only; leave source dates, other tasks and future waves unchanged."""
+        row = self.store.task_row(task_id)
+        if not row:
+            raise TaskUnavailableError('Задача не найдена.')
+        done = self.store.db.execute('SELECT done FROM task WHERE id=?', (task_id,)).fetchone()[0]
+        task = self.crm.get('tasks', task_id)
+        deal = self.crm.get('opportunities', row[1])
+        if done or not task or task.get('status') == 'DONE' or not deal:
+            raise TaskUnavailableError('Задача уже закрыта или сделка удалена.')
+        if STAGES.get(deal.get('stage'), {}).get('service'):
+            raise TaskUnavailableError('Сделка отложена или отменена.')
+        step = step_of(row) or {}
+        if self.available(step, deal):
+            return {'available': True, 'changed': False}
+        step = {**step, '_test_opened_on': datetime.now(BUSINESS_TZ).date().isoformat()}
+        due = self.due_from_field(step, deal)
+        self.crm.update('tasks', task_id, {'dueAt': due})
+        with self.store.lock:
+            self.store.db.execute('UPDATE task SET spec=?,due=? WHERE id=?',
+                (json.dumps(step, ensure_ascii=False), due, task_id))
+            self.store.db.commit()
+        self.store.log(row[1], 'info', 'Для теста открыта на сегодня задача: ' + (step.get('title') or task.get('title') or task_id))
+        return {'available': True, 'changed': True, 'date': step['_test_opened_on']}
 
     # --- entry points --------------------------------------------------------
     def on_deal(self, deal: dict) -> None:
@@ -750,6 +779,8 @@ class Engine:
         for task_id, deal_id, stage_key, wave, role, card, _, spec in rows:
             step = json.loads(spec) if spec else {}
             current = STEP_CATALOG.get("5/2" if step.get("id") == "5/3" else step.get("id"))
+            if current and step.get('_test_opened_on'):
+                current = {**current, '_test_opened_on': step['_test_opened_on']}
             if current and current != step and not step.get("branch"):
                 # Refresh open cards in place, including their remaining chains. Completed history stays intact.
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(current, ensure_ascii=False), task_id))

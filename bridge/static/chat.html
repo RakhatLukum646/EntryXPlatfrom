@@ -674,7 +674,7 @@ function pchatHTML() {
   const closed = Object.values(S.seen).filter(t => t.deal_id === S.pid && !t.v5 && !ids.has(t.id) && S.done[t.id] && !inLog.has(t.id));
   chat += closed.map(taskHTML).join("");
   chat += messagesHTML(S.pid);
-  if (p && p.scheduled && p.scheduled.length) chat += `<div class="m"><div class="fcard">${p.scheduled.map(t => `<div><span>Следующий шаг · ${esc(t.date)}</span><b>${esc(t.title)}</b></div>`).join("")}</div><span class="hint">В этот день задача появится на «Сегодня».</span></div>`;
+  if (p && p.scheduled && p.scheduled.length) chat += `<div class="m"><div class="fcard">${p.scheduled.map(t => `<div><span>Следующий шаг · ${esc(t.date)}</span><b>${esc(t.title)}</b>${S.me.can_open_today && t.id ? `<button type="button" class="btn sm" data-open-today="${esc(t.id)}">Для теста: открыть сегодня</button>` : ""}</div>`).join("")}</div><span class="hint">В этот день задача появится на «Сегодня».</span></div>`;
   // Keep the selected open task last, including after loading history and assistant replies.
   const selected = S.draft["active:" + S.pid];
   chat += open.filter(t => t.id !== selected).concat(open.filter(t => t.id === selected)).map(taskHTML).join("");
@@ -875,6 +875,19 @@ document.addEventListener("click", e => {
   const t = e.target.closest("button, a");
   if (!t) { if (S.pop) { S.pop = false; renderTop(); } return; }
   const ds = t.dataset;
+  if (ds.openToday) {
+    t.disabled = true;
+    (async () => {
+      try {
+        const r = await fetch('/api/tasks/' + encodeURIComponent(ds.openToday) + '/open-today', {method: 'POST'});
+        const result = await r.json();
+        if (!r.ok) throw Error(result.detail || 'Не удалось открыть задачу.');
+        await loadMe(); loadInbox();
+      } catch (error) { toast(esc(error.message)); }
+      finally { if (t.isConnected) t.disabled = false; }
+    })();
+    return;
+  }
   if (ds.pop) { S.pop = !S.pop; renderTop(); return; }
   if (ds.logout) { logout(); return; }
   if (ds.progress) { S.prog = !S.prog; renderPhone(); return; }

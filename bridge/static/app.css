@@ -988,6 +988,7 @@ body{display:flex;flex-direction:column;overflow:hidden}
 .fcard div{display:flex;flex-direction:column;gap:2px;padding:8px 12px;font-size:13px;color:var(--mut)}
 .fcard b{font-size:15px;color:var(--ink);font-weight:500}
 a.btn{text-decoration:none;color:var(--ink)}
+.fcard button{align-self:flex-start;margin-top:6px}
 
 /* Keep inbox previews within a narrow mobile screen. */
 .gr-1 b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
