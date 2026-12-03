@@ -69,6 +69,31 @@ def spoken_date(clause: str, today: date) -> str | None:
     return (today + timedelta(days=(weekday - today.weekday()) % 7 or 7)).isoformat()
 
 
+# Похоже на срок («в следующую пятницу», «в конце декабря», «15-го», «32.13»), но числом не названо.
+DATEISH = re.compile(r"вчера|завтра|сегодня|понедельник|вторник|\bсред[ауые]\b|четверг|пятниц|суббот|воскресен|"
+                     r"недел|месяц|\bконц[еау]\b|\bначал[еау]\b|январ|феврал|март|апрел|\bма[яйе]\b|июн|июл|август|"
+                     r"сентябр|октябр|ноябр|декабр|\d{1,2}-?го\b|\b\d{1,2}[./]\d{1,2}\b|\bдо\s+\d{1,2}$", re.I)
+REQUEST = re.compile(r"\s*(?:напомни|уточни|проверь|покажи|напиши|расскажи|составь|подскажи|узнай|спроси|дай|сделай)",
+                     re.I)
+
+
+def unread_dates(text: str, fields: list[dict], found: dict, today: date | None = None) -> list[dict]:
+    """Поля-даты, про которые в сообщении написали срок, а разобрать его не вышло. Такое нельзя отдавать
+    ассистенту: он отвечает, будто записал, хотя в карточке ничего не изменилось."""
+    if REQUEST.match(text):
+        return []
+    today = today or datetime.now(BUSINESS_TZ).date()
+    out = []
+    for f in fields:
+        if f.get("type") != "date" or f["key"] in found:
+            continue
+        key = (stems(f["label"]) or [f["label"].lower()[:5]])[0]  # у «Оплатить до» все слова служебные
+        if any(key in c.lower() and DATEISH.search(c) and not (parse_date(c, today) or spoken_date(c, today))
+               for c in clauses(text)):
+            out.append(f)
+    return out
+
+
 def parse_date(clause: str, today: date) -> str | None:
     if (m := ISO.search(clause)):
         y, mth, d = m.group(1), int(m.group(2)), int(m.group(3))

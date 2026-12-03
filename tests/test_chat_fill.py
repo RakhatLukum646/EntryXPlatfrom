@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from chat_fill import looks_like_question, parse  # noqa: E402
+from chat_fill import looks_like_question, parse, unread_dates  # noqa: E402
 
 CONTRACT_CARD = [
     {"key": "techDoors", "label": "Двери", "type": "bool", "choices": ["Технические", "Квартирные"]},
@@ -57,6 +57,17 @@ class ChatFillTests(unittest.TestCase):
         for text in ["завтра позвоню заказчику", "приеду к вам завтра", "оплатить не завтра",
                      "оплатить в следующую пятницу", "по средам не работаем"]:
             self.assertNotIn("customerAdvanceDue", parse(text, CONTRACT_CARD, TODAY), text)
+
+    def test_date_that_was_not_understood_is_reported(self):
+        def unread(text):
+            return [f["key"] for f in unread_dates(text, CONTRACT_CARD, parse(text, CONTRACT_CARD, TODAY), TODAY)]
+
+        for text in ["аванс в следующую пятницу", "аванс до конца декабря", "аванс на следующей неделе",
+                     "аванс оплатить 15-го", "аванс до 32.13"]:
+            self.assertEqual(unread(text), ["customerAdvanceDue"], text)
+        for text in ["аванс до пятницы", "аванс до 15.12", "аванс 5 дней с момента счёта", "оплата 20 дней",
+                     "завтра позвоню заказчику", "напомни про аванс на следующей неделе", "аванс не нужен"]:
+            self.assertEqual(unread(text), [], text)
 
     def test_unrelated_text_gives_nothing(self):
         self.check("привет, как дела", {})

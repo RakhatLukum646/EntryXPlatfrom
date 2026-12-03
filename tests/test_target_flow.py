@@ -337,6 +337,18 @@ class TargetFlowTests(unittest.TestCase):
         self.assertNotIn(card[0], self.store.open_task_ids())
         self.assertEqual(self.crm.get("opportunities", "project1")["objectAddress"], "Астана, Туран 55")
 
+    def test_date_not_understood_is_not_passed_to_the_assistant(self):
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        row = self.find("1/1")
+        reply = self.views.fill("manager", "аванс в следующую пятницу")
+        self.assertIn("не понял и не записал", reply)
+        self.assertIn("не изменилась", reply)
+        self.assertEqual(self.store.draft(row[0]), {})
+        reply = self.views.fill("manager", "двери технические, аванс до конца декабря")
+        self.assertIn("Записал в карточку", reply)
+        self.assertIn("не понял и не записал", reply)
+        self.assertIsNone(self.views.fill("manager", "завтра позвоню заказчику"))
+
     def test_contract_card_takes_both_files_and_sets_flags(self):
         self.engine.on_deal(self.crm.get("opportunities", "project1"))
         row = self.find("1/1")

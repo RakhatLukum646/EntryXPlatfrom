@@ -9,11 +9,11 @@ from __future__ import annotations
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from chat_fill import looks_like_question, parse as parse_fields
-from engine import (DOC_TYPES, PROCESS, STAGES, Engine, TaskUnavailableError, field_value, options_of, step_of,
+from chat_fill import looks_like_question, parse as parse_fields, unread_dates
+from engine import (BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, Engine, TaskUnavailableError, field_value, options_of, step_of,
                     upload_kinds)
 from twenty import Twenty
 
@@ -292,10 +292,13 @@ class ChatViews:
         for item in self.live_items(agent):
             row = item[3]
             step = step_of(row) or {}
-            if step.get("fields") and (found := parse_fields(text, step["fields"])):
+            found = parse_fields(text, step.get("fields") or [])
+            if found or unread_dates(text, step.get("fields") or [], found):
                 hits.append((item, step, found))
         if not hits:
             return None
+        if any(h[2] for h in hits):
+            hits = [h for h in hits if h[2]]  # где значение разобрано, туда и пишем
         deals = {d["id"]: d for d in self.crm.list("opportunities")}
         if len(hits) > 1:
             named = [h for h in hits if deal_named(text, deals.get(h[0][3][1]) or {})]
@@ -308,6 +311,15 @@ class ChatViews:
                     f"или заполните карточку в приложении.\n\n{self.menu(agent)}")
         (item, step, found) = hits[0]
         row, deal = item[3], deals.get(item[3][1]) or {}
+        unread = unread_dates(text, step["fields"], found)
+        retry = ""
+        if unread:
+            example = f"{unread[0]['label'].split()[0].lower()} {datetime.now(BUSINESS_TZ) + timedelta(days=7):%d.%m}"
+            retry = (f"Дату для поля «{unread[0]['label']}» не понял и не записал. "
+                     f"Напишите числом, например «{example}».")
+        if not found:
+            title = f"**{step.get('title') or clean_title(item[4].get('title'))}** ({deal.get('name') or 'сделка'})"
+            return f"{retry}\nКарточка {title} не изменилась.\n\n{self.card_link(agent, row)}"
         draft = {**self.engine.store.draft(row[0]), **found}
         labels = {f["key"]: f for f in step["fields"]}
         got = "; ".join(f"{labels[k]['label']} — {show(labels[k], v)}" for k, v in found.items())
@@ -316,7 +328,7 @@ class ChatViews:
         missing = [f["label"] for f in step["fields"] if f.get("required", True)
                    and not (draft.get(f["key"]) or field_value(f, deal.get(f["key"])))]
         upload = [DOC_TYPES.get(k, k) for k in upload_kinds(opts[0])] if len(opts) == 1 else []
-        if len(opts) == 1 and opts[0].get("save") and not upload and not missing:
+        if len(opts) == 1 and opts[0].get("save") and not upload and not missing and not unread:
             try:
                 res = self.engine.answer(row[0], 0, fields=draft)
                 if not res.get("kept"):
@@ -330,6 +342,8 @@ class ChatViews:
             [f"заполнить: {', '.join(missing)}"] if missing else [])
         tail = ("Осталось " + "; ".join(left) + ", потом нажать «" + opts[0]["label"] + "».") if left else \
             "Проверьте и нажмите кнопку ответа."
+        if retry:
+            tail = f"{retry}\n{tail}"
         return f"Записал в карточку {title}: {got}.\n{tail}\n\n{self.card_link(agent, row)}"
 
     @staticmethod
