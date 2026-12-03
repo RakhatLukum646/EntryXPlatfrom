@@ -173,7 +173,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "head": step.get("head") or f"Шаг {row[5]}",
         "title": step["title"],
         "type": step.get("type", "act"),
-        "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
+        "ask": fill(step.get("ask") or "", shown) or step.get("ask") or "",
         "checks": checks_of(step, deal),
         # Значение из чата («двери технические, 20 дней») — поверх сделки, пока карточку не отправили.
         "fields": [{**f, "type": f.get("type") or "text",

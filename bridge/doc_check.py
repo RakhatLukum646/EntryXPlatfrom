@@ -203,6 +203,56 @@ def contract_facts(text: str, signed: date | None) -> dict:
     return {"prefill": prefill, "facts": facts, "ask": ask}
 
 
+TOTAL_ROW = re.compile(r"^\s*(?:итого|всего)\b[^\d\n]*?(\d[\d ]*)?\s*$", re.I)
+SUPPLIER = re.compile(r"поставщик\w*\s*:?(?:(?!покупател)[^«\"]){0,60}?[«\"]([^»\"\n]{2,60})[»\"]"
+                      r"(?:\s*,\s*(г\.\s*[\w-]+))?", re.I)
+
+
+def row_quantity(row: str) -> int | None:
+    """Количество в строке позиции из pdf: «… 80 360 000 28 800 000» (кол-во, цена, сумма) или «… левое 90»."""
+    row = re.sub(r"[.,]00\b", "", re.sub(r"(?<=\s)шт\.?(?=\s|$)", "", row.replace("\u00a0", " ")))
+    tail = re.search(r"(?<=\s)\d+(?:\s+\d+)*\s*$", row)
+    if not tail:
+        return None
+    n = tail.group().split()
+    if len(n) == 1:
+        return int(n[0])
+    qty = int(n[0])  # где кончается цена и начинается сумма, решает арифметика
+    for cut in range(2, len(n)):
+        if qty * int("".join(n[1:cut])) == int("".join(n[cut:])):
+            return qty
+    return None
+
+
+def spec_quantity(text: str) -> int | None:
+    """Сколько дверей в спецификации, пришедшей текстом (pdf): таблицу из такого текста выжимка не собирает.
+    Берём число из строки «Итого» и только если оно сходится с суммой по строкам позиций."""
+    head = (text or "").lower()
+    if "наименов" not in head or not re.search(r"кол-?\s*во|количеств|кол\.", head):
+        return None
+    lines = (text or "").replace("\u00a0", " ").splitlines()
+    for i, line in enumerate(lines):
+        if not (m := TOTAL_ROW.match(line)):
+            continue
+        total = (m.group(1) or (lines[i + 1] if i + 1 < len(lines) else "")).strip()
+        rows = [row_quantity(x) for x in lines[:i] if re.match(r"\s*\d{1,3}[.)]?\s+(?=\D).*двер", x, re.I)]
+        if rows and None not in rows and re.match(rf"{sum(rows)}(?!\d)", total):
+            return sum(rows)
+        # Таблица без цен: в «Итого» одно число, спутать не с чем.
+        if total.isdigit() and 0 < int(total) < 10000 and not re.search(r"цена|сумм|стоимост", head):
+            return int(total)
+    return None
+
+
+def supplier(text: str) -> tuple[str, str]:
+    """Завод из счёта: («Завод Гладиум», «г. Белгород»). Наши компании и банк — не завод."""
+    for m in SUPPLIER.finditer(text or ""):
+        name = m.group(1).strip()
+        if not re.search(r"банк|bank", name, re.I) and not any(p.search(name) for _, p in OURS):
+            return name, (m.group(2) or "").strip()
+    return "", ""
+
+
 def invoice_facts(text: str, summary: dict) -> dict:
     prefill, facts = {}, []
     total = (summary.get("totals") or {}).get("sum")
@@ -277,10 +327,16 @@ def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -
                                 (f", сумма {fmt(t['sum'])}" if t.get("sum") else ""))
             if t.get("qty"):
                 out["prefill"]["doorsCount"] = str(int(t["qty"]) if float(t["qty"]).is_integer() else t["qty"])
+        elif qty := spec_quantity(text):
+            out["facts"].append(f"{qty} шт")
+            out["prefill"]["doorsCount"] = str(qty)
     elif found == "invoice":
         extra = invoice_facts(text, summary)
         out["facts"] += extra["facts"]
         out["prefill"] = extra["prefill"]
+        if slot in ("factory_bill", "factory_invoice") and (name := supplier(text)[0]):
+            out["facts"].append(f"Завод: {name}")
+            out["prefill"]["factory"] = name
     if found in ("contract", "spec"):
         out["doors"] = door_kind(text)  # карточка сверяет договор со спецификацией
     out["message"] = " · ".join(out["facts"])

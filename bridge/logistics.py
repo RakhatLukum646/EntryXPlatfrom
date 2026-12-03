@@ -10,6 +10,8 @@ import math
 import re
 from typing import Callable
 
+from doc_check import spec_quantity, supplier
+
 # Из эталона ЖК «Атлант»: 120 дверей — одна фура 20 т, тент.
 DOORS_PER_TRUCK = 120
 INVOICE_NUMBER = re.compile(r"сч[её]т[^№\n]{0,40}№\s*([\w./-]*\d[\w./-]*)", re.I)
@@ -28,12 +30,32 @@ def found(pattern: re.Pattern, text: str) -> str:
     return m.group(1).rstrip(".-/") if m else ""
 
 
+def doc_facts(text_of: Callable[[str], str]) -> dict:
+    """Завод и количество дверей из уже прочитанных документов сделки."""
+    out = {}
+    for kind in ("factory_invoice", "factory_bill"):
+        if name := supplier(text_of(kind))[0]:
+            out["factory"] = name
+            break
+    for kind in ("spec_final", "spec"):
+        if qty := spec_quantity(text_of(kind)):
+            out["doorsCount"] = str(qty)
+            break
+    return out
+
+
 def defaults(deal: dict, text_of: Callable[[str], str]) -> dict:
     """Поле сделки → значение. `text_of(вид)` — текст последнего прочитанного документа этого вида."""
-    out = {}
+    out = {k: v for k, v in doc_facts(text_of).items() if not deal.get(k)}
+    deal = {**deal, **out}
     factory = str(deal.get("factory") or "").strip()
     if factory:
         out["pickupAddress"] = factory if "завод" in factory.lower() else f"Завод {factory}"
+        for kind in ("factory_invoice", "factory_bill"):
+            name, city = supplier(text_of(kind))
+            if city and name == factory:
+                out["pickupAddress"] += f", {city}"
+                break
     try:
         doors = int(float(str(deal.get("doorsCount") or "").replace(" ", "").replace(",", ".")))
     except ValueError:

@@ -548,6 +548,41 @@ class TargetFlowTests(unittest.TestCase):
         self.assertEqual((step_of(row)["_on"], row[6]), (on, 0))
         self.assertEqual(self.engine.upgrade(), 0)
 
+    def test_doors_and_factory_are_read_from_pdf_text(self):
+        # Так pypdfium2 (его использует Dify) отдаёт таблицу из pdf: строка таблицы — строка текста.
+        priced = ("СПЕЦИФИКАЦИЯ № 1\r\n№ Наименование Размер, мм Открывание Кол-во, шт Цена, ₸ Сумма, ₸\r\n"
+                  "1 Дверь техническая ДТ-1 900×2100 левое 80 360 000 28 800 000\r\n"
+                  "2 Дверь техническая ДТ-1 900×2100 правое 60 360 000 21 600 000\r\n"
+                  "3 Дверь противопожарная EI-60 1300×2100 левое 20 630 000 12 600 000\r\nИтого 160 63 000 000")
+        plain = ("СПЕЦИФИКАЦИЯ ЗАВОДА\n№ Наименование Размер Открывание Кол-во\n"
+                 "1 Дверь квартирная КД-1 960×2050 левое 90\n2 Дверь квартирная КД-1 960×2050 правое 70\nИтого 160")
+        bill = ("СЧЁТ НА ОПЛАТУ № 1187 от 03.12.2026\nПоставщик: ООО «Завод Гладиум», г. Белгород. "
+                "Покупатель: ТОО «ENTRYX».\nДвери квартирные, 160 шт. Сумма: 40 320 000 тенге.")
+        for text in (priced, plain):
+            self.assertEqual(doc_check.spec_quantity(text), 160)
+            self.assertEqual(doc_check.check(text, {}, "spec", "spec")["prefill"]["doorsCount"], "160")
+        self.assertIsNone(doc_check.spec_quantity(priced.replace("Итого 160", "Итого 170")), "итог не сходится")
+        self.assertIsNone(doc_check.spec_quantity(bill))
+        self.assertEqual(doc_check.supplier(bill), ("Завод Гладиум", "г. Белгород"))
+        self.assertEqual(doc_check.supplier("Поставщик: ТОО «ENTRYX». Покупатель: ТОО «Объект»"), ("", ""))
+        self.assertEqual(doc_check.check(bill, {}, "invoice", "factory_bill")["prefill"]["factory"], "Завод Гладиум")
+
+        texts = {"spec": priced, "factory_bill": bill}
+        self.engine.doc_text = lambda deal_id, kind: texts.get(kind, "")
+        self.crm.update("opportunities", "project1", {"factory": "", "doorsCount": "", "pickupAddress": "",
+                                                     "productionDue": "2099-12-01", "objectAddress": "Астана"})
+        row = self.start("2.2/1", stage="PODGOTOVKA")
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        info = {i["label"]: i["value"] for i in card["info"]}
+        self.assertIn("дверей — 160", card["ask"])
+        self.assertEqual(info["Направление"], "Завод Гладиум, г. Белгород → Астана")
+        # Идущая сделка: при запуске бот записывает найденное в пустые поля, вписанное человеком не трогает.
+        self.crm.update("opportunities", "project1", {"doorsCount": "150"})
+        self.engine.upgrade()
+        deal = self.crm.get("opportunities", "project1")
+        self.assertEqual((deal["factory"], deal["doorsCount"]), ("Завод Гладиум", "150"))
+        self.assertEqual(self.engine.upgrade(), 0)
+
     def test_without_ready_date_the_deal_moves_after_the_first_status(self):
         self.start_production(None)
         [row] = self.open_screen("2/1")

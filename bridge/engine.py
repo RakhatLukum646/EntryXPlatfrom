@@ -902,6 +902,23 @@ class Engine:
         self.open_wave(deal, nxt, 0)
         self.repeat_weekly(deal)
 
+    def fill_from_docs(self) -> int:
+        """Сделки в работе: завод и количество дверей из прочитанных раньше документов — только в пустые поля."""
+        if not self.doc_text:
+            return 0
+        filled = 0
+        for (deal_id,) in self.store.db.execute("select distinct deal_id from task where done=0").fetchall():
+            deal = self.crm.get("opportunities", deal_id)
+            if not deal or not deal.get("id"):
+                continue
+            facts = logistics.doc_facts(lambda kind: self.doc_text(deal_id, kind))
+            if update := {k: v for k, v in facts.items() if not deal.get(k)}:
+                self.crm.update("opportunities", deal_id, update)
+                self.store.log(deal_id, "info", "Из документов сделки записано: " + ", ".join(
+                    f"{PROCESS['fields'][k]} — {v}" for k, v in update.items()))
+                filled += 1
+        return filled
+
     def upgrade(self) -> int:
         """Сделки, начатые до переноса шагов на новые карточки, — на новый флоу.
 
@@ -967,7 +984,7 @@ class Engine:
             self.store.log(deal_id, "info", f"Карточка {card} переведена на новый вид")
             log.info("deal %s: upgraded %d old tasks at %s/%s card %s", deal_id, len(ids), stage_key, wave, card)
             upgraded += 1
-        return upgraded + refreshed
+        return upgraded + refreshed + self.fill_from_docs()
 
     def create_tasks(self, deal: dict, stage: dict, wave: int, steps: list[dict]) -> None:
         by_role: dict[str, list[dict]] = {}
