@@ -308,6 +308,34 @@ class TargetFlowTests(unittest.TestCase):
             self.engine._create_task({}, STAGES["DOGOVOR"], 0, step, Agents._template(step, {}))
         self.assertEqual(self.crm.data, before)
 
+    def test_chat_text_fills_card_fields_and_closes_save_only_step(self):
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        row = self.find("1/1")
+        reply = self.views.fill("manager", "двери технические, аванс не нужен, оплата 20 дней")
+        self.assertIn("Записал в карточку", reply)
+        self.assertIn("загрузить: Договор", reply)  # файлы из чата не передать — карточка ждёт их
+        self.assertIn(row[0], self.store.open_task_ids())
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        values = {f["key"]: f["value"] for f in card["fields"]}
+        self.assertEqual((values["techDoors"], values["needCustomerAdvance"], values["paymentDays"]),
+                         ("Технические", "Не нужен", "20"))
+        self.assertIsNone(self.views.fill("manager", "какие у меня задачи?"))  # вопрос — ассистенту
+        # Форма прислала пустые поля (человек их не трогал) — берём написанное в чате.
+        self.engine.answer(row[0], 0, fields={"techDoors": "", "needCustomerAdvance": "", "paymentDays": ""},
+                           files=[("c.pdf", b"c", "contract"), ("s.pdf", b"s", "spec")],
+                           files_dir=Path(self.temp.name) / "files")
+        self.engine.on_task_done(row[0])
+        deal = self.crm.get("opportunities", "project1")
+        self.assertEqual((deal["techDoors"], deal["needCustomerAdvance"], deal["paymentDays"]), (True, False, "20"))
+        self.assertEqual(self.store.draft(row[0]), {})
+        # Карточка только из полей закрывается прямо из чата, когда все поля известны.
+        card = self.find("1/3")
+        reply = self.views.fill("manager", "адрес: Астана, Туран 55; начальник участка: Ерлан +7 701 1234567; "
+                                           "наша ТОО Entryx https://2gis.kz/astana/geo/1")
+        self.assertTrue(reply.startswith("Готово:"), reply)
+        self.assertNotIn(card[0], self.store.open_task_ids())
+        self.assertEqual(self.crm.get("opportunities", "project1")["objectAddress"], "Астана, Туран 55")
+
     def test_contract_card_takes_both_files_and_sets_flags(self):
         self.engine.on_deal(self.crm.get("opportunities", "project1"))
         row = self.find("1/1")

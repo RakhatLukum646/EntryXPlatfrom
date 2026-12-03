@@ -438,6 +438,22 @@ async def chat_api(request: Request) -> StreamingResponse:
     if agent in PROCESS["agents"] and (query.startswith(COMMANDS) or engine.store.pending(agent)):
         return StreamingResponse(local_answer(agent, query), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    if agent in PROCESS["agents"] and query:
+        # «Двери технические, аванс не нужен, 20 дней» — поля открытой карточки: мост записывает их сам.
+        def fill() -> str | None:
+            with lock:
+                return views.fill(agent, query)
+        try:
+            filled = await run_in_threadpool(fill)
+        except Exception as exc:  # разбор — помощь: не вышло — вопрос уходит ассистенту как раньше
+            log.warning("chat fill %s: %s", agent, exc)
+            filled = None
+        if filled:
+            def once() -> Iterator[str]:
+                yield webchat.sse({"event": "message", "answer": filled})
+                yield webchat.sse({"event": "message_end"})
+            return StreamingResponse(once(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     return StreamingResponse(
         webchat.stream(agent, query, body.get("conversation_id") or "", body.get("scope") or ""),
         media_type="text/event-stream",
@@ -706,8 +722,8 @@ def chat_reply(agent: str, q: str) -> str:
     if q.startswith(CMD_PROJECTS):
         return views.projects(agent)
     if q and not q.startswith(COMMANDS):
-        # «Готово», «подтверждаю», «переведи дальше» текстом: закрываем, если понятно, какое дело.
-        return views.free_text(agent, q)
+        # Поля карточки текстом; иначе «Готово», «подтверждаю» — закрываем, если понятно, какое дело.
+        return views.fill(agent, q) or views.free_text(agent, q)
     return views.today(agent)
 
 

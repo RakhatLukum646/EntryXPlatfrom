@@ -161,7 +161,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "type": step.get("type", "act"),
         "ask": fill(step.get("ask") or "", deal) or step.get("ask") or "",
         "checks": checks_of(step, deal),
-        "fields": [{**f, "type": f.get("type") or "text", "value": field_value(f, deal.get(f["key"]))}
+        # Значение из чата («двери технические, 20 дней») — поверх сделки, пока карточку не отправили.
+        "fields": [{**f, "type": f.get("type") or "text",
+                    "value": store.draft(row[0]).get(f["key"]) or field_value(f, deal.get(f["key"]))}
                    for f in step.get("fields") or []],
         "docs": docs,
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],

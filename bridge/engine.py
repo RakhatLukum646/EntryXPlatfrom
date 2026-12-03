@@ -199,6 +199,8 @@ class Store:
             pass
         # Вариант ответа, для которого бот ждёт причину следующим сообщением (по агенту чата).
         self.db.execute("create table if not exists pending(agent text primary key, task_id text, opt integer)")
+        # Поля карточки, которые человек написал текстом в чате, пока карточка ждёт файлы или остальные поля.
+        self.db.execute("create table if not exists draft(task_id text primary key, fields text, at text)")
         # Ответ человека на карточку (для ленты чата: что нажал, что отметил и вписал, что ответил бот).
         self.db.execute(
             "create table if not exists answer(task_id text primary key, deal_id text, role text, at text,"
@@ -329,6 +331,20 @@ class Store:
     def pending(self, agent: str) -> tuple[str, int] | None:
         row = self.db.execute("select task_id, opt from pending where agent=?", (agent,)).fetchone()
         return (row[0], row[1]) if row else None
+
+    def draft(self, task_id: str) -> dict:
+        row = self.db.execute("select fields from draft where task_id=?", (task_id,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def set_draft(self, task_id: str, fields: dict | None) -> None:
+        with self.lock:
+            if fields:
+                self.db.execute("insert or replace into draft values (?,?,?)", (
+                    task_id, json.dumps(fields, ensure_ascii=False),
+                    datetime.now(timezone.utc).isoformat(timespec="seconds")))
+            else:
+                self.db.execute("delete from draft where task_id=?", (task_id,))
+            self.db.commit()
 
     def open_task_ids(self) -> list[str]:
         return [r[0] for r in self.db.execute("select id from task where done=0")]
@@ -859,7 +875,10 @@ class Engine:
         if not self.available(step, deal):
             raise ValueError(f"Эта задача запланирована на {self.available_on(step, deal).strftime('%d.%m.%Y')}.")
         problem = bool(opt.get("then") or opt.get("reason") or opt.get("stage"))
-        files, fields, checks = files or [], fields or {}, checks or []
+        files, checks = files or [], checks or []
+        # Что человек написал текстом в чате — под полями формы: форма уже показывала эти значения.
+        draft = self.store.draft(task_id)
+        fields = {**draft, **{k: v for k, v in (fields or {}).items() if str(v).strip() or k not in draft}}
         if opt.get("reason") and not (reason or "").strip():
             raise ValueError("Напишите, что случилось: это уйдёт в задачу следующему.")
         # Пункты проверки — подсказка, а не замок (замечание босса): отмеченные записываем в ответ, пустые не мешают.
@@ -919,6 +938,7 @@ class Engine:
         if values and opt.get("save"):
             self.crm.update("opportunities", deal_id, stored)
             deal = {**deal, **stored}
+        self.store.set_draft(task_id, None)
         if opt.get("stamp"):  # дата нажатия (плюс `stamp_days` дней из сделки) — в поле сделки
             days = str(deal.get(opt.get("stamp_days")) or "").strip() if opt.get("stamp_days") else "0"
             if days.isdigit():  # срок в договоре не указан — дату вписывает человек

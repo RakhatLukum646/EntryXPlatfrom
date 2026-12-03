@@ -12,7 +12,9 @@ import threading
 from datetime import datetime, timezone
 from typing import Callable
 
-from engine import PROCESS, STAGES, Engine, TaskUnavailableError, options_of, step_of
+from chat_fill import looks_like_question, parse as parse_fields
+from engine import (DOC_TYPES, PROCESS, STAGES, Engine, TaskUnavailableError, field_value, options_of, step_of,
+                    upload_kinds)
 from twenty import Twenty
 
 CMD_TODAY = "Сегодня"
@@ -31,6 +33,19 @@ PUBLIC_URL = os.getenv("BRIDGE_PUBLIC_URL", "http://localhost:8787")
 
 def clean_title(title: str | None) -> str:
     return PREFIX_RE.sub("", title or "") or "задача"
+
+
+def show(f: dict, value: str) -> str:
+    """Значение поля для ответа в чате: «технические», «15.12.2026», «20»."""
+    if f.get("type") == "date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return datetime.strptime(value, "%Y-%m-%d").strftime("%d.%m.%Y")
+    return value.lower() if f.get("type") == "bool" else value
+
+
+def deal_named(text: str, deal: dict) -> bool:
+    """В тексте есть слово из названия сделки («Элит», «Бирлик»)."""
+    words = [w for w in re.findall(r"[а-яёa-z0-9]{4,}", (deal.get("name") or "").lower()) if w not in {"жилой", "комплекс"}]
+    return any(w[:5] in text.lower() for w in words)
 
 
 def button(label: str, message: str, primary: bool = False) -> str:
@@ -266,6 +281,60 @@ class ChatViews:
         if not items:
             return f"Открытых дел у вас нет — закрывать нечего.\n\n{self.menu(agent)}"
         return "Дел несколько, поэтому не угадываю. Ответьте кнопкой у нужного дела:\n\n" + self.today(agent)
+
+    def fill(self, agent: str, text: str) -> str | None:
+        """Поля карточки текстом: «двери технические, аванс не нужен, 20 дней». None — полей в тексте нет,
+        сообщение уходит ассистенту. Карточке больше ничего не нужно — шаг закрывается; иначе значения
+        ждут в карточке (черновик), а бот говорит, чего не хватает."""
+        if looks_like_question(text):
+            return None
+        hits = []
+        for item in self.live_items(agent):
+            row = item[3]
+            step = step_of(row) or {}
+            if step.get("fields") and (found := parse_fields(text, step["fields"])):
+                hits.append((item, step, found))
+        if not hits:
+            return None
+        deals = {d["id"]: d for d in self.crm.list("opportunities")}
+        if len(hits) > 1:
+            named = [h for h in hits if deal_named(text, deals.get(h[0][3][1]) or {})]
+            holding = [h for h in hits if h[0][6]]
+            hits = named if len(named) == 1 else holding if len(holding) == 1 else hits
+        if len(hits) > 1:
+            names = ", ".join(f"«{(deals.get(h[0][3][1]) or {}).get('name') or 'сделка'}» ({h[1].get('title')})"
+                              for h in hits)
+            return (f"Эти данные подходят к нескольким карточкам: {names}. Напишите ещё раз с названием сделки "
+                    f"или заполните карточку в приложении.\n\n{self.menu(agent)}")
+        (item, step, found) = hits[0]
+        row, deal = item[3], deals.get(item[3][1]) or {}
+        draft = {**self.engine.store.draft(row[0]), **found}
+        labels = {f["key"]: f for f in step["fields"]}
+        got = "; ".join(f"{labels[k]['label']} — {show(labels[k], v)}" for k, v in found.items())
+        title = f"**{step.get('title') or clean_title(item[4].get('title'))}** ({deal.get('name') or 'сделка'})"
+        opts = options_of(step)
+        missing = [f["label"] for f in step["fields"] if f.get("required", True)
+                   and not (draft.get(f["key"]) or field_value(f, deal.get(f["key"])))]
+        upload = [DOC_TYPES.get(k, k) for k in upload_kinds(opts[0])] if len(opts) == 1 else []
+        if len(opts) == 1 and opts[0].get("save") and not upload and not missing:
+            try:
+                res = self.engine.answer(row[0], 0, fields=draft)
+                if not res.get("kept"):
+                    self.engine.on_task_done(row[0])
+            except (ValueError, TaskUnavailableError) as exc:
+                self.engine.store.set_draft(row[0], draft)
+                return f"Записал в карточку {title}: {got}.\nЗакрыть шаг не вышло: {exc}\n\n{self.card_link(agent, row)}"
+            return f"Готово: {title} — {got}. Шаг закрыт, дальше бот передал сделку по процессу.\n\n{self.menu(agent)}"
+        self.engine.store.set_draft(row[0], draft)
+        left = ([f"загрузить: {', '.join(upload)}"] if upload else []) + (
+            [f"заполнить: {', '.join(missing)}"] if missing else [])
+        tail = ("Осталось " + "; ".join(left) + ", потом нажать «" + opts[0]["label"] + "».") if left else \
+            "Проверьте и нажмите кнопку ответа."
+        return f"Записал в карточку {title}: {got}.\n{tail}\n\n{self.card_link(agent, row)}"
+
+    @staticmethod
+    def card_link(agent: str, row: tuple) -> str:
+        return f"[Открыть карточку]({PUBLIC_URL}/app?agent={agent}#deal={row[1]})"
 
     def actions(self, agent: str) -> str:
         """Под ответом агента: главные дела с кнопками, чтобы после разговора сразу передать карточку дальше."""

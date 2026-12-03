@@ -1,0 +1,126 @@
+"""Поля карточки текстом в чате: «двери технические, аванс не нужен, оплата 20 дней» — без модели.
+
+Мост сам разбирает сообщение по полям открытой карточки человека (подпись поля и варианты ответа из
+process/stages.yaml). Нашёл значения — записывает их в карточку (черновик до отправки) или, если карточке
+больше ничего не нужно, закрывает шаг. Не нашёл ни одного поля — сообщение уходит ассистенту как раньше.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from doc_table import MONTHS
+
+STOP = {"по", "до", "в", "на", "после", "через", "дней", "срок", "оплатить", "ссылка", "наша"}
+NUM = re.compile(r"(\d[\d\s]*(?:[.,]\d+)?)")
+DMY = re.compile(r"\b(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?\b")
+D_MONTH = re.compile(r"\b(\d{1,2})\s+([а-яё]{3,})(?:\s+(\d{4}))?", re.I)
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+URL = re.compile(r"https?://\S+")
+NEG = re.compile(r"\b(?:не|нет|без)\b", re.I)
+
+
+def stems(label: str) -> list[str]:
+    """Ключевые слова подписи: «Аванс по договору» → [«аванс», «догов»] (первые 5 букв)."""
+    words = [w for w in re.findall(r"[а-яёa-z0-9]+", label.lower()) if w not in STOP and len(w) > 2]
+    return [w[:5] for w in words]
+
+
+def clauses(text: str) -> list[str]:
+    return [c.strip() for c in re.split(r"[,;\n]|\.(?!\d)|\s+и\s+(?=[а-яё]+\s)", text) if c.strip()]
+
+
+def about(clause: str, f: dict) -> bool:
+    low = clause.lower()
+    return any(s in low for s in stems(f["label"])[:1]) or any(
+        c.lower()[:5] in low for c in f.get("choices") or [] if not NEG.match(c))
+
+
+def pick_choice(clause: str, choices: list[str]) -> str | None:
+    """Вариант из списка по тексту. «Не нужен», «без аванса», «аванса нет» — вариант с «Не», если он есть."""
+    low = clause.lower()
+    negative = next((c for c in choices if NEG.match(c)), None)
+    if negative and NEG.search(low):
+        return negative
+    for choice in choices:
+        if choice != negative and all(w[:5] in low for w in choice.lower().split()):
+            return choice
+    return None
+
+
+def parse_date(clause: str, today: date) -> str | None:
+    if (m := DMY.search(clause)):
+        d, mth, y = int(m.group(1)), int(m.group(2)), m.group(3)
+    elif (m := D_MONTH.search(clause)) and (mth := next((v for k, v in MONTHS.items()
+                                                         if m.group(2).lower().startswith(k)), 0)):
+        d, y = int(m.group(1)), m.group(3)
+    else:
+        return None
+    try:
+        year = int(y) + (2000 if y and len(y) == 2 else 0) if y else today.year
+        day = date(year, mth, d)
+        if not y and (today - day).days > 60:  # «15.01» в декабре — это следующий январь
+            day = date(year + 1, mth, d)
+        return day.isoformat()
+    except ValueError:
+        return None
+
+
+def parse(text: str, fields: list[dict], today: date | None = None) -> dict:
+    """Значения полей, которые явно названы в тексте. Ключ — поле, значение — как его ждёт карточка."""
+    today = today or date.today()
+    found: dict = {}
+    parts = clauses(text)
+    for f in fields:
+        kind = f.get("type") or "text"
+        mine = [c for c in parts if about(c, f)]
+        if kind in ("bool", "select"):
+            for c in mine:
+                if (v := pick_choice(c, f["choices"])):
+                    found[f["key"]] = v
+                    break
+            yes = [ch for ch in f["choices"] if not NEG.match(ch)]
+            if f["key"] not in found and len(yes) == 1 and len(f["choices"]) == 2 and any(
+                    re.search(r"\d", c) for c in mine):
+                found[f["key"]] = yes[0]  # «аванс 30% за 5 дней» — раз есть условия, аванс нужен
+        elif kind == "date":
+            dates = [v for c in parts if (v := parse_date(c, today))]
+            single = len(dates) == 1 and sum((o.get("type") == "date") for o in fields) == 1
+            for c in mine:
+                if (v := parse_date(c, today)):
+                    found[f["key"]] = v
+                    break
+            else:
+                if single:  # «…, оплатить до 20 декабря» отдельной фразой: дата одна и поле даты одно
+                    found[f["key"]] = dates[0]
+        elif kind == "number":
+            # «оплата 20 дней», «20 дней после поставки»: у поля «…, дней» число рядом со словом «дн»
+            days = "дн" in f["label"].lower()
+            others = [o for o in fields if o is not f]
+            loose = [c for c in parts if re.search(r"\d+\s*(?:раб\w*\s+|банк\w*\s+|кал\w*\s+)?дн", c)
+                     and not any(about(c, o) for o in others)] if days else []  # «аванс 5 дней» — не это поле
+            for c in mine + loose:
+                if parse_date(c, today):
+                    continue  # «оплатить до 20 декабря» — это дата, а не число дней
+                if (m := NUM.search(c)):
+                    found[f["key"]] = re.sub(r"\s", "", m.group(1)).replace(",", ".")
+                    break
+        elif f.get("link"):
+            if (m := URL.search(text)):
+                found[f["key"]] = m.group(0)
+        elif "почт" in f["label"].lower() or "email" in f["key"].lower():
+            if (m := EMAIL.search(text)):
+                found[f["key"]] = m.group(0)
+        else:
+            # Текстовое поле — только «подпись: значение», иначе не угадываем.
+            stem = (stems(f["label"]) or [""])[0]
+            m = re.search(rf"{re.escape(stem)}[а-яё]*(?:\s+[а-яё]+)?\s*[:—–-]\s*([^;\n]+)", text, re.I) if stem else None
+            if m:
+                found[f["key"]] = m.group(1).strip(" .,")
+    return found
+
+
+def looks_like_question(text: str) -> bool:
+    return "?" in text or bool(re.match(r"\s*(?:как|что|когда|почему|зачем|где|кто|сколько|какой|какие|можно)\b",
+                                        text, re.I))
