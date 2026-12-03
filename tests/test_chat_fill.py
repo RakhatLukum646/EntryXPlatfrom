@@ -43,6 +43,21 @@ class ChatFillTests(unittest.TestCase):
     def test_date_without_year_in_the_past_means_next_year(self):
         self.check("аванс до 15.01", {"needCustomerAdvance": "Нужен", "customerAdvanceDue": "2027-01-15"})
 
+    def test_iso_date(self):
+        self.check("аванс до 2026-12-20", {"needCustomerAdvance": "Нужен", "customerAdvanceDue": "2026-12-20"})
+
+    def test_tomorrow_and_weekdays(self):  # 3 декабря 2026 — четверг
+        for text, day in [("аванс оплатить завтра", "04"), ("аванс до пятницы", "04"), ("аванс в среду", "09"),
+                          ("аванс до четверга", "10"), ("аванс до понедельника.", "07"),
+                          ("аванс послезавтра", "05")]:
+            self.check(text, {"needCustomerAdvance": "Нужен", "customerAdvanceDue": f"2026-12-{day}"})
+        self.check("оплатить до пятницы", {"customerAdvanceDue": "2026-12-04"})
+
+    def test_casual_words_do_not_become_a_date(self):
+        for text in ["завтра позвоню заказчику", "приеду к вам завтра", "оплатить не завтра",
+                     "оплатить в следующую пятницу", "по средам не работаем"]:
+            self.assertNotIn("customerAdvanceDue", parse(text, CONTRACT_CARD, TODAY), text)
+
     def test_unrelated_text_gives_nothing(self):
         self.check("привет, как дела", {})
         self.assertTrue(looks_like_question("когда отгрузка по Элит"))

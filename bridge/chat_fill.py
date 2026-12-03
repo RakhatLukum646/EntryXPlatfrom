@@ -8,14 +8,23 @@ process/stages.yaml). Нашёл значения — записывает их 
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from doc_table import MONTHS
+from engine import BUSINESS_TZ
 
 STOP = {"по", "до", "в", "на", "после", "через", "дней", "срок", "оплатить", "ссылка", "наша"}
 NUM = re.compile(r"(\d[\d\s]*(?:[.,]\d+)?)")
 DMY = re.compile(r"\b(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?\b")
 D_MONTH = re.compile(r"\b(\d{1,2})\s+([а-яё]{3,})(?:\s+(\d{4}))?", re.I)
+ISO = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
+RELATIVE = {"сегодня": 0, "завтра": 1, "послезавтра": 2}
+WEEKDAYS = ("понедельник[ау]?", "вторник[ау]?", "сред[ауые]", "четверг[ау]?", "пятниц[ауыеи]", "суббот[ауые]",
+            "воскресень[еяю]")
+WORD = "(" + "|".join([*RELATIVE, *WEEKDAYS]) + ")"
+# Слово вместо числа берём, только если им фраза кончается: «аванс до пятницы», но не «завтра узнаю про аванс».
+SPOKEN = re.compile(rf"\b{WORD}\s*[.!]?$", re.I)
+BARE = re.compile(rf"^(?:(?:оплатить|оплата|срок|до|в|во|на|к|ко)\s+)*{WORD}\s*[.!]?$", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 URL = re.compile(r"https?://\S+")
 NEG = re.compile(r"\b(?:не|нет|без)\b", re.I)
@@ -49,8 +58,21 @@ def pick_choice(clause: str, choices: list[str]) -> str | None:
     return None
 
 
+def spoken_date(clause: str, today: date) -> str | None:
+    """«Завтра», «до пятницы»: день недели — ближайший после сегодня. «Не завтра», «в следующую пятницу» не угадываем."""
+    if not (m := SPOKEN.search(clause)) or re.search(r"\b(?:не|следующ\w*)\b", clause, re.I):
+        return None
+    word = m.group(1).lower()
+    if word in RELATIVE:
+        return (today + timedelta(days=RELATIVE[word])).isoformat()
+    weekday = next(i for i, pattern in enumerate(WEEKDAYS) if re.fullmatch(pattern, word))
+    return (today + timedelta(days=(weekday - today.weekday()) % 7 or 7)).isoformat()
+
+
 def parse_date(clause: str, today: date) -> str | None:
-    if (m := DMY.search(clause)):
+    if (m := ISO.search(clause)):
+        y, mth, d = m.group(1), int(m.group(2)), int(m.group(3))
+    elif (m := DMY.search(clause)):
         d, mth, y = int(m.group(1)), int(m.group(2)), m.group(3)
     elif (m := D_MONTH.search(clause)) and (mth := next((v for k, v in MONTHS.items()
                                                          if m.group(2).lower().startswith(k)), 0)):
@@ -69,7 +91,7 @@ def parse_date(clause: str, today: date) -> str | None:
 
 def parse(text: str, fields: list[dict], today: date | None = None) -> dict:
     """Значения полей, которые явно названы в тексте. Ключ — поле, значение — как его ждёт карточка."""
-    today = today or date.today()
+    today = today or datetime.now(BUSINESS_TZ).date()  # сервер живёт по UTC: «завтра» считаем по Астане
     found: dict = {}
     parts = clauses(text)
     for f in fields:
@@ -82,13 +104,13 @@ def parse(text: str, fields: list[dict], today: date | None = None) -> dict:
                     break
             yes = [ch for ch in f["choices"] if not NEG.match(ch)]
             if f["key"] not in found and len(yes) == 1 and len(f["choices"]) == 2 and any(
-                    re.search(r"\d", c) for c in mine):
+                    re.search(r"\d", c) or spoken_date(c, today) for c in mine):
                 found[f["key"]] = yes[0]  # «аванс 30% за 5 дней» — раз есть условия, аванс нужен
         elif kind == "date":
-            dates = [v for c in parts if (v := parse_date(c, today))]
+            dates = [v for c in parts if (v := parse_date(c, today) or (BARE.match(c) and spoken_date(c, today)))]
             single = len(dates) == 1 and sum((o.get("type") == "date") for o in fields) == 1
             for c in mine:
-                if (v := parse_date(c, today)):
+                if (v := parse_date(c, today) or spoken_date(c, today)):
                     found[f["key"]] = v
                     break
             else:
