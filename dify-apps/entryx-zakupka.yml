@@ -977,7 +977,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         classes:
         - id: status
@@ -1015,7 +1015,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1087,7 +1087,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1156,7 +1156,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1226,7 +1226,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1299,7 +1299,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1371,7 +1371,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1444,7 +1444,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1516,7 +1516,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1586,7 +1586,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1689,7 +1689,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1793,7 +1793,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -1897,7 +1897,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system
@@ -2002,7 +2002,7 @@ workflow:
             temperature: 0.2
             thinking_level: Low
           mode: chat
-          name: gemini-flash-latest
+          name: gemini-3.5-flash-lite
           provider: langgenius/gemini/google
         prompt_template:
         - role: system

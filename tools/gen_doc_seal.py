@@ -3,7 +3,7 @@
 Мост отправляет сам файл договора (pdf или фото), модель смотрит на страницы и отвечает только одно:
 есть ли подписи сторон и печать заказчика. Текст, условия и таблицы сюда не относятся — их читает doc-reader
 кодом. Файл идёт в модель как документ (Gemini читает pdf постранично как изображения).
-Запуск:  python tools/gen_doc_seal.py [--provider langgenius/gemini/google --model gemini-flash-latest]
+Запуск:  python tools/gen_doc_seal.py [--provider langgenius/gemini/google --model gemini-3.5-flash-lite]
 """
 
 from __future__ import annotations

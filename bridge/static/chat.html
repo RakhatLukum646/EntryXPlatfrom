@@ -814,6 +814,8 @@ async function send(key, query, label, opt) {
         if (ev.event === "message" || ev.event === "agent_message") { bot.text += ev.answer || ""; paint(); }
         else if (ev.event === "message_replace") { bot.text = ev.answer || ""; paint(); }
         else if (ev.event === "error") bot.err = ev.message || "ошибка";
+        // Модель не ответила (перегружена и т. п.) — Dify пишет причину в итоге воркфлоу, а не событием error.
+        else if (ev.event === "workflow_finished" && ev.data && ev.data.error) bot.err = /high demand|overloaded|503|429/i.test(ev.data.error) ? "модель сейчас перегружена, повторите через минуту" : ev.data.error.slice(0, 300);
       }
     }
     if (!bot.text && !bot.err) bot.err = "пустой ответ";

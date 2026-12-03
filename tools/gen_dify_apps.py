@@ -15,7 +15,7 @@
 На каждый этап, где у ролей агента есть шаги, свой узел со своими шагами, правилами и
 черновиками — так флоу агента повторяет его путь по воронке.
 
-Запуск:  python tools/gen_dify_apps.py [--provider langgenius/gemini/google --model gemini-flash-latest]
+Запуск:  python tools/gen_dify_apps.py [--provider langgenius/gemini/google --model gemini-3.5-flash-lite]
 """
 
 from __future__ import annotations
@@ -682,7 +682,7 @@ def suggested(process: dict, agent_key: str, pairs: list[tuple[dict, dict]]) -> 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--provider", default="langgenius/gemini/google")
-    ap.add_argument("--model", default="gemini-flash-latest")
+    ap.add_argument("--model", default="gemini-3.5-flash-lite")
     args = ap.parse_args()
     process = yaml.safe_load((ROOT / "process" / "stages.yaml").read_text(encoding="utf-8"))
     for st in process["stages"]:  # шаг нового вида пишет `title` вместо `task`

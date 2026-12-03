@@ -10,7 +10,7 @@
 
 Байты файла Dify в узел Code не передаёт (File не сериализуется), поэтому OCR делает мост.
 Каждый запуск виден в Dify: Логи → по узлам.
-Запуск:  python tools/gen_doc_reader.py [--provider langgenius/gemini/google --model gemini-flash-latest]
+Запуск:  python tools/gen_doc_reader.py [--provider langgenius/gemini/google --model gemini-3.5-flash-lite]
 """
 
 from __future__ import annotations
@@ -168,7 +168,7 @@ def build(provider: str, model_name: str) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--provider", default="langgenius/gemini/google")
-    ap.add_argument("--model", default="gemini-flash-latest")
+    ap.add_argument("--model", default="gemini-3.5-flash-lite")
     args = ap.parse_args()
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(yaml.safe_dump(build(args.provider, args.model), allow_unicode=True, sort_keys=False, width=1000),
