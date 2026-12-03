@@ -373,6 +373,14 @@ def feed_of(views: ChatViews, deal: dict) -> list[dict]:
     return out
 
 
+def without_title(body: str, title: str) -> str:
+    """Карточка старого вида: название — первое предложение задачи, а текст начинается с него же. Дважды не показываем."""
+    rest = body.removeprefix(title)
+    if rest == body or (rest and rest[0] not in ".\n"):
+        return body
+    return rest.lstrip(". \n")
+
+
 def me(views: ChatViews, agent: str) -> dict:
     roles = views.roles(agent)
     deals = {d["id"]: d for d in views.crm.list("opportunities")}
@@ -381,7 +389,7 @@ def me(views: ChatViews, agent: str) -> dict:
         deal = deals.get(row[1]) or {}
         title = clean_title(task.get("title"))
         raw = (task.get("bodyV2") or {}).get("markdown") or ""
-        body = re.sub(r"\n{3,}", "\n\n", NOISE.sub("", raw)).strip()
+        body = without_title(re.sub(r"\n{3,}", "\n\n", NOISE.sub("", raw)).strip(), title)
         lab, hot = urgency(task)
         step = step_of(row) or {}
         tasks.append({

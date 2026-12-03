@@ -1,6 +1,7 @@
 """Behavioral regression tests for the customer success flow. No live CRM writes."""
 import copy
 import sys
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -451,6 +452,33 @@ class TargetFlowTests(unittest.TestCase):
                 self.assertEqual(self.crm.get("opportunities", "project1")["order1c"], "Значение")
                 for first, second in [("5/5", "5/8"), ("5/9", "5/10"), ("5/18", "5/19"), ("7/3", "7/4"), ("11/9", "11/4")]:
                     self.assertLess(visited.index(first), visited.index(second))
+
+    def test_sverka_does_not_wait_for_customer_advance_invoice(self):
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        files = [("c.pdf", b"c", "contract"), ("s.pdf", b"s", "spec")]
+        self.press("1/1", "Подтвердить", fields={"techDoors": "Технические", "needCustomerAdvance": "Нужен",
+                                                 "paymentDays": "15"}, files=files)
+        invoice = next(r for r in self.open_rows() if step_of(r).get("card") == "1б")
+        self.assertFalse(invoice[6], "счёт на аванс не держит этап")
+        # Задача, созданная до исправления, держала этап: upgrade делает её параллельной.
+        old = {**step_of(invoice), "blocking": True}
+        self.store.db.execute("update task set blocking=1, spec=? where id=?", (json.dumps(old), invoice[0]))
+        self.engine.upgrade()
+        self.assertFalse(self.store.task_row(invoice[0])[6])
+        self.press("1/3", "Сохранить", fields={"objectAddress": "Астана", "gisLink": "https://2gis.kz/astana",
+                                             "siteChief": "Ерлан", "ourCompany": "Entryx"})
+        self.press("1/4", "Подписать")
+        self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "SVERKA")
+        self.assertIsNotNone(self.find("1/2a"))
+        self.assertIn(invoice[0], self.store.open_task_ids())
+
+    def test_old_card_does_not_repeat_its_title_in_the_text(self):
+        from appdata import without_title
+        task = "Выставить счёт на аванс, вписать срок оплаты"
+        self.assertEqual(without_title(task + ".\n\n**Правила**\n- раз", task), "**Правила**\n- раз")
+        self.assertEqual(without_title(task + ". Потом позвонить.", task), "Потом позвонить.")
+        self.assertEqual(without_title(task + " и позвонить", task), task + " и позвонить")
+        self.assertEqual(without_title("Другой текст", task), "Другой текст")
 
     def screens(self):
         return sorted(step_of(r).get("id") or "" for r in self.open_rows() if (step_of(r).get("id") or "").startswith("2.1/"))

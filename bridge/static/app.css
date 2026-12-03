@@ -977,8 +977,9 @@ body{display:flex;flex-direction:column;overflow:hidden}
 .fld{border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .fld-r{display:grid;grid-template-columns:110px 1fr auto;gap:10px;align-items:center;padding:8px 12px;border-top:1px solid var(--line2);font-size:14.5px}
 .fld-r:first-child{border-top:0}
-.fld-l{color:var(--mut)}
+.fld-l{color:var(--ink);font-weight:600}
 .fld-r input{min-width:0;border:0;background:transparent;font:inherit;color:var(--ink);padding:4px 0}
+.fld-r input::placeholder{color:#A3A8B0;font-weight:400}
 .fld-r input:focus{outline:none;box-shadow:0 1px 0 var(--blue)}
 .fld-r a{color:var(--blue);font-size:13px}
 .sgs{display:flex;gap:8px;flex-wrap:wrap}

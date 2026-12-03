@@ -790,6 +790,12 @@ class Engine:
         refreshed = 0
         for task_id, deal_id, stage_key, wave, role, card, _, spec in rows:
             step = json.loads(spec) if spec else {}
+            if (role, card, stage_key) == ("manager", "1б", "DOGOVOR") and not step.get("branch") and step.get("blocking", True):
+                # Счёт на аванс раньше держал договор, и «Сверка» ждала его: открытые задачи делаем параллельными.
+                step = {**step, "blocking": False}
+                self.store.db.execute("update task set blocking=0, spec=? where id=?",
+                                      (json.dumps(step, ensure_ascii=False), task_id))
+                refreshed += 1
             current = STEP_CATALOG.get("5/2" if step.get("id") == "5/3" else step.get("id"))
             if current and step.get('_test_opened_on'):
                 current = {**current, '_test_opened_on': step['_test_opened_on']}
