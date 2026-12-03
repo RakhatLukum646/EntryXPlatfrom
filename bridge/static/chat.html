@@ -485,6 +485,9 @@ function v5HTML(t) {
         + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
         + (c && c.ask ? c.ask.map(q => `<span class="hint bad">${esc(q)}</span>`).join("") : "");
     }).join("")}</div>`;
+    // Договор и спецификация в одной карточке про разные двери (квартирные / технические) — сказать до отправки.
+    const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
+    if (dc && ds && dc !== ds) h += `<span class="hint bad">В договоре ${esc(dc.toLowerCase())} двери, а в спецификации ${esc(ds.toLowerCase())}. Проверьте, те ли это документы.</span>`;
     // Карточка только из слотов (договор и спецификация): кнопка ответа — когда все файлы выбраны и проверены.
     const onlySlots = t.opts.every(o => o.slots.length), chk = S.chk[t.id] || {};
     const ready = !onlySlots || t.opts.every(o => o.slots.every(s => (S.slots[t.id] || {})[s.kind] && !(chk[s.kind] || {}).busy));

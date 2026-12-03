@@ -134,12 +134,25 @@ def classify(text: str, summary: dict) -> str:
     return "other"
 
 
+def door_kind(text: str) -> str | None:
+    """«Технические» или «Квартирные» — если в тексте явно только один тип дверей."""
+    tech, apartment = bool(TECH.search(text or "")), bool(FLAT.search(text or ""))
+    return None if tech == apartment else "Технические" if tech else "Квартирные"
+
+
+def doors_conflict(contract: str | None, spec: str | None, spec_name: str = "спецификации") -> str:
+    """Договор и спецификация про разные двери — бот говорит об этом человеку до отправки."""
+    if not (contract and spec) or contract == spec:
+        return ""
+    return (f"В договоре {contract.lower()} двери, а в {spec_name} {spec.lower()}. "
+            "Проверьте, те ли это документы.")
+
+
 def contract_facts(text: str, signed: date | None) -> dict:
     """Условия договора по тексту: что нашли — в `prefill` (поля сделки), что сказать человеку — в `facts`."""
     prefill, facts, ask = {}, [], []
-    tech, apartment = bool(TECH.search(text)), bool(FLAT.search(text))
-    if tech != apartment:
-        prefill["techDoors"] = "Технические" if tech else "Квартирные"
+    if (kind := door_kind(text)):
+        prefill["techDoors"] = kind
         facts.append(f"Двери: {prefill['techDoors'].lower()}")
     else:
         ask.append("Это что за двери? Технические или квартирные — в договоре прямо не сказано.")
@@ -228,6 +241,8 @@ def check(text: str, summary: dict | None, expect: str | None) -> dict:
             out["facts"].append("Подписывается ЭЦП на портале")
         out["prefill"], out["ask"] = extra["prefill"], extra["ask"]
     elif found == "spec":
+        if (kind := door_kind(text)):
+            out["facts"].append(f"Двери: {kind.lower()}")
         t = summary.get("totals") or {}
         if t.get("positions"):
             out["facts"].append(f"{t['positions']} позиций, {fmt(t.get('qty'))} шт" +
@@ -238,6 +253,8 @@ def check(text: str, summary: dict | None, expect: str | None) -> dict:
         extra = invoice_facts(text, summary)
         out["facts"] += extra["facts"]
         out["prefill"] = extra["prefill"]
+    if found in ("contract", "spec"):
+        out["doors"] = door_kind(text)  # карточка сверяет договор со спецификацией
     out["message"] = " · ".join(out["facts"])
     return out
 

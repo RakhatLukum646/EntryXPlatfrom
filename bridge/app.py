@@ -503,6 +503,24 @@ def prefill_from_checks(deal_id: str, files: list[tuple]) -> None:
         crm.update("opportunities", deal_id, update)
 
 
+def doors_vs_deal(deal_id: str, out: dict) -> str:
+    """Тип дверей в выбранном файле против того, что уже есть в сделке: договор ↔ спецификация.
+    Оба файла в одной карточке сверяет сама карточка; здесь — с документами, загруженными раньше.
+    С отметкой «Двери» в сделке не сверяем: у пустой галочки в CRM значение false, это не «квартирные»."""
+    mine = out.get("doors")
+    if not mine or out.get("found") not in ("contract", "spec"):
+        return ""
+    other_kinds = ("spec_final", "spec") if out["found"] == "contract" else ("contract",)
+    for kind in other_kinds:
+        docs = engine.store.docs(deal_id, kind)
+        path = next((FILES_DIR / deal_id).glob(f"{docs[-1]['id']}_*"), None) if docs else None
+        hit = checker.cached(path.read_bytes()) if path else None
+        if hit and (theirs := doc_check.door_kind(hit["text"])):
+            contract, spec = (mine, theirs) if out["found"] == "contract" else (theirs, mine)
+            return doc_check.doors_conflict(contract, spec)
+    return ""
+
+
 @app.post("/api/check")
 async def check_api(request: Request) -> dict:
     """Файл выбран в слоте карточки: что это за документ, подходит ли он и что из него подставить в поля."""
@@ -519,7 +537,10 @@ async def check_api(request: Request) -> dict:
     if len(data) > MAX_FILE:
         raise HTTPException(413, f"Файл «{body.get('name')}» больше 25 МБ.")
     try:
-        return await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "")
+        out = await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "")
+        if (warn := doors_vs_deal(row[1], out)):
+            out["ask"] = [*out.get("ask", []), warn]
+        return out
     except Exception as exc:  # проверка — помощь, а не замок: не вышло — файл всё равно можно отправить
         log.warning("doc check %s: %s", body.get("name"), exc)
         return {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [],

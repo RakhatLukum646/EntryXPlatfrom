@@ -56,6 +56,20 @@ class DocCheckTests(unittest.TestCase):
         self.assertIn("Аванс 30%, оплатить до 11.09.2026", res["facts"])
         self.assertEqual(res["ask"], [])
 
+    def test_spec_reports_door_kind_and_conflict_with_contract_is_worded(self):
+        from doc_check import doors_conflict
+        flat_contract = CONTRACT.replace("двери металлические технические противопожарные EI-60",
+                                         "квартирные двери металлические")
+        c = check(flat_contract, summary(flat_contract), "contract")
+        s = check(SPEC, summary(SPEC), "spec")
+        self.assertEqual(c["doors"], "Квартирные")
+        self.assertEqual(s["doors"], "Технические")  # ДПМ — противопожарные
+        self.assertIn("Двери: технические", s["facts"])
+        self.assertEqual(doors_conflict(c["doors"], s["doors"]),
+                         "В договоре квартирные двери, а в спецификации технические. Проверьте, те ли это документы.")
+        self.assertEqual(doors_conflict("Технические", s["doors"]), "")
+        self.assertEqual(doors_conflict(None, s["doors"]), "")
+
     def test_parties_come_from_preamble_not_from_other_clauses(self):
         text = ("Договор поставки № 1 от 15.06.2026\nUlyDala Miras ТОО, именуемое в дальнейшем «Покупатель», с одной "
                 "стороны, и \nENTRYX ТОО, именуемое в дальнейшем «Поставщик», с другой стороны.\n1. Предмет договора\n"
