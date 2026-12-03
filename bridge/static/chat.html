@@ -623,21 +623,27 @@ const lastBot = key => { const l = (S.chats[key] && S.chats[key].list) || []; co
 // Блок «Ваши дела сейчас» под старыми ответами агента: выполненные дела убираем (кнопка уже ничего не передаст),
 // в чате сделки оставляем только дела этой сделки.
 function liveActions(md, key) {
-  const mark = "**Ваши дела сейчас:**", text = String(md || "").replace(/\r/g, ""), at = text.indexOf(mark);
-  if (at < 0 || !S.me) return text;
-  const blocks = [], rest = [];
-  for (const line of text.slice(at + mark.length).split("\n")) {
-    if (/^\s{0,2}\d+\.\s/.test(line)) blocks.push([line]);
-    else if (blocks.length && !rest.length && /^\s{2,}\S/.test(line)) blocks[blocks.length - 1].push(line);
-    else if (line.trim() || rest.length) rest.push(line);
-  }
+  const mark = "**Ваши дела сейчас:**", text = String(md || "").replace(/\r/g, "");
+  if (!S.me || !text.includes(mark)) return text;
   const deal = projectOf(key);
-  const keep = blocks.map(b => b.join("\n")).filter(b => {
-    const ids = [...b.matchAll(/\[([0-9a-f]{8})\]/g)].map(m => m[1]);
+  const live = block => {
+    const ids = [...block.matchAll(/\[([0-9a-f]{8})\]/g)].map(m => m[1]);
     return !ids.length || S.me.tasks.some(t => t.id.startsWith(ids[0]) && (!deal || t.deal_id === key));
-  });
-  const head = keep.length ? text.slice(0, at) + mark : text.slice(0, at).replace(/\n-{3,}\s*$/, "\n");
-  return [head, ...keep, "", ...rest].join("\n");
+  };
+  // Блоков в одном ответе бывает несколько (ассистент повторяет прошлый) — разбираем каждый отдельно.
+  const [head, ...parts] = text.split(mark);
+  return parts.reduce((out, part) => {
+    const items = [], rest = []; let cur = null;
+    for (const line of part.split("\n")) {
+      if (/^\s{0,2}\d+\.\s/.test(line)) items.push(cur = [line]);
+      else if (cur && /^\s{2,}\S/.test(line)) cur.push(line);
+      else if (line.trim()) { cur = null; rest.push(line); }
+      else if (!cur && rest.length) rest.push(line);
+    }
+    const keep = items.map(i => i.join("\n")).filter(live);
+    const before = keep.length ? out + mark : out.replace(/\n-{3,}\s*$/, "\n");
+    return [before, ...keep, "", ...rest].join("\n");
+  }, head);
 }
 function messagesHTML(key) {
   const c = S.chats[key]; if (!c) return "";
