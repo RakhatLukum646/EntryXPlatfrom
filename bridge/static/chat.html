@@ -620,6 +620,25 @@ function taskHTML(t) {
   return `<div class="m task${d ? " is-done" : ""}${t.branch && !d ? " is-prob" : ""}" id="t-${t.id}">${h}</div>`;
 }
 const lastBot = key => { const l = (S.chats[key] && S.chats[key].list) || []; const m = [...l].reverse().find(x => x.from === "bot"); return m ? m.text || "" : ""; };
+// Блок «Ваши дела сейчас» под старыми ответами агента: выполненные дела убираем (кнопка уже ничего не передаст),
+// в чате сделки оставляем только дела этой сделки.
+function liveActions(md, key) {
+  const mark = "**Ваши дела сейчас:**", text = String(md || "").replace(/\r/g, ""), at = text.indexOf(mark);
+  if (at < 0 || !S.me) return text;
+  const blocks = [], rest = [];
+  for (const line of text.slice(at + mark.length).split("\n")) {
+    if (/^\s{0,2}\d+\.\s/.test(line)) blocks.push([line]);
+    else if (blocks.length && !rest.length && /^\s{2,}\S/.test(line)) blocks[blocks.length - 1].push(line);
+    else if (line.trim() || rest.length) rest.push(line);
+  }
+  const deal = projectOf(key);
+  const keep = blocks.map(b => b.join("\n")).filter(b => {
+    const ids = [...b.matchAll(/\[([0-9a-f]{8})\]/g)].map(m => m[1]);
+    return !ids.length || S.me.tasks.some(t => t.id.startsWith(ids[0]) && (!deal || t.deal_id === key));
+  });
+  const head = keep.length ? text.slice(0, at) + mark : text.slice(0, at).replace(/\n-{3,}\s*$/, "\n");
+  return [head, ...keep, "", ...rest].join("\n");
+}
 function messagesHTML(key) {
   const c = S.chats[key]; if (!c) return "";
   const now = Date.now(); let out = "", prev = null;
@@ -629,7 +648,7 @@ function messagesHTML(key) {
     if (m.at) prev = m.at;
     const a = m.fresh ? " in" : "";
     if (m.from === "me") { out += `<div class="m me${a}"><div class="bub">${esc(m.text)}</div></div>`; return; }
-    let inner = m.text ? `<div class="md">${mdHTML(m.text)}</div>` : m.pending ? '<div class="typing" aria-label="Агент печатает"><i></i><i></i><i></i></div>' : "";
+    let inner = m.text ? `<div class="md">${mdHTML(liveActions(m.text, key))}</div>` : m.pending ? '<div class="typing" aria-label="Агент печатает"><i></i><i></i><i></i></div>' : "";
     if (m.err) inner += `<div class="err">Агент не ответил: ${esc(m.err)}</div><div class="btns"><button class="btn sm" data-retry="${esc(key)}">Повторить</button></div>`;
     out += `<div class="m${a}">${inner}</div>`;
   });

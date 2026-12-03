@@ -24,7 +24,7 @@ WEEKDAYS = ("понедельник[ау]?", "вторник[ау]?", "сред[
 WORD = "(" + "|".join([*RELATIVE, *WEEKDAYS]) + ")"
 # Слово вместо числа берём, только если им фраза кончается: «аванс до пятницы», но не «завтра узнаю про аванс».
 SPOKEN = re.compile(rf"\b{WORD}\s*[.!]?$", re.I)
-BARE = re.compile(rf"^(?:(?:оплатить|оплата|срок|до|в|во|на|к|ко)\s+)*{WORD}\s*[.!]?$", re.I)
+BARE = re.compile(rf"^(?:(?:оплатить|оплата|срок|до|в|во|на|к|ко|следующ\w+)\s+)*{WORD}\s*[.!]?$", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 URL = re.compile(r"https?://\S+")
 NEG = re.compile(r"\b(?:не|нет|без)\b", re.I)
@@ -59,13 +59,19 @@ def pick_choice(clause: str, choices: list[str]) -> str | None:
 
 
 def spoken_date(clause: str, today: date) -> str | None:
-    """«Завтра», «до пятницы»: день недели — ближайший после сегодня. «Не завтра», «в следующую пятницу» не угадываем."""
-    if not (m := SPOKEN.search(clause)) or re.search(r"\b(?:не|следующ\w*)\b", clause, re.I):
+    """«Завтра», «до пятницы»: день недели — ближайший после сегодня. «В следующую пятницу» — пятница следующей
+    календарной недели. «Не завтра» не угадываем."""
+    if not (m := SPOKEN.search(clause)) or re.search(r"\bне\b", clause, re.I):
         return None
     word = m.group(1).lower()
+    following = re.search(r"\bследующ", clause, re.I)
+    if following and (word in RELATIVE or not re.search(rf"\bследующ\w+\s+{word}", clause, re.I)):
+        return None
     if word in RELATIVE:
         return (today + timedelta(days=RELATIVE[word])).isoformat()
     weekday = next(i for i, pattern in enumerate(WEEKDAYS) if re.fullmatch(pattern, word))
+    if following:
+        return (today + timedelta(days=7 - today.weekday() + weekday)).isoformat()
     return (today + timedelta(days=(weekday - today.weekday()) % 7 or 7)).isoformat()
 
 

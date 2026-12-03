@@ -28,6 +28,15 @@ from doc_table import MONTHS, meta, number
 # Какой документ ждёт слот карточки (ключ из doc_types процесса).
 EXPECT = {"contract": "contract", "spec": "spec", "spec_final": "spec", "factory_bill": "invoice",
           "factory_invoice": "invoice", "factory_payment": "payment"}
+# Документы машины и водителя (шаг 3/5): по тексту файла — то ли это. Фото и сканы пока не читаем.
+TRUCK = {
+    "carrier_requisites": ("реквизиты перевозчика", [r"\b(?:БИН|ИИН|ИНН)\b",
+                                                     r"\bKZ[0-9A-Z]{18}\b|\b(?:IBAN|БИК|ИИК)\b|р/с|расч[её]тн\w+\s+сч[её]т"]),
+    "truck_passport": ("техпаспорт тягача и прицепа", [r"свидетельств\w*\s+о\s+(?:государственной\s+)?регистрации\s+"
+                                                       r"(?:транспортн|тс\b)|техническ\w+\s+паспорт|техпаспорт|\bVIN\b|\bСРТС\b"]),
+    "driver_license": ("удостоверение водителя", [r"водительск\w+\s+удостоверени|удостоверени\w+\s+(?:личности|водител)|"
+                                                  r"driving\s+licen|жүргізуші"]),
+}
 NAMES = {"contract": "договор", "spec": "спецификация", "invoice": "счёт на оплату",
          "payment": "платёжное поручение", "other": "другой документ"}
 WRONG = {"contract": "Это не договор", "spec": "Не вижу спецификацию", "invoice": "Это не счёт на оплату",
@@ -233,6 +242,12 @@ def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -
     if not (text or "").strip():
         return {"ok": True, "found": None, "message": "Похоже на скан: текст прочитать не могу, проверьте файл сами.",
                 "facts": [], "prefill": {}, "ask": []}
+    if expect in TRUCK:
+        name, signs = TRUCK[expect]
+        if all(re.search(p, text, re.I) for p in signs):
+            return {"ok": True, "found": expect, "facts": [], "prefill": {}, "ask": [], "message": f"Вижу {name}."}
+        return {"ok": False, "found": None, "facts": [], "prefill": {}, "ask": [],
+                "message": f"Не вижу {name} в этом файле. Выберите другой файл."}
     found = classify(text, summary)
     m = meta(text)
     signed = parse_day(*m["date"].split(".")) if m.get("date") else None
@@ -391,7 +406,7 @@ class Checker:
 
     # --- проверка файла в слоте --------------------------------------------------
     def run(self, name: str, data: bytes, slot: str) -> dict:
-        expect = EXPECT.get(slot)
+        expect = EXPECT.get(slot) or (slot if slot in TRUCK else None)
         ext = ext_of(name)
         if ext not in READABLE:
             out = {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [],
@@ -411,6 +426,8 @@ class Checker:
                                            datetime.now(timezone.utc).isoformat(timespec="seconds")))
                     self.store.db.commit()
             out = check(hit["text"], hit["summary"], expect, slot)
+        if slot in TRUCK and out.get("found") != slot and out["ok"]:
+            out["message"] = f"Фото и сканы пока не проверяю: убедитесь сами, что это {TRUCK[slot][0]}."
         # Договор (и скан, и фото): подпись и печать смотрит модель по самому файлу.
         if expect == "contract" and out["ok"] and ext in SEAL_EXT and self.seal_client:
             out["seal"] = self.start_seal(name, data)

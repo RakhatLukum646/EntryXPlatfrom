@@ -325,10 +325,11 @@ class ChatViews:
         got = "; ".join(f"{labels[k]['label']} — {show(labels[k], v)}" for k, v in found.items())
         title = f"**{step.get('title') or clean_title(item[4].get('title'))}** ({deal.get('name') or 'сделка'})"
         opts = options_of(step)
+        suggested = self.engine.suggested(step, deal)
         missing = [f["label"] for f in step["fields"] if f.get("required", True)
-                   and not (draft.get(f["key"]) or field_value(f, deal.get(f["key"])))]
+                   and not (draft.get(f["key"]) or field_value(f, deal.get(f["key"])) or suggested.get(f["key"]))]
         upload = [DOC_TYPES.get(k, k) for k in upload_kinds(opts[0])] if len(opts) == 1 else []
-        if len(opts) == 1 and opts[0].get("save") and not upload and not missing and not unread:
+        if len(opts) == 1 and opts[0].get("save") and not upload and not missing and not unread and not step.get("confirm"):
             try:
                 res = self.engine.answer(row[0], 0, fields=draft)
                 if not res.get("kept"):

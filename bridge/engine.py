@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+import logistics
 from twenty import Twenty
 
 log = logging.getLogger("entryx.engine")
@@ -85,6 +86,17 @@ def calendar_date(value: str) -> str:
     raise ValueError("Выберите существующую дату в календаре.")
 
 
+def money(value) -> str:
+    """«2400000» → «2 400 000». Не число — как есть."""
+    try:
+        number = float(str(value).replace(" ", "").replace("\u00a0", "").replace(",", "."))
+    except ValueError:
+        return str(value)
+    if not math.isfinite(number):
+        return str(value)
+    return f"{number:,.0f}".replace(",", " ") if number.is_integer() else f"{number:,.2f}".replace(",", " ")
+
+
 PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?(?:\|([^}]*))?\}")
 # «{techDoors?техническим:квартирным}»: текст по отметке или полю сделки (есть значение — первый вариант).
 CONDITION = re.compile(r"\{(\w+)\?([^:{}]*):([^{}]*)\}")
@@ -127,6 +139,8 @@ def fill(text: str, deal: dict) -> str | None:
                 v = f"{d.day} {MONTHS[d.month - 1]}" + (f" {d.year}" if d.year != datetime.now().year else "")
             except ValueError:
                 pass
+        if m.group(1) in PROCESS.get("money_fields", []):
+            return money(v)
         return str(v).split(",")[0].strip() if m.group(2) else str(v)
 
     out = PLACEHOLDER.sub(sub, text or "")
@@ -477,6 +491,7 @@ class Engine:
     before_apply = None  # проверка перед ответом на задачу (подключает сервис ПТО)
     mailer = None  # письма заводу с почты бота (mailer.Mailer), кнопка с `mail: true`
     registry = None  # реестр платежей (registry.Registry), кнопка с `registry: true`
+    doc_text = None  # (сделка, вид документа) → прочитанный текст (подключает приложение)
 
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
@@ -902,6 +917,13 @@ class Engine:
         log.info("task for %s: %s", role["person"], payload["title"])
         return task["id"]
 
+    def suggested(self, step: dict, deal: dict) -> dict:
+        """Чем заполнить пустые поля карточки (`autofill: logistics`) из сделки и её документов."""
+        if step.get("autofill") != "logistics":
+            return {}
+        found = logistics.defaults(deal, lambda kind: self.doc_text(deal.get("id"), kind) if self.doc_text else "")
+        return {k: v for k, v in found.items() if not deal.get(k)}
+
     # --- ответы на задачу: варианты, проблемные ветки -------------------------
     def answer(self, task_id: str, idx: int, checks: list[str] | None = None, fields: dict | None = None,
                files: list[tuple[str, bytes]] | None = None, reason: str | None = None,
@@ -940,7 +962,8 @@ class Engine:
                     d["task_id"] == task_id and d["kind"] == kind for d in had):
                 raise ValueError(f"Загрузите файл: «{DOC_TYPES.get(kind, kind)}».")
         field_defs = {f["key"]: f for f in step.get("fields") or []}
-        values = {k: str(fields.get(k) if k in fields else field_value(f, deal.get(k)) or "").strip()
+        suggested = self.suggested(step, deal)
+        values = {k: str(fields.get(k) if k in fields else field_value(f, deal.get(k)) or suggested.get(k) or "").strip()
                   for k, f in field_defs.items()}
         if opt.get("save") and any(not values[f["key"]] for f in step.get("fields") or [] if f.get("required", True)):
             raise ValueError("Заполните все поля.")
@@ -973,7 +996,8 @@ class Engine:
                 values[f["key"]] = str(int(number)) if number.is_integer() else str(number)
             if f.get("type") in ("select", "bool") and value not in f["choices"]:
                 raise ValueError(f"«{f['label']}»: выберите вариант из списка.")
-        shown = dict(values)  # для ленты и задачи в CRM: «Технические», а не True
+        # для ленты и задачи в CRM: «Технические», а не True; суммы — с разрядами
+        shown = {k: money(v) if v and k in PROCESS.get("money_fields", []) else v for k, v in values.items()}
         stored = {k: (v == field_defs[k]["choices"][0]) if field_defs[k].get("type") == "bool" else v
                   for k, v in values.items()}
 

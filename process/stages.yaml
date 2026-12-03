@@ -86,6 +86,7 @@ fields:
   carrierName: "Перевозчик"
   transportCost: "Стоимость перевозки, ₸"
   driverName: "Водитель"
+  driverPhone: "Телефон водителя"
   truckNumber: "Машина и номер"
   transportRoute: "Маршрут"
   positionsCount: "Позиций"
@@ -114,6 +115,9 @@ doc_types:
   gpr: "ГПР монтажа"
 
   truck_docs: "Загрузить документы машины и водителя"
+  carrier_requisites: "Реквизиты перевозчика"
+  truck_passport: "Техпаспорт тягача и прицепа"
+  driver_license: "Удостоверение водителя"
   driver_poa: "Сделать доверенность на водителя"
   carrier_contract: "Загрузить договор, подписанный перевозчиком"
   factory_scans: "Сканы погрузки завода"
@@ -146,6 +150,9 @@ phases:
   - {name: "Приёмка",  stages: [RAZGRUZKA]}
   - {name: "Закрытие", stages: [NAKLADNYE, OZHIDAET_OPLATU, OPLACHENO]}
 
+# Суммы: в текстах бота и карточках — «2 400 000», в сделке хранится число.
+money_fields: [transportCost, loadersCost, factoryAdvanceSum]
+
 # Пояснения под статусами в группе проекта (тексты прототипа). Ключ — запись «group» из шага.
 # Каждый элемент списка — своя строка; строка с пустым полем сделки не показывается.
 group_texts:
@@ -163,7 +170,7 @@ group_texts:
   "Старт подготовки монтажа": ["Задачи: Данил — договор на монтаж, Александр — бригада, Султан — раскладка по проёмам."]
   "Объект готов принять": ["Деньги в плане оплат, место и проезд есть. Ответ объекта в сделке."]
   "Заявка на логистику подана": ["{factory|Завод} → {deal}", "Погрузка {productionDue:first}", "Машины: {truckCount}"]
-  "Машина найдена": ["{truckNumber}", "Водитель {driverName}", "Перевозчик — {carrierName}", "Стоимость перевозки — {transportCost} ₸"]
+  "Машина найдена": ["{truckNumber}", "Водитель {driverName}{driverPhone?, :}{driverPhone|}", "Перевозчик — {carrierName}", "Стоимость перевозки — {transportCost} ₸"]
   "Машина на погрузке": ["{factory|Завод}. Водитель в очереди, завод грузит в заданном порядке."]
   "Выехала машина":
     - "{deal} · из {pickupAddress}"
@@ -171,7 +178,7 @@ group_texts:
     - "Счёт №{invoiceNumber}"
     - "Груз: {cargoDescription}"
     - "Машина: {truckNumber}"
-    - "Водитель {driverName}"
+    - "Водитель {driverName}{driverPhone?, :}{driverPhone|}"
   "ПОСТАВКИ: {deal} — машина выехала. Накладная на вывоз в сделке.": ["С печатью {ourCompany|нашей ТОО}."]
   "СНТ выставлена: {sntNumber}": ["До прохода границы. Номер СНТ в сделке."]
   "Машина прошла границу": ["Дальше — заказ в 1С и приёмка."]
@@ -617,8 +624,8 @@ stages:
           save: true
           reply: Заявка у Руслана.
           group: Заявка на логистику подана
-        checks:
-        - 'Поля из сделки: откуда, готовность, груз, количество и тип машин, куда, 2ГИС, кто встречает, заказ, наша ТОО'
+        autofill: logistics  # пустые поля бот заполняет из сделки и документов (bridge/logistics.py)
+        confirm: true  # значения из чата ждут в карточке: заявку отправляет человек
         fields:
         - key: pickupAddress
           label: Откуда
@@ -656,6 +663,8 @@ stages:
         id: 3/2
         head: Шаг 3 · Заявка и машина
         title: Найти машину на дату готовности
+        due_field: productionDue
+        due_offset: -7
         ask: '{deal}: Руслан, найди машину по заявке Юли.'
         options:
         - label: Машина найдена
@@ -674,16 +683,21 @@ stages:
           type: number
           min: 0
         - key: driverName
-          label: Водитель
+          label: Водитель (ФИО)
+          type: text
+        - key: driverPhone
+          label: Телефон водителя
           type: text
         - key: truckNumber
           label: Машина и номер
           type: text
         info:
         - label: Маршрут
-          value: '{transportRoute}'
+          value: '{pickupAddress} → {objectAddress}'
         - label: Груз
           value: '{cargoDescription}'
+        - label: Количество и тип машин
+          value: '{truckCount}'
         - label: Погрузка
           value: '{productionDue}'
         chain:
@@ -695,13 +709,9 @@ stages:
           ask: '{deal}: Руслан, загрузи техпаспорт, удостоверение водителя и реквизиты перевозчика.'
           options:
           - label: Загрузить
-            upload: truck_docs
+            upload: [carrier_requisites, truck_passport, driver_license]
             reply: Принято.
             group: Машина найдена
-          checks:
-          - Реквизиты перевозчика
-          - Техпаспорт тягача и прицепа
-          - Удостоверение водителя
     - - role: sveta
         card: '4'
         id: 4/1
@@ -709,6 +719,9 @@ stages:
         title: Отправить договор перевозки в УчётЭДО
         ask: '{deal}: Свет, подготовь типовой договор перевозки и отправь перевозчику в УчётЭДО. Данные и документы от Руслана — ниже.'
         docs:
+        - carrier_requisites
+        - truck_passport
+        - driver_license
         - truck_docs
         options:
         - label: Отправлено в УчётЭДО
@@ -717,7 +730,7 @@ stages:
         - 'Данные: Белгород → Астана, 2,4 млн ₸, ТОО «ENTRYX», перевозчик ИП «Демо-Транс»'
         info:
         - label: Маршрут
-          value: '{transportRoute}'
+          value: '{pickupAddress} → {objectAddress}'
         - label: Стоимость, ₸
           value: '{transportCost}'
         - label: Наша ТОО
@@ -739,7 +752,7 @@ stages:
           - Печать и подпись
           - t: Номер счёта {invoiceNumber}
             alt: Номер счёта совпадает
-          - t: Водитель {driverName}
+          - t: Водитель {driverName}{driverPhone?, :}{driverPhone|}
             alt: Водитель из заявки
         - role: yulia
           card: '4'
@@ -753,6 +766,9 @@ stages:
           type: letter
           docs:
           - driver_poa
+          - carrier_requisites
+          - truck_passport
+          - driver_license
           - truck_docs
         spawn:
         - role: sveta

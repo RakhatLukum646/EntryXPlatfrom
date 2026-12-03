@@ -162,6 +162,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     for o in opts:
         if o.get("sign"):
             signed |= store.signed(row[1], o["sign"])
+    suggested = views.engine.suggested(step, deal)
     return {
         "v5": True,
         "service": card_service(views.pto, row[0], step, deal),
@@ -172,7 +173,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "checks": checks_of(step, deal),
         # Значение из чата («двери технические, 20 дней») — поверх сделки, пока карточку не отправили.
         "fields": [{**f, "type": f.get("type") or "text",
-                    "value": store.draft(row[0]).get(f["key"]) or field_value(f, deal.get(f["key"]))}
+                    "value": store.draft(row[0]).get(f["key"]) or field_value(f, deal.get(f["key"]))
+                    or suggested.get(f["key"], "")}
                    for f in step.get("fields") or []],
         "docs": docs,
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],

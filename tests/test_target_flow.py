@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG
 from pto import Pto
 from appdata import card_of, crew_options, feed_of, group_text
+import doc_check
 from chat_views import ChatViews
 from tracker import all_tasks
 
@@ -340,7 +341,7 @@ class TargetFlowTests(unittest.TestCase):
     def test_date_not_understood_is_not_passed_to_the_assistant(self):
         self.engine.on_deal(self.crm.get("opportunities", "project1"))
         row = self.find("1/1")
-        reply = self.views.fill("manager", "аванс в следующую пятницу")
+        reply = self.views.fill("manager", "аванс на следующей неделе")
         self.assertIn("не понял и не записал", reply)
         self.assertIn("не изменилась", reply)
         self.assertEqual(self.store.draft(row[0]), {})
@@ -348,6 +349,66 @@ class TargetFlowTests(unittest.TestCase):
         self.assertIn("Записал в карточку", reply)
         self.assertIn("не понял и не записал", reply)
         self.assertIsNone(self.views.fill("manager", "завтра позвоню заказчику"))
+
+    def test_logistics_request_is_filled_from_the_deal(self):
+        self.crm.update("opportunities", "project1", {"doorsCount": "200", "techDoors": True,
+                                                      "objectAddress": "Астана, Туран 55"})
+        texts = {"factory_invoice": "Счёт на оплату № 1656 от 01.12.2026", "spec_final": "Заказ № ENX-300"}
+        self.engine.doc_text = lambda deal_id, kind: texts.get(kind, "")
+        row = self.start("3/1", stage="PODGOTOVKA", wave=1)
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        values = {f["key"]: f["value"] for f in card["fields"]}
+        self.assertEqual(values["pickupAddress"], "Завод Гладиум")
+        self.assertEqual(values["cargoDescription"], "200 дверей, технические")
+        self.assertEqual(values["truckCount"], "2 фуры 20 т, тент")
+        self.assertEqual((values["invoiceNumber"], values["orderNumber"]), ("1656", "ENX-300"))
+        self.assertEqual(card["checks"], [])
+        # Дата из чата меняет поле, но заявку отправляет человек.
+        self.crm.update("opportunities", "project1", {"gisLink": "https://2gis.kz/a", "siteChief": "Ерлан",
+                                                      "ourCompany": "Entryx"})
+        reply = self.views.fill("zakupka", "готовность в следующую пятницу")
+        self.assertIn("Записал в карточку", reply)
+        self.assertIn(row[0], self.store.open_task_ids())
+        self.assertIn("productionDue", self.store.draft(row[0]))
+        # Отправка без ввода: пустые поля берутся из подсказок и записываются в сделку.
+        self.engine.answer(row[0], 0, fields={})
+        deal = self.crm.get("opportunities", "project1")
+        self.assertEqual(deal["cargoDescription"], "200 дверей, технические")
+        self.assertEqual(deal["invoiceNumber"], "1656")
+
+    def test_truck_card_has_route_due_date_phone_and_money(self):
+        self.crm.update("opportunities", "project1", {"productionDue": "2026-12-25", "pickupAddress": "Белгород",
+                                                      "objectAddress": "Астана", "truckCount": "1 фура"})
+        row = self.start("3/2", stage="PODGOTOVKA", wave=2)
+        deal = self.crm.get("opportunities", "project1")
+        info = {i["label"]: i["value"] for i in card_of(self.views, step_of(row), deal, row)["info"]}
+        self.assertEqual(info["Маршрут"], "Белгород → Астана")
+        self.assertEqual(info["Количество и тип машин"], "1 фура")
+        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith("2026-12-18"))
+        self.assertIn("driverPhone", [f["key"] for f in step_of(row)["fields"]])
+        res = self.engine.answer(row[0], 0, fields={"carrierName": "Демо-Транс", "transportCost": "2400000",
+                                                    "driverName": "Ахметов Б.", "driverPhone": "+7 701 000 00 00",
+                                                    "truckNumber": "123 ABC"})
+        self.assertEqual(res["fields"]["transportCost"], "2 400 000")
+        self.assertEqual(self.crm.get("opportunities", "project1")["transportCost"], "2400000")
+
+    def test_truck_documents_need_all_three_files(self):
+        row = self.start("3/5", stage="PODGOTOVKA", wave=2)
+        step = step_of(row)
+        self.assertEqual(step["options"][0]["upload"], ["carrier_requisites", "truck_passport", "driver_license"])
+        files_dir = Path(self.temp.name) / "files"
+        with self.assertRaises(ValueError):
+            self.engine.answer(row[0], 0, files=[("a.pdf", b"%PDF", "carrier_requisites")], files_dir=files_dir)
+
+    def test_menu_is_not_accepted_as_truck_document(self):
+        menu = "Меню кафе. Борщ 1200, плов 1800, чай 300"
+        for slot in ("carrier_requisites", "truck_passport", "driver_license"):
+            self.assertFalse(doc_check.check(menu, {}, slot, slot)["ok"], slot)
+        good = {"carrier_requisites": "ИП Демо-Транс, ИИН 900101300123, IBAN KZ12345678901234567A",
+                "truck_passport": "Свидетельство о регистрации транспортного средства, VIN X123",
+                "driver_license": "Водительское удостоверение AB 123456"}
+        for slot, text in good.items():
+            self.assertTrue(doc_check.check(text, {}, slot, slot)["ok"], slot)
 
     def test_contract_card_takes_both_files_and_sets_flags(self):
         self.engine.on_deal(self.crm.get("opportunities", "project1"))

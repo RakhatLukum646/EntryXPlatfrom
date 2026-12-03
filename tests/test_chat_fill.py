@@ -53,16 +53,22 @@ class ChatFillTests(unittest.TestCase):
             self.check(text, {"needCustomerAdvance": "Нужен", "customerAdvanceDue": f"2026-12-{day}"})
         self.check("оплатить до пятницы", {"customerAdvanceDue": "2026-12-04"})
 
+    def test_next_week_day(self):  # 3 декабря 2026 — четверг: «следующая пятница» — на следующей неделе
+        for text, day in [("аванс в следующую пятницу", "11"), ("аванс до следующего понедельника", "07"),
+                          ("аванс в следующую среду", "09")]:
+            self.check(text, {"needCustomerAdvance": "Нужен", "customerAdvanceDue": f"2026-12-{day}"})
+        self.check("оплатить в следующую пятницу", {"customerAdvanceDue": "2026-12-11"})
+
     def test_casual_words_do_not_become_a_date(self):
         for text in ["завтра позвоню заказчику", "приеду к вам завтра", "оплатить не завтра",
-                     "оплатить в следующую пятницу", "по средам не работаем"]:
+                     "в следующий раз оплатить", "по средам не работаем"]:
             self.assertNotIn("customerAdvanceDue", parse(text, CONTRACT_CARD, TODAY), text)
 
     def test_date_that_was_not_understood_is_reported(self):
         def unread(text):
             return [f["key"] for f in unread_dates(text, CONTRACT_CARD, parse(text, CONTRACT_CARD, TODAY), TODAY)]
 
-        for text in ["аванс в следующую пятницу", "аванс до конца декабря", "аванс на следующей неделе",
+        for text in ["аванс в следующий раз до среды утром", "аванс до конца декабря", "аванс на следующей неделе",
                      "аванс оплатить 15-го", "аванс до 32.13"]:
             self.assertEqual(unread(text), ["customerAdvanceDue"], text)
         for text in ["аванс до пятницы", "аванс до 15.12", "аванс 5 дней с момента счёта", "оплата 20 дней",
