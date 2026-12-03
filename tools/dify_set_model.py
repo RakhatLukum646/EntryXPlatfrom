@@ -1,7 +1,8 @@
 """Меняет модель Gemini в уже импортированных приложениях entryx-* и doc-reader, не перезаписывая их из dify-apps/.
 
-Берёт приложение из Dify как есть (экспорт DSL), заменяет только имя модели, загружает обратно и публикует.
-Прежняя версия каждого приложения сохраняется в .secrets/dify-model-backup/.
+Берёт черновик приложения так же, как редактор Dify, заменяет только имя модели в узлах, сохраняет и публикует.
+Прежний черновик каждого приложения сохраняется в .secrets/dify-model-backup/.
+(Экспорт DSL не используем: новые версии Dify отдают его zip-архивом.)
 
 Запуск:  .venv/bin/python tools/dify_set_model.py [--from gemini-flash-latest --to gemini-3.5-flash-lite]
 """
@@ -9,15 +10,43 @@
 from __future__ import annotations
 
 import argparse
-import re
+import json
 
 import dify_setup as d
 
 BACKUP = d.ROOT / ".secrets" / "dify-model-backup"
 
 
-def swap(dsl: str, old: str, new: str) -> tuple[str, int]:
-    return re.subn(rf"^(\s*name:\s*){re.escape(old)}[ \t]*$", rf"\g<1>{new}", dsl, flags=re.M)
+def swap(node, old: str, new: str) -> int:
+    """Заменяет имя модели во всех настройках модели графа (`{provider, name}`), возвращает число замен."""
+    count = 0
+    if isinstance(node, dict):
+        if node.get("name") == old and "provider" in node:
+            node["name"] = new
+            count += 1
+        count += sum(swap(v, old, new) for v in node.values())
+    elif isinstance(node, list):
+        count += sum(swap(v, old, new) for v in node)
+    return count
+
+
+def update(c, app: dict, old: str, new: str) -> str:
+    path = f"/apps/{app['id']}/workflows/draft"
+    draft = c.req("GET", path)
+    before = json.dumps(draft, ensure_ascii=False)
+    count = swap(draft["graph"], old, new)
+    if not count:
+        return "без изменений"
+    BACKUP.mkdir(parents=True, exist_ok=True)
+    backup = BACKUP / f"{app['name']}-{app['id'][:8]}.json"
+    if not backup.exists():
+        backup.write_text(before, encoding="utf-8")
+        backup.chmod(0o600)
+    # Переменные окружения не передаём: без них Dify оставляет прежние.
+    c.req("POST", path, json={"graph": draft["graph"], "features": draft["features"], "hash": draft["hash"],
+                              "conversation_variables": draft.get("conversation_variables") or []})
+    c.req("POST", f"/apps/{app['id']}/workflows/publish", json={"marked_name": "", "marked_comment": ""})
+    return f"модель заменена ({count}), опубликовано"
 
 
 def main() -> None:
@@ -26,27 +55,15 @@ def main() -> None:
     ap.add_argument("--to", dest="new", default="gemini-3.5-flash-lite")
     args = ap.parse_args()
     c = d.Console(d.ACC["DIFY_URL"], d.ACC["DIFY_EMAIL"], d.ACC["DIFY_PASSWORD"])
-    BACKUP.mkdir(parents=True, exist_ok=True)
-    for a in c.req("GET", "/apps", params={"page": 1, "limit": 100})["data"]:
-        if not (a["name"].startswith("entryx-") or a["name"] == "doc-reader"):
+    for app in c.req("GET", "/apps", params={"page": 1, "limit": 100})["data"]:
+        if app["mode"] not in ("workflow", "advanced-chat"):
             continue
-        dsl = c.req("GET", f"/apps/{a['id']}/export", params={"include_secret": "true"})["data"]
-        changed, count = swap(dsl, args.old, args.new)
-        if not count:
-            print(f"{a['name']}: без изменений")
+        if not (app["name"].startswith("entryx-") or app["name"] == "doc-reader"):
             continue
-        backup = BACKUP / f"{a['name']}-{a['id'][:8]}.yml"
-        if not backup.exists():
-            backup.write_text(dsl, encoding="utf-8")
-            backup.chmod(0o600)
-        res = c.req("POST", "/apps/imports", json={"mode": "yaml-content", "yaml_content": changed, "app_id": a["id"]})
-        if res.get("status") == "pending":
-            res = c.req("POST", f"/apps/imports/{res['id']}/confirm")
-        if res.get("status") not in ("completed", "completed-with-warnings"):
-            print(f"{a['name']}: не загрузилось ({res.get('status')}) {res.get('error') or ''}")
-            continue
-        c.req("POST", f"/apps/{a['id']}/workflows/publish", json={"marked_name": "", "marked_comment": ""})
-        print(f"{a['name']}: модель заменена ({count}), опубликовано")
+        try:
+            print(f"{app['name']}: {update(c, app, args.old, args.new)}")
+        except Exception as exc:  # одно приложение не должно останавливать остальные
+            print(f"{app['name']}: ошибка — {exc}")
 
 
 if __name__ == "__main__":
