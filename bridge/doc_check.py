@@ -48,11 +48,43 @@ PERCENT = re.compile(r"(\d{1,3}(?:[.,]\d+)?)\s*(?:\([^)]{0,30}\))?\s*%")
 ABS_DATE = re.compile(r"\bдо\s+«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})", re.I)
 ADDRESS = re.compile(r"(?:адрес\w*\s+(?:объекта|поставки|доставки|строительства)|место\s+(?:поставки|доставки)|"
                      r"объект\s+строительства)\s*[:\-–—]?\s*([^\n;]{8,200})", re.I)
+# «на объект: <название>, расположенный по адресу: <адрес> (далее — «Объект»)».
+LOCATED = re.compile(r"объект\w*[^;]{0,400}?(?:расположенн\w*|находящ\w*)\s+по\s+адресу\s*[:\-–—]?\s*"
+                     r"(.{8,200}?)(?=\s*\(\s*далее|,?\s+в\s+(?:количестве|соответствии|сроки)|;|\s\d+\.\d+\.|$)", re.I)
 OURS = [("Entryx", re.compile(r"entryx|энтрикс|ентрикс", re.I)), ("MCPG", re.compile(r"mcpg|мспг|эмсипиджи", re.I))]
 TOTAL = re.compile(r"(?:всего\s+к\s+оплате|итого\s+к\s+оплате|к\s+оплате|итого|всего)\s*[:\-]?\s*"
                    r"((?:\d{1,3}(?:[\s ]\d{3})+|\d+)(?:[.,]\d{1,2})?)", re.I)
 PAY_UNTIL = re.compile(r"(?:оплатить\s+до|срок\s+оплаты|сч[её]т\s+действителен\s+до|действителен\s+до)\s*[:\-]?\s*"
                        r"«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})", re.I)
+# Стороны названы в преамбуле: «<название>, именуемое в дальнейшем «Покупатель»».
+NAMED = re.compile(r",?\s*(?:\([^)]{0,80}\)\s*,?\s*)?именуем\w*")
+FORM = r"(?:ТОО|ООО|АО|ОАО|ЗАО|ИП|Товарищество с ограниченной ответственностью)"
+PARTY = re.compile(
+    rf"(?:{FORM}\s*[«\"“][^»\"”]{{2,80}}[»\"”]"  # ТОО «Ромашка»
+    rf"|[«\"“][^»\"”]{{2,80}}[»\"”]\s*{FORM}"  # «Ромашка» ТОО
+    rf"|\bИП\s+[А-ЯЁӘҒҚҢӨҰҮҺІA-Z][\w.\- ]{{2,60}}"
+    rf"|(?:\b[A-ZА-ЯЁӘҒҚҢӨҰҮҺІ][\w.&\-]*\s+){{1,5}}(?:ТОО|ООО|АО))\s*$")  # UlyDala Miras ТОО
+# Договор подписывают ЭЦП на портале: росчерков и печатей в файле и не должно быть.
+EDS = re.compile(r"договор\w*\s+(?:считается\s+(?:заключ|подписан)\w*|заключа\w+|подписыва\w+)[^.]{0,250}?"
+                 r"(?:\bЭЦП\b|электронн\w*\s+цифров\w*\s+подпис)", re.I)
+# Срок аванса отсчитывают от даты договора только если это так и написано (или не названо никакое событие).
+FROM_EVENT = re.compile(r"(?:с\s+(?:момента|даты|дня)|со\s+дня|после)\s+(?!(?:его\s+)?(?:подписани|заключени)\w*"
+                        r"(?:\s+(?:сторонами\s+)?(?:настоящ\w+\s+)?договор|\s*[.,;]|\s*$))([^.;]{3,60})", re.I)
+
+
+def flat(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "")
+
+
+def parties(text: str) -> list[str]:
+    """Стороны договора — только из преамбулы: компании из остальных пунктов (гаранты, банки) не стороны."""
+    head = flat(text)[:3000]
+    found: list[str] = []
+    for m in NAMED.finditer(head):
+        hit = PARTY.search(head[max(0, m.start() - 150):m.start()])
+        if hit and (name := hit.group(0).strip()) not in found:
+            found.append(name)
+    return found[:2]
 
 
 def sha(data: bytes) -> str:
@@ -105,8 +137,8 @@ def classify(text: str, summary: dict) -> str:
 def contract_facts(text: str, signed: date | None) -> dict:
     """Условия договора по тексту: что нашли — в `prefill` (поля сделки), что сказать человеку — в `facts`."""
     prefill, facts, ask = {}, [], []
-    tech, flat = bool(TECH.search(text)), bool(FLAT.search(text))
-    if tech != flat:
+    tech, apartment = bool(TECH.search(text)), bool(FLAT.search(text))
+    if tech != apartment:
         prefill["techDoors"] = "Технические" if tech else "Квартирные"
         facts.append(f"Двери: {prefill['techDoors'].lower()}")
     else:
@@ -119,15 +151,20 @@ def contract_facts(text: str, signed: date | None) -> dict:
         prefill["needCustomerAdvance"] = "Нужен"
         main = next((s for s in adv if PERCENT.search(s) or DAYS.search(s) or ABS_DATE.search(s)), adv[0])
         pct = PERCENT.search(main)
-        due = None
+        due, term = None, ""
         if (m := ABS_DATE.search(main)):
             due = parse_day(*m.groups())
-        elif (m := DAYS.search(main)) and signed:
-            due = add_days(signed, int(m.group(1)), m.group(2))
+        elif (m := DAYS.search(main)):
+            event = FROM_EVENT.search(flat(main[m.start():]))
+            if event:  # дата события неизвестна — не выдумываем, показываем условие
+                condition = re.split(r"[.;]", flat(main[m.start():]))[0].strip()
+                term = f", срок: {condition} — дату впишите, когда она станет известна"
+            elif signed:
+                due = add_days(signed, int(m.group(1)), m.group(2))
         if due:
             prefill["customerAdvanceDue"] = due.isoformat()
-        facts.append("Аванс" + (f" {pct.group(1)}%" if pct else "") +
-                     (f", оплатить до {due.strftime('%d.%m.%Y')}" if due else ", срок оплаты аванса не нашёл"))
+            term = f", оплатить до {due.strftime('%d.%m.%Y')}"
+        facts.append("Аванс" + (f" {pct.group(1)}%" if pct else "") + (term or ", срок оплаты аванса не нашёл"))
     for s in sentences(text):
         if re.search(r"оплат|оплач|расч[её]т", s, re.I) and AFTER_DELIVERY.search(s) and not ADVANCE.search(s):
             if (m := DAYS.search(s)):
@@ -135,8 +172,8 @@ def contract_facts(text: str, signed: date | None) -> dict:
                 kind = (m.group(2) or "календарн").lower()
                 facts.append(f"Оплата: {m.group(1)} {'банковских' if kind.startswith('банк') else 'рабочих' if kind.startswith('рабоч') else 'календарных'} дней после поставки")
                 break
-    if (m := ADDRESS.search(text)):
-        prefill["objectAddress"] = re.sub(r"\s+", " ", m.group(1)).strip(" .,:")[:200]
+    if (m := LOCATED.search(flat(text)) or ADDRESS.search(text)):
+        prefill["objectAddress"] = flat(m.group(1)).strip(" .,:")[:200]
         facts.append(f"Адрес объекта: {prefill['objectAddress']}")
     ours = [name for name, pat in OURS if pat.search(text)]
     if len(ours) == 1:
@@ -184,9 +221,11 @@ def check(text: str, summary: dict | None, expect: str | None) -> dict:
     out["facts"].append(title)
     if found == "contract":
         extra = contract_facts(text, signed)
-        if m.get("parties"):
-            out["facts"].append("Стороны: " + ", ".join(m["parties"][:2]))
+        if (sides := parties(text)):
+            out["facts"].append("Стороны: " + ", ".join(sides))
         out["facts"] += extra["facts"]
+        if EDS.search(flat(text)):
+            out["facts"].append("Подписывается ЭЦП на портале")
         out["prefill"], out["ask"] = extra["prefill"], extra["ask"]
     elif found == "spec":
         t = summary.get("totals") or {}
@@ -285,10 +324,17 @@ class Checker:
         status, result = row
         if status == "done":
             text, ok = seal_text(json.loads(result))
+            if not ok and self._signed_online(digest):
+                text = ("По тексту договора он подписывается ЭЦП на портале, поэтому росчерков и печатей в файле "
+                        "может не быть. Подписание проверьте на портале.")
             return {"status": "done", "text": text, "ok": ok}
         if status == "failed":
             return {"status": "failed", "text": "Подпись и печать проверить не удалось — посмотрите в файле сами."}
         return {"status": "running", "text": "Проверяю подписи и печать…"}
+
+    def _signed_online(self, digest: str) -> bool:
+        row = self.store.db.execute("select result from doc_check where sha=?", (digest,)).fetchone()
+        return bool(row and EDS.search(flat(json.loads(row[0]).get("text"))))
 
     def start_seal(self, name: str, data: bytes) -> dict:
         digest = sha(data)

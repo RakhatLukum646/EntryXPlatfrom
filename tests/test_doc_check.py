@@ -1,5 +1,6 @@
 import io
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -54,6 +55,30 @@ class DocCheckTests(unittest.TestCase):
         self.assertEqual(p["ourCompany"], "Entryx")
         self.assertIn("Аванс 30%, оплатить до 11.09.2026", res["facts"])
         self.assertEqual(res["ask"], [])
+
+    def test_parties_come_from_preamble_not_from_other_clauses(self):
+        text = ("Договор поставки № 1 от 15.06.2026\nUlyDala Miras ТОО, именуемое в дальнейшем «Покупатель», с одной "
+                "стороны, и \nENTRYX ТОО, именуемое в дальнейшем «Поставщик», с другой стороны.\n1. Предмет договора\n"
+                "6.1.2. Покупатель вправе передать ТОО \"Гарант Сервис НС\" либо ТОО \"Guarantee Services\" суммы.\n"
+                "10.3. Договор считается заключенным с момента обмена Сторонами электронными документами, подписанными "
+                "посредством Электронных цифровых подписей (ЭЦП) Сторон на портале.\n") + "Прочие условия. " * 200
+        res = check(text, {}, "contract")
+        self.assertIn("Стороны: UlyDala Miras ТОО, ENTRYX ТОО", res["facts"])
+        self.assertNotIn("Гарант", res["message"])
+        self.assertIn("Подписывается ЭЦП на портале", res["facts"])
+
+    def test_address_of_the_object_described_in_the_subject_clause(self):
+        text = CONTRACT.replace("1. Предмет договора", "1. Предмет договора\n1.0. Поставщик поставляет товар на объект: "
+                                "жилой комплекс (проектное наименование UIA.BIRLIK B), расположенный по адресу: "
+                                "г.Астана, р-н Нура, пр.Ұлы Дала, участок 20 (далее по тексту - «Объект»), в количестве.")
+        res = check(text, summary(text), "contract")
+        self.assertEqual(res["prefill"]["objectAddress"], "г.Астана, р-н Нура, пр.Ұлы Дала, участок 20")
+
+    def test_advance_counted_from_invoice_gets_no_invented_date(self):
+        text = CONTRACT.replace("с даты подписания договора", "с момента предоставления счета на оплату")
+        res = check(text, summary(text), "contract")
+        self.assertNotIn("customerAdvanceDue", res["prefill"])
+        self.assertIn("с момента предоставления счета на оплату", res["message"])
 
     def test_spec_in_contract_slot_is_rejected(self):
         res = check(SPEC, summary(SPEC), "contract")
@@ -140,10 +165,13 @@ class SealTests(unittest.TestCase):
             def read(self, name, data, kind):
                 return {"text": CONTRACT, "summary": doc_table.main(CONTRACT)["summary"]}
 
+        release = threading.Event()  # модель «отвечает», пока тест не увидел состояние running
+
         class Seal:
             calls = []
 
             def check(self, name, data):
+                release.wait(5)
                 self.calls.append(name)
                 return {"customer_signature": "yes", "supplier_signature": "no", "customer_stamp": "yes",
                         "supplier_stamp": "no", "comment": "нет подписи поставщика"}
@@ -152,6 +180,7 @@ class SealTests(unittest.TestCase):
         c = Checker(self.store, Reader(), seal)
         res = c.run("contract.pdf", b"%PDF-1", "contract")
         self.assertEqual(res["seal"]["status"], "running")
+        release.set()
         c.pool.shutdown(wait=True)
         state = c.seal(sha(b"%PDF-1"))
         self.assertEqual(state["status"], "done")

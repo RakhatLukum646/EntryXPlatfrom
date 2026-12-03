@@ -449,8 +449,6 @@ const isoOf = txt => { // «20 ноября» / «20 ноября 2027» → 202
   if (!m[3] && new Date(y, mo, +m[1]) < new Date(now.getFullYear(), now.getMonth() - 1, 1)) y += 1;
   return `${y}-${p2(mo + 1)}-${p2(+m[1])}`;
 };
-const textOf = iso => { const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) return iso || "";
-  return `${+m[3]} ${MON[+m[2] - 1]}${+m[1] !== new Date().getFullYear() ? " " + m[1] : ""}`; };
 const fieldInput = (t, f, wait) => f.type === "select" || f.type === "bool"
   ? `<select data-k="fld:${t.id}:${esc(f.key)}"${wait ? " disabled" : ""}><option value="">Выберите</option>${f.choices.map(c => `<option${fieldVal(t, f) === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`
   : f.type === "date"
@@ -561,7 +559,7 @@ async function checkSlot(tid, kind, file) {
   const t = S.me && S.me.tasks.find(x => x.id === tid);
   for (const [k, v] of Object.entries(res.prefill || {})) {
     const f = t && t.fields.find(x => x.key === k);
-    if (f && S.draft[`fld:${tid}:${k}`] === undefined && !f.value) S.draft[`fld:${tid}:${k}`] = f.type === "date" ? textOf(v) : v;
+    if (f && S.draft[`fld:${tid}:${k}`] === undefined && !f.value) S.draft[`fld:${tid}:${k}`] = v; // дату оставляем в ISO: без года «22 июня» уезжало на следующий год
   }
   renderPhone();
 }
