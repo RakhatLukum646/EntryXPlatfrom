@@ -19,6 +19,10 @@ class ChatFillTests(unittest.TestCase):
     def check(self, text, expected):
         self.assertEqual(parse(text, CONTRACT_CARD, TODAY), expected, text)
 
+    def test_field_label_with_several_words_before_the_colon(self):
+        trucks = [{"key": "truckCount", "label": "Количество и тип машин", "type": "text"}]
+        self.assertEqual(parse("Количество и тип машин: 2 фуры 20 т", trucks, TODAY), {"truckCount": "2 фуры 20 т"})
+
     def test_short_phrase_from_the_boss(self):
         self.check("двери технические, аванс не нужен, 20 дней",
                    {"techDoors": "Технические", "needCustomerAdvance": "Не нужен", "paymentDays": "20"})

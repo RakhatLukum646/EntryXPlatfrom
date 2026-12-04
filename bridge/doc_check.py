@@ -245,12 +245,30 @@ def row_quantity(row: str) -> int | None:
     return None
 
 
+# Спецификация без таблицы: «Двери квартирные — 150 шт», «150 дверей квартирных».
+LINE_QTY = re.compile(r"^([^\n]*двер[^\n]*?)(?:[—–:]|\s-)\s*(\d{1,4})\s*шт", re.I | re.M)
+WORD_QTY = re.compile(r"(?<![\d.,])(\d{1,4})\s+двер(?:ь|и|ей)(?!\w)", re.I)
+
+
+def stated_quantity(text: str) -> int | None:
+    """Количество, названное строкой. Строка «Итого/Всего» главнее суммы строк; разные числа словами — не гадаем."""
+    if "спецификаци" not in (text or "").lower():
+        return None
+    text = text.replace("\u00a0", " ")
+    rows = [(head.strip().lower(), int(n)) for head, n in LINE_QTY.findall(text)]
+    if rows:
+        totals = [n for head, n in rows if head.startswith(("итого", "всего"))]
+        return totals[-1] if totals else sum(n for _, n in rows)
+    words = {int(n) for n in WORD_QTY.findall(text)}
+    return words.pop() if len(words) == 1 else None
+
+
 def spec_quantity(text: str) -> int | None:
     """Сколько дверей в спецификации, пришедшей текстом (pdf): таблицу из такого текста выжимка не собирает.
     Берём число из строки «Итого» и только если оно сходится с суммой по строкам позиций."""
     head = (text or "").lower()
     if "наименов" not in head or not re.search(r"кол-?\s*во|количеств|кол\.", head):
-        return None
+        return stated_quantity(text)
     lines = (text or "").replace("\u00a0", " ").splitlines()
     for i, line in enumerate(lines):
         if not (m := TOTAL_ROW.match(line)):
@@ -349,6 +367,32 @@ def payment_problem(text: str, slot: str, deal: dict) -> str:
     elif not any(pattern.search(text) for _, pattern in OURS):
         return "В платёжке не вижу нашу компанию получателем. Выберите платёжку аванса от заказчика."
     return ""
+
+
+CONTRACT_SUM = re.compile(r"(?:стоимост\w*|цена|сумма)\s+(?:настоящего\s+)?(?:договора|работ|услуг)[^\d\n]{0,60}?"
+                          r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{5,})", re.I)
+SUBJECT = re.compile(r"предмет\s+договора\s*[:.]?\s*(?:\d+(?:\.\d+)*\.?\s*)?(.{15,220}?)(?:\.(?=\s|$)|$)", re.I)
+
+
+def contract_summary(text: str) -> dict:
+    """Коротко о договоре: стороны, сумма, предоплата, предмет. Чего в тексте нет, того в сводке нет."""
+    if not (text or "").strip():
+        return {"montSubject": "Текст файла не прочитан: откройте договор"}
+    out = {}
+    if sides := parties(text):
+        out["montSides"] = ", ".join(sides)
+    found = [number(m.group(1)) for m in CONTRACT_SUM.finditer(text)]
+    found = found or [number(m.group(1)) for m in TOTAL.finditer(text)]
+    if found := [n for n in found if n]:
+        out["montSum"] = f"{fmt(max(found))}"
+    for s in sentences(text):
+        if ADVANCE.search(s) and (pct := PERCENT.search(s)):
+            money = ADVANCE_SUM.search(s)
+            out["montPrepay"] = f"{pct.group(1)}%" + (f" — {fmt(number(money.group(2)))}" if money else "")
+            break
+    if m := SUBJECT.search(flat(text)):
+        out["montSubject"] = m.group(1).strip(" .,;")
+    return out
 
 
 def fmt(n) -> str:

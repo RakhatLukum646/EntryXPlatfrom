@@ -134,7 +134,9 @@ def crew_options(deal: dict, history: list[dict]) -> list[dict]:
         size, rate = number(previous.get("brigadeVolume")), number(previous.get("brigadeRate"))
         if previous.get("id") == deal.get("id") or previous.get("stage") != "OPLACHENO" or not name or size <= 0 or rate <= 0:
             continue
-        candidates.append({"name": name, "volume": previous["brigadeVolume"], "rate": previous["brigadeRate"],
+        # Меньше 1000 ₸ за дверь — это старая ставка за дверь или тестовая запись, а не цена всей работы.
+        candidates.append({"name": name, "volume": previous["brigadeVolume"],
+                           "rate": previous["brigadeRate"] if rate >= size * 1000 else "",
                            "doors": str(deal.get("doorsCount") or ""),  # объём — из спецификации этой сделки
                            "project": short_name(previous.get("name")), "distance": abs(size - volume) if volume else 0})
     candidates.sort(key=lambda c: (c["distance"], c["name"]))
@@ -198,6 +200,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                   if len(upload_kinds(o)) > 1 or o.get("slot") else [],
                   "mail": bool(o.get("mail")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
+                  "all": bool(o.get("all_checks")),
                   "pri": i == 0 and o["label"] != "Загрузить"} for i, o in enumerate(opts)],
     }
 

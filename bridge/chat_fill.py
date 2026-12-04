@@ -168,7 +168,7 @@ def parse(text: str, fields: list[dict], today: date | None = None) -> dict:
         else:
             # Текстовое поле — только «подпись: значение», иначе не угадываем.
             stem = (stems(f["label"]) or [""])[0]
-            m = re.search(rf"{re.escape(stem)}[а-яё]*(?:\s+[а-яё]+)?\s*[:—–-]\s*([^;\n]+)", text, re.I) if stem else None
+            m = re.search(rf"{re.escape(stem)}[а-яё]*(?:\s+[а-яё]+){{0,3}}?\s*[:—–-]\s*([^;\n]+)", text, re.I) if stem else None
             if m:
                 found[f["key"]] = m.group(1).strip(" .,")
     return found
