@@ -454,6 +454,52 @@ class TargetFlowTests(unittest.TestCase):
         self.assertTrue(res["kept"])
         self.assertIn("мой.docx", [d["name"] for d in card_of(self.views, step, deal, row)["docs"]])
 
+    def test_truck_photos_are_told_apart_and_read_for_sveta(self):
+        answers = {b"passport": {"doc_type": "truck_passport", "plates": ["123 ABC 01", "45 AAA 01"], "vin": "VIN123"},
+                   b"license": {"doc_type": "driver_license", "driver_name": "Ахметов Болат",
+                                "driver_iin": "900101300123", "license_number": "AB 123456", "driver_iin_extra": "x"},
+                   b"requisites": {"doc_type": "carrier_requisites", "bin": "900101300123", "bank": "АО «Банк»"},
+                   b"menu": {"doc_type": "other"}}
+        model = type("M", (), {"check": lambda _, name, data: answers[data]})()
+        checker = doc_check.Checker(self.store, None, None, model)
+        out = checker.run("p.jpg", b"passport", "truck_passport")
+        self.assertTrue(out["ok"])
+        self.assertIn("123 ABC 01, 45 AAA 01", out["message"])
+        wrong = checker.run("l.jpg", b"license", "truck_passport")
+        self.assertFalse(wrong["ok"])
+        self.assertIn("Похоже, это удостоверение водителя", wrong["message"])
+        self.assertFalse(checker.run("m.jpg", b"menu", "driver_license")["ok"])
+        self.assertNotIn("driverIin", carrier.read_model("driver_license", {"driver_iin": "123"}))
+        checker.run("l.jpg", b"license", "driver_license")
+        checker.run("r.jpg", b"requisites", "carrier_requisites")
+
+        files_dir = Path(self.temp.name) / "files"
+
+        def doc_model(deal_id, kind):
+            for doc in reversed(self.store.docs(deal_id, kind)):
+                path = next((files_dir / deal_id).glob(f"{doc['id']}_*"))
+                if res := checker.truck(path.read_bytes()):
+                    return res
+            return {}
+
+        self.engine.doc_model = doc_model
+        row = self.start("3/5", stage="PODGOTOVKA", wave=2)
+        self.engine.answer(row[0], 0, files=[("r.jpg", b"requisites", "carrier_requisites"),
+                                             ("p.jpg", b"passport", "truck_passport"),
+                                             ("l.jpg", b"license", "driver_license")], files_dir=files_dir)
+        doc = self.store.docs("project1", "truck_data")[-1]
+        text = next((files_dir / "project1").glob(f"{doc['id']}_*")).read_bytes().decode("utf-8-sig")
+        for part in ("123 ABC 01", "Ахметов Болат", "900101300123", "AB 123456", "АО «Банк»"):
+            self.assertIn(part, text)
+        for screen in ("4/1", "4/3"):
+            row = self.start(screen, stage="PODGOTOVKA", wave=3)
+            card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+            info = {i["label"]: i["value"] for i in card["info"]}
+            self.assertEqual(info["ИИН водителя"], "900101300123")
+            self.assertIn(doc["id"], [d["id"] for d in card["docs"]])
+            if screen == "4/1":
+                self.assertEqual(info["БИН/ИИН перевозчика"], "900101300123")
+
     def test_signed_carrier_contract_waits_until_loading_and_can_be_postponed(self):
         self.crm.update("opportunities", "project1", {"productionDue": "2099-12-25"})
         row = self.start("4/1", stage="PODGOTOVKA", wave=3)

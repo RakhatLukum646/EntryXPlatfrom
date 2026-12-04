@@ -23,12 +23,62 @@ REQUISITES = (
 )
 
 
-def facts(text: str) -> dict:
-    """Реквизиты из текста файла. `carrierMissing` — что не нашлось (фото и сканы без текста — всё)."""
-    out, missing = {}, []
+# Ответ модели (воркфлоу doc-truck) → поле карточки. Реквизиты из модели берём, только если их нет в тексте.
+MODEL_KEYS = {
+    "truck_passport": (("truckPlates", "plates"), ("truckVin", "vin"), ("truckModel", "vehicle")),
+    "driver_license": (("driverFullName", "driver_name"), ("driverIin", "driver_iin"),
+                       ("driverLicense", "license_number"), ("driverLicenseUntil", "license_until")),
+    "carrier_requisites": (("carrierBin", "bin"), ("carrierBank", "bank"), ("carrierIik", "iik"),
+                           ("carrierBik", "bik"), ("carrierAddress", "address")),
+}
+LABELS = {
+    "truckPlates": "Госномера по техпаспорту", "truckVin": "VIN", "truckModel": "Машина по техпаспорту",
+    "driverFullName": "Водитель по удостоверению", "driverIin": "ИИН водителя",
+    "driverLicense": "Номер удостоверения", "driverLicenseUntil": "Удостоверение действует до",
+    "carrierBin": "БИН/ИИН перевозчика", "carrierBank": "Банк", "carrierIik": "ИИК", "carrierBik": "БИК",
+    "carrierAddress": "Адрес перевозчика",
+}
+
+
+def read_model(kind: str, res: dict) -> dict:
+    """Поля из ответа модели по документу этого вида: только непустые строки."""
+    out = {}
+    for key, name in MODEL_KEYS.get(kind, ()):
+        value = res.get(name)
+        if isinstance(value, list):
+            value = ", ".join(str(v).strip() for v in value if str(v or "").strip())
+        value = str(value or "").strip()[:200]
+        if key == "driverIin" and not re.fullmatch(r"\d{12}", value):
+            continue
+        if value and value.lower() not in ("null", "none", "-", "—"):
+            out[key] = value
+    return out
+
+
+def describe(values: dict) -> str:
+    return "; ".join(f"{LABELS[k]}: {v}" for k, v in values.items() if k in LABELS)
+
+
+def data_file(values: dict) -> bytes:
+    """Текстовый файл для Светланы: что бот переписал из документов машины и водителя."""
+    lines = [f"{label}: {values[key]}" for key, label in LABELS.items() if values.get(key)]
+    return ("\ufeff" + "\r\n".join(["Данные из документов перевозчика. Сверьте с оригиналами.", "", *lines, ""])
+            ).encode("utf-8")
+
+
+def facts(text: str, models: dict | None = None) -> dict:
+    """Реквизиты из текста файла и данные, прочитанные моделью с фото (`models`: вид документа → ответ).
+
+    `carrierMissing` — каких реквизитов не нашлось.
+    """
+    read = {}
+    for kind, res in (models or {}).items():
+        read.update(read_model(kind, res))
+    out, missing = {k: v for k, v in read.items() if not k.startswith("carrier")}, []
     for key, label, pattern in REQUISITES:
         m = pattern.search((text or "").replace(" ", " ").replace("\r", ""))
         value = next((g for g in m.groups() if g), "") if m else ""
+        value = value or read.get(key, "")
         if value:
             out[key] = value.strip(" .,")
         else:
@@ -45,6 +95,8 @@ SECTIONS = (
         "1.2. Груз: {cargoDescription|%(b)s}. Транспорт: {truckCount|%(b)s}.",
         "1.3. Дата погрузки: {productionDue:first|%(b)s}. Срок доставки: {haulDeliveryDate|%(b)s}.",
         "1.4. Водитель: {driverName|%(b)s}, телефон {driverPhone|%(b)s}. Машина и госномер: {truckNumber|%(b)s}.",
+        "1.5. ИИН водителя: {driverIin|%(b)s}, удостоверение № {driverLicense|%(b)s}. "
+        "Госномера по техпаспорту: {truckPlates|%(b)s}.",
     )),
     ("2. Обязанности сторон", (
         "2.1. Перевозчик подаёт исправное транспортное средство в согласованные дату и место погрузки, "

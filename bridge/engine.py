@@ -524,6 +524,7 @@ class Engine:
     mailer = None  # письма заводу с почты бота (mailer.Mailer), кнопка с `mail: true`
     registry = None  # реестр платежей (registry.Registry), кнопка с `registry: true`
     doc_text = None  # (сделка, вид документа) → прочитанный текст (подключает приложение)
+    doc_model = None  # (сделка, вид документа) → что модель прочитала на фото или в pdf (подключает приложение)
 
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
@@ -1078,10 +1079,16 @@ class Engine:
     def suggested(self, step: dict, deal: dict) -> dict:
         """Чем заполнить пустые поля карточки (`autofill: logistics`) из сделки и её документов."""
         if step.get("autofill") == "carrier":
-            return carrier.facts(self.doc_text(deal.get("id"), "carrier_requisites") if self.doc_text else "")
+            return self.carrier_facts(deal.get("id"))
         if step.get("autofill") != "logistics":
             return {}
         return {k: v for k, v in self.found(deal).items() if not deal.get(k)}
+
+    def carrier_facts(self, deal_id: str) -> dict:
+        """Реквизиты перевозчика и данные из документов машины и водителя (текст файлов и то, что прочитано с фото)."""
+        models = {kind: res for kind in carrier.MODEL_KEYS
+                  if self.doc_model and (res := self.doc_model(deal_id, kind))}
+        return carrier.facts(self.doc_text(deal_id, "carrier_requisites") if self.doc_text else "", models)
 
     def found(self, deal: dict) -> dict:
         return logistics.defaults(deal, lambda kind: self.doc_text(deal.get("id"), kind) if self.doc_text else "")
@@ -1171,6 +1178,12 @@ class Engine:
         else:
             saved = self.save_files(deal_id, task_id, kinds[0] if kinds else "other", [f[:2] for f in files],
                                     role, files_dir, public_url)
+        if "truck_passport" in kinds:  # Светлане — всё прочитанное из документов одним текстовым файлом
+            read = self.carrier_facts(deal_id)
+            if any(k in carrier.LABELS for k in read):
+                saved += self.save_files(deal_id, task_id, "truck_data",
+                                         [("Данные из документов перевозчика.txt", carrier.data_file(read))],
+                                         role, files_dir, public_url)
         if values and opt.get("save"):
             self.crm.update("opportunities", deal_id, stored)
             deal = {**deal, **stored}

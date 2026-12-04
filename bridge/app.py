@@ -697,7 +697,8 @@ def status() -> str:
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
 reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())
-checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env())
+checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env(),
+                            doc_check.TruckClient.from_env())
 
 
 def doc_text(deal_id: str, kind: str) -> str:
@@ -710,7 +711,16 @@ def doc_text(deal_id: str, kind: str) -> str:
     return ""
 
 
-engine.doc_text = doc_text
+def doc_model(deal_id: str, kind: str) -> dict:
+    """Что модель прочитала в последнем разобранном документе этого вида (фото техпаспорта, удостоверения)."""
+    for doc in reversed(engine.store.docs(deal_id, kind)):
+        path = next((FILES_DIR / deal_id).glob(f"{doc['id']}_*"), None)
+        if path and (res := checker.truck(path.read_bytes())):
+            return res
+    return {}
+
+
+engine.doc_text, engine.doc_model = doc_text, doc_model
 engine.mailer, engine.registry = Mailer.from_env(), Registry.from_env()
 CONTRACT_IN_CONTEXT = 6000
 

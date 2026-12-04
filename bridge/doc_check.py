@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
+import carrier
 from doc_reader import ext_of, parse_summary
 from doc_table import MONTHS, meta, number
 
@@ -374,12 +375,14 @@ def seal_text(res: dict) -> tuple[str, bool]:
 class SealClient:
     """Воркфлоу doc-seal: модель смотрит на сам файл договора и говорит, есть ли подписи и печать."""
 
+    ENV, OUTPUT = "DIFY_KEY_DOC_SEAL", "seal"
+
     def __init__(self, api: str, key: str, timeout: float = 600) -> None:
         self.api, self.key, self.timeout = api.rstrip("/"), key, timeout
 
     @classmethod
     def from_env(cls) -> "SealClient | None":
-        key = os.getenv("DIFY_KEY_DOC_SEAL")
+        key = os.getenv(cls.ENV)
         return cls(os.getenv("DIFY_API", "http://localhost/v1"), key) if key else None
 
     def check(self, name: str, data: bytes) -> dict:
@@ -397,21 +400,28 @@ class SealClient:
         run = r.json().get("data") or {}
         if run.get("status") not in ("succeeded", "partial-succeeded"):
             raise RuntimeError(run.get("error") or f"воркфлоу: {run.get('status')}")
-        res = parse_summary((run.get("outputs") or {}).get("seal") or "")
+        res = parse_summary((run.get("outputs") or {}).get(self.OUTPUT) or "")
         if not isinstance(res, dict):
             raise RuntimeError("модель ответила не JSON")
         return res
+
+
+class TruckClient(SealClient):
+    """Воркфлоу doc-truck: что за документ машины или водителя на фото и какие в нём данные."""
+
+    ENV, OUTPUT = "DIFY_KEY_DOC_TRUCK", "truck"
 
 
 class Checker:
     """Проверка через doc-reader с кэшем по содержимому файла (таблица doc_check в базе моста).
     Подпись и печать договора — фоном через doc-seal (модель отвечает десятки секунд): таблица doc_seal."""
 
-    def __init__(self, store, client, seal: "SealClient | None" = None) -> None:
-        self.store, self.client, self.seal_client = store, client, seal
+    def __init__(self, store, client, seal: "SealClient | None" = None, truck: "TruckClient | None" = None) -> None:
+        self.store, self.client, self.seal_client, self.truck_client = store, client, seal, truck
         self.pool = ThreadPoolExecutor(max_workers=2)
         with store.lock:
             store.db.execute("create table if not exists doc_check(sha text primary key, result text, at text)")
+            store.db.execute("create table if not exists doc_truck(sha text primary key, result text)")
             store.db.execute("create table if not exists doc_seal(sha text primary key, status text, result text,"
                              " error text, at text)")
             # Перезапуск моста посреди проверки — сама она не закончится: при следующем выборе файла начнётся заново.
@@ -421,6 +431,34 @@ class Checker:
     def cached(self, data: bytes) -> dict | None:
         row = self.store.db.execute("select result from doc_check where sha=?", (sha(data),)).fetchone()
         return json.loads(row[0]) if row else None
+
+    # --- документы машины и водителя --------------------------------------------
+    def truck(self, data: bytes) -> dict:
+        """Что модель прочитала в этом файле раньше (пусто — не читала)."""
+        row = self.store.db.execute("select result from doc_truck where sha=?", (sha(data),)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def _check_truck(self, name: str, data: bytes, slot: str, out: dict) -> dict:
+        res = self.truck(data)
+        if not res:
+            try:
+                res = self.truck_client.check(name, data)
+            except Exception as exc:  # проверка — помощь, а не замок
+                log.warning("truck doc %s: %s", name, exc)
+                return out
+            if res.get("doc_type") != "unclear":  # неразборчивое пусть прочитает ещё раз при новой попытке
+                with self.store.lock:
+                    self.store.db.execute("insert or replace into doc_truck values (?,?)",
+                                          (sha(data), json.dumps(res, ensure_ascii=False)))
+                    self.store.db.commit()
+        found, label = res.get("doc_type"), TRUCK[slot][0]
+        if found == slot:
+            read = carrier.describe(carrier.read_model(slot, res))
+            return {**out, "ok": True, "found": slot, "message": f"Вижу {label}." + (f" {read}" if read else "")}
+        if found == "other" or found in TRUCK:
+            like = f" Похоже, это {TRUCK[found][0]}." if found in TRUCK else ""
+            return {**out, "ok": False, "found": found, "message": f"Не вижу {label} в этом файле.{like} Выберите другой файл."}
+        return {**out, "message": f"Не разобрал файл: убедитесь сами, что это {label}."} if out["ok"] else out
 
     # --- подпись и печать ------------------------------------------------------
     def seal(self, digest: str) -> dict:
@@ -492,8 +530,11 @@ class Checker:
             out = check(hit["text"], hit["summary"], expect, slot)
         if slot in TRUCK and out.get("found") != slot and out["ok"]:
             out["message"] = f"Фото и сканы пока не проверяю: убедитесь сами, что это {TRUCK[slot][0]}."
+        # Документы машины и водителя (и фото): что это и какие в нём данные, смотрит модель.
+        if slot in TRUCK and ext in SEAL_EXT and self.truck_client:
+            out = self._check_truck(name, data, slot, out)
         # Договор (и скан, и фото): подпись и печать смотрит модель по самому файлу.
-        carrier = slot == "carrier_contract"
-        if (expect == "contract" or carrier) and out["ok"] and ext in SEAL_EXT and self.seal_client:
-            out["seal"] = self.start_seal(name, data, carrier)
+        haul = slot == "carrier_contract"
+        if (expect == "contract" or haul) and out["ok"] and ext in SEAL_EXT and self.seal_client:
+            out["seal"] = self.start_seal(name, data, haul)
         return out

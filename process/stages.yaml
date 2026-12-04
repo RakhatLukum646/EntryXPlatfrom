@@ -117,6 +117,7 @@ doc_types:
   truck_docs: "Загрузить документы машины и водителя"
   carrier_requisites: "Реквизиты перевозчика"
   carrier_draft: "Договор перевозки (наша редакция)"
+  truck_data: "Данные из документов перевозчика"
   truck_passport: "Техпаспорт тягача и прицепа"
   driver_license: "Удостоверение водителя"
   driver_poa: "Сделать доверенность на водителя"
@@ -740,6 +741,7 @@ stages:
         draft: carrier
         docs:
         - carrier_draft
+        - truck_data
         - carrier_requisites
         - truck_passport
         - driver_license
@@ -772,6 +774,18 @@ stages:
           value: '{carrierAddress}'
         - label: Не нашёл в реквизитах
           value: '{carrierMissing}'
+        - label: Госномера по техпаспорту
+          value: '{truckPlates}'
+        - label: VIN
+          value: '{truckVin}'
+        - label: Водитель по удостоверению
+          value: '{driverFullName}'
+        - label: ИИН водителя
+          value: '{driverIin}'
+        - label: Номер удостоверения
+          value: '{driverLicense}'
+        - label: Удостоверение действует до
+          value: '{driverLicenseUntil}'
         chain:
         - role: sveta
           card: '4'
@@ -779,9 +793,20 @@ stages:
           head: Шаг 4 · Договор и доверенность
           title: Сделать доверенность на водителя
           ask: '{deal}: Свет, сделай доверенность на водителя {driverName|по заявке}{truckNumber?, машина :}{truckNumber|} и загрузи сюда.'
+          autofill: carrier
           docs:
+          - truck_data
           - driver_license
           - truck_passport
+          info:
+          - label: Водитель по удостоверению
+            value: '{driverFullName}'
+          - label: ИИН водителя
+            value: '{driverIin}'
+          - label: Номер удостоверения
+            value: '{driverLicense}'
+          - label: Госномера по техпаспорту
+            value: '{truckPlates}'
           options:
           - label: Загрузить
             upload: driver_poa
