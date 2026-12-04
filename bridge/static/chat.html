@@ -237,7 +237,7 @@ function renderTop() {
   const a = meAgent(), i = S.agents.indexOf(a), n = S.me ? S.me.tasks.length : 0;
   const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}<button class="pop-i" role="menuitem" data-logout="1"><span class="t"><b>Выйти</b><small>${esc(S.who || "")}</small></span></button></div>` : "";
   $("top").innerHTML = `<div class="brand"><span class="logo">${ic("spark", 18, 2.2)}</span><div><b>Entryx AI <small class="ver">v1</small></b><span class="sub">Процесс ENTRYX v4 · сделки из CRM, агенты ролей в Dify</span></div></div>
-  <div class="top-r"><a class="tbtn" href="/tasks">${ic("panel", 16)}Задачи</a><a class="tbtn" href="/">${ic("panel", 16)}Трекер проектов</a><div class="rel"><button class="rolebtn" data-pop="1" aria-haspopup="true" aria-expanded="${S.pop}">${avatar(a, Math.max(i, 0))}<span><b>${esc(a.people.join(", "))}</b><small>${esc(a.roles.join(", "))}</small></span>${n ? `<span class="badge">${n}</span>` : ""}</button>${pop}</div></div>`;
+  <div class="top-r">${S.agent === "manager" ? `<a class="tbtn" href="/sales/new" style="display:inline-flex;font-size:12px">+ Новая сделка</a>` : ""}<a class="tbtn" href="/tasks">${ic("panel", 16)}Задачи</a><a class="tbtn" href="/">${ic("panel", 16)}Трекер проектов</a><div class="rel"><button class="rolebtn" data-pop="1" aria-haspopup="true" aria-expanded="${S.pop}">${avatar(a, Math.max(i, 0))}<span><b>${esc(a.people.join(", "))}</b><small>${esc(a.roles.join(", "))}</small></span>${n ? `<span class="badge">${n}</span>` : ""}</button>${pop}</div></div>`;
   document.title = (n ? `(${n}) ` : "") + (a.people.join(", ") || "Entryx") + " · Entryx AI";
 }
 
@@ -261,7 +261,7 @@ function markRead() {
 }
 function tabbarHTML() {
   const nt = S.me ? S.me.tasks.length : 0, nb = (S.me ? S.me.projects.reduce((n, p) => n + unreadG(p), 0) : 0) + unreadA();
-  return `<nav class="tabbar" aria-label="Разделы"><button class="tab${S.scr === "today" ? " on" : ""}" data-go="today">${ic("today", 24, 1.8)}<span>Сегодня</span>${nt ? `<span class="badge" aria-label="Ждут действия: ${nt}">${nt}</span>` : ""}</button><button class="tab${S.scr === "notif" ? " on" : ""}" data-go="notif">${ic("bell", 24, 1.8)}<span>Уведомления</span>${nb ? `<span class="badge" aria-label="Непрочитано: ${nb}">${nb}</span>` : ""}</button></nav>`;
+  return `<nav class="tabbar" aria-label="Разделы"><button class="tab${S.scr === "today" ? " on" : ""}" data-go="today">${ic("today", 24, 1.8)}<span>Сегодня</span>${nt ? `<span class="badge" aria-label="Ждут действия: ${nt}">${nt}</span>` : ""}</button><button class="tab${S.scr === "notif" ? " on" : ""}" data-go="notif">${ic("bell", 24, 1.8)}<span>Уведомления</span>${nb ? `<span class="badge" aria-label="Непрочитано: ${nb}">${nb}</span>` : ""}</button>${S.me && S.me.can_open_today ? `<a class="tab" style="text-decoration:none" href="/service?agent=${encodeURIComponent(S.agent)}">${ic("doc", 24, 1.8)}<span>Сервис</span></a>` : ""}</nav>`;
 }
 function todayHTML() {
   const now = Date.now(), me = S.me;
@@ -678,7 +678,7 @@ function pchatHTML() {
   const turn = p ? `<button class="turn" data-prog="1" aria-expanded="${progOpen}">${ic("pin", 15)}<span>${tm ? `<b>${esc(tm[1])}</b> ${esc(tm[2])}` : `<b>${esc(label)}</b>`}</span><span class="tchev">${ic("chev", 16)}</span></button>${progOpen ? progHTML(p) : ""}` : "";
   let chat = "";
   if (p) {
-    chat += `<div class="m"><p>Здесь всё по <b>${esc(p.full || p.name)}</b>: задачи по шагам поставки, документы и статус. Спросите «Где груз?» в любой момент.</p></div>`;
+    chat += `<div class="m"><p>Здесь всё по <b>${esc(p.full || p.name)}</b>: ${/^П[1-7] ·/.test(p.stage) ? 'задачи продаж, ТЗ, просчёты, КП и согласования.' : 'задачи по шагам поставки, документы и статус. Спросите «Где груз?» в любой момент.'}</p></div>`;
     // Лента: сделанные задачи и проблемы — по времени. Статусы бота («перевёл сделку», «в группу») живут в
     // «Уведомлениях» (замечание босса); смену этапа после своего ответа человек видит один раз — под этим ответом.
     // Только смены этапа, которые вызвал ответ самого человека (его задача закрылась последней перед сменой).

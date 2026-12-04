@@ -1,0 +1,155 @@
+"""Sales P1–P7 uses the existing cards and flows into the existing purchasing process."""
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "bridge"), str(Path(__file__).resolve().parent)]
+from engine import Engine, Store, STAGES, PROCESS, step_of, options_of, BUSINESS_TZ
+from sales import sales_fields
+from test_target_flow import MemoryCRM
+
+
+class SalesFlowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.crm = MemoryCRM({"id": "sale", "name": "Тест продаж", "stage": "SALES_NEW"})
+        self.store = Store(Path(self.tmp.name) / "bridge.db")
+        self.addCleanup(self.store.db.close)
+        self.engine = Engine(self.crm, None, self.store)
+        self.engine.on_deal(self.crm.get("opportunities", "sale"))
+
+    def row(self, screen):
+        return next((self.store.task_row(t) for t in self.store.open_task_ids()
+                     if (step_of(self.store.task_row(t)) or {}).get("id") == screen), None)
+
+    def finish(self, screen, fields=None, option=0, reason=None, files=True):
+        row = self.row(screen)
+        self.assertIsNotNone(row, screen)
+        step = step_of(row)
+        values = {}
+        for f in step.get("fields", []):
+            if not f.get("required", True):
+                continue
+            values[f["key"]] = (f["choices"][0] if f.get("choices") else
+                                date.today().isoformat() if f.get("type") == "date" else
+                                str(max(f.get("min", 0), 10)) if f.get("type") == "number" else "Тест")
+        values.update(fields or {})
+        upload = options_of(step)[option].get("upload") or []
+        upload = [upload] if isinstance(upload, str) else upload
+        attachments = [(kind + ".txt", b"test document", kind) for kind in upload] if files else []
+        result = self.engine.answer(row[0], option, fields=values, files=attachments, reason=reason,
+                                    files_dir=Path(self.tmp.name) / "files", public_url="http://test")
+        if not result.get("kept"):
+            self.engine.on_task_done(row[0])
+        return result
+
+    def to_compare(self):
+        self.finish('П1/1')
+        self.finish('П2/1')
+        self.finish('П3/1')
+
+    def to_sign(self):
+        self.to_compare()
+        self.finish('П4/1', {"salesRevenue": "100000", "salesCost": "80000"})
+        self.finish('П5/1')
+        self.finish('П6/1')
+
+    def test_complete_sale_goes_to_existing_sverka_with_same_deal_and_signed_docs(self):
+        self.to_sign()
+        self.finish('П7/1')
+        for screen in ('П7/2', 'П7/3'):
+            self.finish(screen)
+            self.assertIsNone(self.row('П7/5'))
+        self.finish('П7/4')
+        self.finish('П7/5')
+        self.finish('П7/6', {"needCustomerAdvance": "Не нужен"})
+        deal = self.crm.get('opportunities', 'sale')
+        self.assertEqual(deal['stage'], 'SVERKA')
+        self.assertTrue(deal['salesSigned'])
+        self.assertTrue(self.store.docs('sale', 'contract'))
+        self.assertTrue(self.store.docs('sale', 'spec'))
+        self.assertEqual(len(self.crm.list('opportunities')), 1)
+        self.assertIsNone(self.row('1/1'))  # no repeated upload task from the legacy entry
+        self.assertTrue(any(r[0] for r in self.store.db.execute("select id from task where stage='SVERKA' and done=0")))
+
+    def test_low_margin_waits_for_zhenya_and_is_reset_by_new_calculation(self):
+        self.to_compare()
+        self.finish('П4/1', {"salesRevenue": "100000", "salesCost": "95000"})
+        self.assertEqual(self.crm.get('opportunities', 'sale')['salesMargin'], '5.00')
+        self.assertIsNone(self.row('П5/1'))
+        self.assertEqual(self.row('П4/2')[4], 'zhenya')
+        self.finish('П4/2')
+        self.assertIsNotNone(self.row('П5/1'))
+        self.finish('П5/1', option=1, reason='Новая цена')
+        self.finish('П4/1', {"salesRevenue": "100000", "salesCost": "96000"})
+        self.assertFalse(self.crm.get('opportunities', 'sale')['salesMarginApproved'])
+        self.assertIsNotNone(self.row('П4/2'))
+
+    def test_missing_tz_cannot_close_qualification(self):
+        self.finish('П1/1')
+        with self.assertRaises(ValueError):
+            self.finish('П2/1', files=False)
+        self.assertIsNotNone(self.row('П2/1'))
+
+    def test_contract_rejection_closes_old_approvals_and_starts_fresh_cycle(self):
+        self.to_sign()
+        self.finish('П7/1')
+        self.finish('П7/2')
+        old_ids = {self.row(s)[0] for s in ('П7/3', 'П7/4')}
+        self.finish('П7/3', option=1, reason='Изменить срок оплаты')
+        self.assertIsNotNone(self.row('П7/1'))
+        self.assertTrue(all(self.crm.get('tasks', t)['status'] == 'DONE' for t in old_ids))
+        self.assertIsNone(self.row('П7/5'))
+        self.finish('П7/1')
+        self.assertTrue(all(self.row(s) is not None for s in ('П7/2', 'П7/3', 'П7/4')))
+        self.assertTrue(all(self.row(s)[0] not in old_ids for s in ('П7/3', 'П7/4')))
+
+    def test_contact_keeps_task_and_reschedules_both_crm_and_store(self):
+        self.to_sign()
+        self.finish('П7/1', option=1, reason='Заказчик уточняет условия')
+        task_id = self.row('П6/1')[0]
+        result = self.finish('П6/1', option=1, fields={'salesContactNote': 'Позвонил, ждём ответ'})
+        self.assertTrue(result['kept'])
+        self.assertEqual(self.row('П6/1')[0], task_id)
+        due = self.crm.get('tasks', task_id)['dueAt']
+        self.assertEqual(self.store.db.execute('select due from task where id=?', [task_id]).fetchone()[0], due)
+        self.assertEqual(self.crm.get('opportunities', 'sale')['salesLastContact'], date.today().isoformat())
+
+    def test_expired_offer_blocks_customer_acceptance_but_allows_recalculation(self):
+        self.to_sign()
+        self.finish('П7/1', option=1, reason='Уточнение')
+        self.crm.update('opportunities', 'sale', {'salesOfferValidUntil': '2000-01-01'})
+        with self.assertRaisesRegex(ValueError, 'КП истекло'):
+            self.finish('П6/1')
+        self.finish('П6/1', option=2, reason='Обновить цену')
+        self.assertIsNotNone(self.row('П4/1'))
+
+    def test_manager_must_review_contract_and_signed_files_are_required(self):
+        self.to_sign()
+        with self.assertRaisesRegex(ValueError, 'изучить'):
+            self.finish('П7/1', {'salesManagerReviewed': 'Не изучил'})
+        self.finish('П7/1')
+        for screen in ('П7/2', 'П7/3', 'П7/4', 'П7/5'):
+            self.finish(screen)
+        with self.assertRaises(ValueError):
+            self.finish('П7/6', files=False)
+        self.assertEqual(self.crm.get('opportunities', 'sale')['stage'], 'SALES_SIGN')
+
+    def test_existing_purchase_deal_stays_on_existing_path(self):
+        self.crm.update('opportunities', 'sale', {'stage': 'DOGOVOR'})
+        self.engine.on_deal(self.crm.get('opportunities', 'sale'))
+        self.assertIsNotNone(self.row('1/1'))
+        self.assertEqual(self.crm.get('opportunities', 'sale')['stage'], 'DOGOVOR')
+
+    def test_margin_boundary_and_offer_weekends(self):
+        out = sales_fields({'sales_rule':'economics'}, {'save':True}, {}, {'salesRevenue':'100','salesCost':'90'}, date.today())
+        self.assertFalse(out['salesNeedsMarginApproval'])
+        out = sales_fields({'sales_rule':'offer'}, {'save':True}, {}, {'salesOfferDate':'2026-12-04'}, date(2026,12,4))
+        self.assertEqual(out['salesOfferValidUntil'], '2026-12-18')
+
+
+if __name__ == '__main__':
+    unittest.main()

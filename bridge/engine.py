@@ -1203,6 +1203,10 @@ class Engine:
         stored = {k: (v == field_defs[k]["choices"][0]) if field_defs[k].get("type") == "bool" else v
                   for k, v in values.items()}
 
+        if step.get("sales_rule"):
+            from sales import sales_fields
+            stored = sales_fields(step, opt, deal, stored, datetime.now(BUSINESS_TZ).date())
+
         if len(kinds) > 1:
             saved = []
             for kind in kinds:
@@ -1458,7 +1462,14 @@ class Engine:
             body += "\n\n" + note_md
         if opt.get("keep"):
             # Не закрываем: человек продолжает (логист ищет машину), а руководитель получает уведомление о проблеме.
-            self.crm.update("tasks", task_id, {"bodyV2": {"markdown": body}})
+            update = {"bodyV2": {"markdown": body}}
+            if opt.get("reschedule_days"):
+                update["dueAt"] = (datetime.now(timezone.utc) + timedelta(days=opt["reschedule_days"])).isoformat()
+            self.crm.update("tasks", task_id, update)
+            if update.get("dueAt"):
+                with self.store.lock:
+                    self.store.db.execute("update task set due=? where id=?", (update["dueAt"], task_id))
+                    self.store.db.commit()
             if opt.get("snooze"):
                 self.snooze(task_id, step_of(row), deal, opt["snooze"])
             return {"option": opt, "person": person, "title": task.get("title"), "branch": None, "deal": deal,
@@ -1468,6 +1479,17 @@ class Engine:
         self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {"markdown": body}})
         if opt.get("stage"):
             self.move(deal, opt["stage"], note)
+            if opt.get("restart"):
+                # A sales revision starts a fresh task cycle, including same-stage contract returns.
+                # Old parallel approvals must not count towards the replacement document package.
+                rows = self.store.db.execute("select id,stage from task where deal_id=? and done=0", (deal_id,)).fetchall()
+                for old_id, old_stage in rows:
+                    if old_stage.startswith("SALES_"):
+                        old = self.crm.get("tasks", old_id)
+                        if old and old.get("status") != "DONE":
+                            self.crm.update("tasks", old_id, {"status": "DONE"})
+                        self.store.drop(old_id)
+                self.open_wave({**deal, "stage": opt["stage"]}, opt["stage"], 0)
         return {"option": opt, "person": person, "title": task.get("title"), "branch": branch,
                 "deal": deal, "stage": stage_key, "wave": wave, "card": card, "forecast": forecast}
 

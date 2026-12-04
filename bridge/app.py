@@ -132,6 +132,12 @@ def whoami(request: Request) -> dict:
 from push import configure_push
 push_service = configure_push(app, crm, engine, DB_PATH, auth=auth)
 
+from service import configure_service
+service_desk = configure_service(app)
+
+from sales import configure_sales
+configure_sales(app, crm, engine, lock)
+
 
 @app.middleware("http")
 async def prevent_callback_caching(request: Request, call_next):

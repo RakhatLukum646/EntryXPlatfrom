@@ -52,10 +52,11 @@ def main() -> None:
     unchanged = [(o["value"], o["label"], o["position"]) for o in options] == [
         (o["value"], o["label"], o["position"]) for o in sorted(existing.values(), key=lambda o: o["position"])
     ]
-    if unchanged:
+    default_changed = stage_field.get("defaultValue") not in ("'SALES_NEW'", "SALES_NEW")
+    if unchanged and not default_changed:
         print("stages: unchanged")
     else:
-        crm.update_field(stage_field["id"], {"options": options, "defaultValue": "'DOGOVOR'"})
+        crm.update_field(stage_field["id"], {"options": options, "defaultValue": "'SALES_NEW'"})
         print("stages:", ", ".join(o["label"] for o in options))
 
     sync_kanban_columns(crm, stage_field["id"], [o["value"] for o in options])
