@@ -70,7 +70,8 @@ class RealtimeHub:
                 self.pending[key] = future
                 waiters.append((key, future, connection.installation, connection.agent))
                 try:
-                    await asyncio.wait_for(connection.send({'type': 'notification', 'data': payload}), timeout=1)
+                    async with asyncio.timeout(1):
+                        await connection.send({'type': 'notification', 'data': payload})
                 except Exception:
                     if not future.done():
                         future.set_result(False)

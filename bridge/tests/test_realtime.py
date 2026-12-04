@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from realtime import RealtimeHub
@@ -63,9 +64,38 @@ class RealtimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancellation_cleans_pending_acknowledgements(self):
         self.connect(ack=False)
-        task = asyncio.create_task(self.hub.broadcast({'manager': self.payload}))
-        await asyncio.sleep(.001)
-        task.cancel()
+        self.hub.ack_timeout = 60
+        waiting = asyncio.Event()
+        original_wait = asyncio.wait
+
+        async def wait_for_ack(*args, **kwargs):
+            waiting.set()
+            return await original_wait(*args, **kwargs)
+
+        with patch('realtime.asyncio.wait', side_effect=wait_for_ack):
+            task = asyncio.create_task(self.hub.broadcast({'manager': self.payload}))
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=2)
+                self.assertTrue(self.hub.pending)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(self.hub.pending, {})
+
+    async def test_cancellation_as_send_completes_is_not_swallowed(self):
+        hub = self.hub
+
+        class Socket:
+            async def send_json(self, message):
+                asyncio.get_running_loop().call_soon(task.cancel)
+
+        connection = hub.add(Socket())
+        hub.state(connection, 'device', 'manager', True)
+        task = asyncio.create_task(hub.broadcast({'manager': self.payload}))
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.assertEqual(self.hub.pending, {})
