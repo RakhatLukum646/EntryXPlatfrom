@@ -16,6 +16,7 @@ import carrier
 from pto import Pto
 from appdata import card_of, crew_options, feed_of, group_text
 import doc_check
+import chat_docs
 from chat_views import ChatViews
 from tracker import all_tasks
 
@@ -319,7 +320,7 @@ class TargetFlowTests(unittest.TestCase):
         row = self.find("1/1")
         reply = self.views.fill("manager", "двери технические, аванс не нужен, оплата 20 дней")
         self.assertIn("Записал в карточку", reply)
-        self.assertIn("загрузить: Договор", reply)  # файлы из чата не передать — карточка ждёт их
+        self.assertIn("в карточке выбраны файлы: Договор", reply)  # файлы из чата не передать — карточка ждёт их
         self.assertIn(row[0], self.store.open_task_ids())
         card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
         values = {f["key"]: f["value"] for f in card["fields"]}
@@ -546,6 +547,66 @@ class TargetFlowTests(unittest.TestCase):
         self.assertIs(deal["needCustomerAdvance"], True)
         self.assertEqual([d["kind"] for d in self.store.docs("project1")], ["contract", "spec"])
         self.assertTrue(any(step_of(r).get("card") == "1б" for r in self.open_rows()))  # аванс нужен — задача Данилу
+
+    def test_supplier_comments_go_by_letter_and_do_not_stick_to_the_next_button(self):
+        row = self.start("1/7", "SVERKA")
+        files_dir = Path(self.temp.name) / "files"
+        res = self.engine.answer(row[0], 1, reason="не тот размер", fields={"factoryEmail": "zavod@example.com"},
+                                 files_dir=files_dir)
+        self.assertIn("Комментарии ушли письмом на zavod@example.com", res["reply"])
+        self.assertIn("не тот размер", self.mails[-1][2])
+        self.engine.answer(row[0], 0, reason="не тот размер", files_dir=files_dir)  # «сходятся» — без причины
+        self.assertNotIn("не тот размер", self.store.answers("project1", ["yulia"])[-1]["data"]["reason"])
+
+    def test_supplier_comments_without_mail_say_so(self):
+        self.engine.mailer = None
+        row = self.start("1/7", "SVERKA")
+        res = self.engine.answer(row[0], 1, reason="не тот цвет")
+        self.assertIn("почта бота не подключена", res["reply"])
+        self.assertTrue(res["kept"])
+
+    def test_advance_sum_comes_from_the_bill_and_letter_names_order_and_sum(self):
+        bill = "СЧЁТ НА ОПЛАТУ № 5500\nСумма: 12 000 000 тенге\nАванс 30%: 3 600 000 тенге\nГотовность: 12.12.2026"
+        self.engine.doc_text = lambda deal_id, kind: bill if kind == "factory_bill" else ""
+        row = self.start("1а/2", "AVANS_ZAVOD")
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertEqual({f["key"]: f["value"] for f in card["fields"]}["factoryAdvanceSum"], "3600000")
+        mail = STEP_CATALOG["1а/7"]["mail"]["body"]
+        text = fill(mail, {"name": "ЖК", "person": "Юлия", "orderNumber": "5500", "factoryAdvanceSum": "3600000"}).replace("\u00a0", " ")
+        self.assertIn("заказ завода № 5500 аванс 3 600 000 ₸ оплачен", text)
+        self.assertIn("По заказу ЖК аванс оплачен", fill(mail, {"name": "ЖК", "person": "Юлия"}))
+
+    def test_postponed_advance_returns_to_madina_on_the_chosen_day(self):
+        row = self.start("1а/3", "AVANS_ZAVOD", wave=1)
+        with self.assertRaisesRegex(ValueError, "напомнить через"):
+            self.engine.answer(row[0], 1, reason="нет денег")
+        self.engine.answer(row[0], 1, reason="нет денег", fields={"fadvDays": "3"})
+        self.engine.on_task_done(row[0])
+        due = (datetime.now(BUSINESS_TZ).date() + timedelta(days=3)).isoformat()
+        self.assertEqual(self.crm.get("opportunities", "project1")["factoryAdvanceRemindOn"], due)
+        retry = next(r for r in self.open_rows() if r[4] == "madina")
+        self.assertFalse(self.engine.available(step_of(retry), self.crm.get("opportunities", "project1")))
+
+    def test_advance_payments_cannot_close_without_a_file(self):
+        for screen in ("1/1б", "1/7б", "1а/6"):
+            self.assertTrue(options_of(STEP_CATALOG[screen])[0]["slot"])
+            self.assertTrue(options_of(STEP_CATALOG[screen])[0]["upload"])
+
+    def test_chat_gives_links_to_deal_documents(self):
+        files_dir = Path(self.temp.name) / "files"
+        for kind in ("contract", "factory_bill", "factory_invoice"):
+            self.engine.save_files("project1", "", kind, [(f"{kind}.pdf", b"%PDF")], "yulia", files_dir, "")
+        ask = lambda q, scope="": chat_docs.answer(q, scope, self.crm.list("opportunities"), self.store.docs, "http://app")
+        listed = ask("какие документы есть?", "project1")
+        self.assertEqual(listed.count("](http://app/files/"), 3)
+        bill = ask("дай мне счет завода по ЖК Атлант")
+        self.assertIn("factory_bill.pdf", bill)
+        self.assertNotIn("contract.pdf", bill)
+        self.assertIn("такого документа нет", ask("скинь техпаспорт", "project1"))
+        self.assertIn("По какой сделке", ask("какие документы есть?"))
+        for question in ("о чем этот договор?", "какая дата подписания договора?", "какие документы нужны для монтажа?",
+                         "дай черновик письма", "где груз?"):
+            self.assertIsNone(ask(question, "project1"), question)
 
     def test_registry_date_is_stamped_for_madina(self):
         row = self.start("1а/2", "AVANS_ZAVOD")

@@ -69,6 +69,12 @@ fields:
   factoryInvoiceRegistered: "Счёт на аванс заводу в реестре с"
   customerAdvanceDue: "Аванс заказчика: оплатить до"
   factoryAdvanceSum: "Аванс заводу, сумма"
+  factoryBillDate: "Счёт завода от"
+  factoryBillSum: "Сумма счёта завода"
+  factoryReadyDate: "Готовность по счёту завода"
+  fadvDays: "Утверждение аванса: напомнить через, дней"
+  factoryAdvanceRemindOn: "Напомнить об утверждении аванса"
+  customerAdvanceSum: "Аванс заказчика, сумма"
   factoryEmail: "Почта завода"
   launchRemindDays: "Напомнить заводу через, дней"
   launchRemindOn: "Напомнить заводу о запуске"
@@ -104,6 +110,8 @@ doc_types:
   factory_bill: "Счёт завода"
   factory_invoice: "Счёт завода на аванс"
   factory_payment: "Платёжка: аванс заводу"
+  customer_invoice: "Счёт на аванс заказчику"
+  customer_advance_payment: "Платёжка: аванс заказчика"
   mont_contract: "Договор на монтаж"
   mont_contract_signed: "Договор на монтаж, подписанный заказчиком"
   mont_invoice: "Счёт на предоплату монтажа"
@@ -153,7 +161,7 @@ phases:
   - {name: "Закрытие", stages: [NAKLADNYE, OZHIDAET_OPLATU, OPLACHENO]}
 
 # Суммы: в текстах бота и карточках — «2 400 000», в сделке хранится число.
-money_fields: [transportCost, loadersCost, factoryAdvanceSum]
+money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum]
 
 # Дорога от завода до объекта, дней (эталон ЖК «Атлант»: отгрузка 16-го, приёмка 23-го). Пока дату доставки
 # не вписали на границе, срок поставки на объект бот считает от готовности.
@@ -220,7 +228,20 @@ stages:
           options: [{label: "Подтвердить", upload: [contract, spec], save: true, reply: "Договор и спецификация в сделке."}]
           # Аванс заказчика: задача Данилу появляется, только если он отметил «Нужен».
           spawn:
-            - {role: manager, card: "1б", when: needCustomerAdvance, blocking: false, task: "Выставить счёт на аванс по договору, отправить снабженцу, вписать срок оплаты.", rules: ["Сверка аванс не ждёт: аванс держит только переход в «Подпись и запуск»"]}
+            # Сверка аванс не ждёт: он держит только переход в «Подпись и запуск». Без файла счёта задача не закрывается.
+            - role: manager
+              card: "1б"
+              id: "1/1б"
+              when: needCustomerAdvance
+              blocking: false
+              head: "Шаг 1 · Запуск"
+              title: "Выставить счёт на аванс заказчику"
+              ask: "{deal}: Данил, выставь заказчику счёт на аванс по договору, отправь снабженцу и загрузи счёт сюда."
+              docs: [contract]
+              fields:
+                - {key: customerAdvanceSum, label: "Сумма аванса", type: number, min: 1, required: false}
+                - {key: customerAdvanceDue, label: "Аванс оплатить до", type: date, required: false}
+              options: [{label: "Загрузить счёт", upload: customer_invoice, slot: true, save: true, reply: "Счёт на аванс в сделке."}]
           chain:
             - id: "1/3"
               title: "Заполнить карточку сделки"
@@ -262,7 +283,14 @@ stages:
               title: "Загрузить счёт и спецификацию завода"
               ask: "{deal}: Юль, загрузи счёт и спецификацию от завода: дальше сверка со спецификацией заказчика."
               docs: [spec]
-              options: [{label: "Подтвердить", upload: [factory_bill, spec_final], reply: "Счёт и спецификация завода в сделке. Дальше — сверка."}]
+              # Поля бот подставляет из выбранного счёта (bridge/doc_check.py), Юля проверяет.
+              fields:
+                - {key: orderNumber, label: "Номер заказа завода", required: false}
+                - {key: factoryBillDate, label: "Счёт от", type: date, required: false}
+                - {key: factoryBillSum, label: "Сумма счёта", type: number, min: 0, required: false}
+                - {key: factoryAdvanceSum, label: "Сумма аванса", type: number, min: 0, required: false}
+                - {key: factoryReadyDate, label: "Готовность по счёту", type: date, required: false}
+              options: [{label: "Подтвердить", upload: [factory_bill, spec_final], save: true, reply: "Счёт и спецификация завода в сделке. Дальше — сверка."}]
             - id: "1/7"
               due_days: 3
               # Срок сверки сорван — бот один раз пишет в группу проекта (bridge/app.py, overdue_posts).
@@ -271,11 +299,26 @@ stages:
               pto: {kind: specification, label: "Проверить через СмартПТО"}
               ask: "{deal}: Юль, сверь спецификацию завода со спецификацией заказчика — через СмартПТО или вручную. Есть расхождения — отправь заводу комментарии: задача останется у тебя, пока всё не сойдётся."
               docs: [spec, spec_final, factory_bill]
+              fields: [{key: factoryEmail, label: "Почта завода (для комментариев)", required: false, hint: "zakaz@zavod.kz"}]
               options:
                 - {label: "Спецификации сходятся", pto_approve: true, reply: "Принято. Спецификации пойдут на подпись.", group: "Подпись и запуск"}
-                - {label: "Отправить комментарии заводу", reason: true, keep: true, reply: "Записал. Когда завод пришлёт новую версию, загрузи её здесь кнопкой «Новая версия от завода» и сверь ещё раз."}
+                # `comment_mail`: комментарии уходят заводу письмом; почта не подключена или не вписана — бот об этом скажет.
+                - {label: "Отправить комментарии заводу", reason: true, keep: true, save: true, comment_mail: {to: factoryEmail, subject: "{deal}: замечания по спецификации", body: "Здравствуйте!\n\nПо заказу {deal} сверили спецификацию, есть замечания:\n\n{reason}\n\nПришлите, пожалуйста, исправленные счёт и спецификацию.\n\nС уважением,\n{person}, Entryx", attach: [spec]}, reply: "Записал. Когда завод пришлёт новую версию, загрузи её здесь кнопкой «Новая версия от завода» и сверь ещё раз."}
                 - {label: "Новая версия от завода", upload: spec_final, keep: true, reply: "Новую версию завода сохранил. Сверь ещё раз."}
-        - {role: buh, card: "1б", when: needCustomerAdvance, blocking: false, due_field: customerAdvanceDue, task: "Найти оплату аванса в выписке, прикрепить платёжку, поставить отметку «Аванс оплачен».", rules: ["Менеджеру напрямую не пишет: только в сделке"], opts: advance_pay}
+        - role: buh
+          card: "1б"
+          id: "1/7б"
+          when: needCustomerAdvance
+          blocking: false
+          due_field: customerAdvanceDue
+          head: "Шаг 1 · Запуск"
+          title: "Найти оплату аванса заказчика"
+          ask: "{deal}: найдите в выписке оплату аванса заказчика и загрузите платёжку."
+          docs: [customer_invoice, contract]
+          info:
+            - {label: "Аванс по счёту", value: "{customerAdvanceSum} ₸"}
+            - {label: "Оплатить до", value: "{customerAdvanceDue}"}
+          opts: advance_pay
 
   - key: PODPIS
     label: "Подпись и запуск"
@@ -321,6 +364,7 @@ stages:
           chain:
             - id: "1/17"
               title: "Ответ завода на «Готов к запуску»"
+              autofill: factory_ready
               ask: "{deal}: Юль, что ответил завод? Впиши срок изготовления из письма. Нужен аванс — приложи счёт на аванс."
               fields: [{key: productionDue, label: "Срок изготовления (по письму завода)", type: date}]
               options:
@@ -340,6 +384,7 @@ stages:
           title: "Поставить счёт на аванс в реестр"
           # Строку в реестр (Google-таблица) ставит бот (bridge/registry.py); сумму он берёт из счёта, Юля проверяет.
           ask: "{deal}: Юль, ставлю счёт на аванс в реестр платежей. Проверь сумму и срок оплаты."
+          autofill: factory_advance
           docs: [factory_invoice]
           fields:
             - {key: factoryAdvanceSum, label: "Сумма аванса", type: number, min: 1}
@@ -356,6 +401,7 @@ stages:
           ask: "{deal}: Мадин, счёт на аванс заводу {factory|по сделке} в реестре{factoryInvoiceRegistered? с :}{factoryInvoiceRegistered|}. Утвердишь?"
           docs: [factory_invoice]
           open: "Открыть счёт"
+          fields: [{key: fadvDays, label: "Если перенести: напомнить через, дней", type: number, min: 1, hint: "2", required: false}]
           info:
             - {label: "Заказ", value: "{deal}{doorsCount?, :}{doorsCount|}{doorsCount? дверей:}"}
             - {label: "Завод", value: "{factory}"}
@@ -364,7 +410,7 @@ stages:
             - {label: "Реестр", value: "{registryLink}", link: true}
           options:
             - {label: "Утвердить", reply: "Утверждено."}
-            - {label: "Перенести", reason: true, then: fadv_retry}
+            - {label: "Перенести", save: true, need: [fadvDays], reason: true, stamp: factoryAdvanceRemindOn, stamp_days: fadvDays, then: fadv_retry, reply: "Перенёс: вернусь с этим через {fadvDays} дн."}
       - - role: anara
           card: "1а"
           id: "1а/6"
@@ -372,7 +418,10 @@ stages:
           title: "Оплатить аванс заводу и загрузить платёжку"
           ask: "{deal}: Анар, оплати аванс заводу {factory|по счёту}{factoryAdvanceSum? — :}{factoryAdvanceSum|}{factoryAdvanceSum? ₸:} и загрузи платёжку."
           docs: [factory_invoice]
-          options: [{label: "Загрузить", upload: factory_payment, reply: "Платёжка принята."}]
+          info:
+            - {label: "Получатель", value: "{factory}"}
+            - {label: "Сумма аванса", value: "{factoryAdvanceSum} ₸"}
+          options: [{label: "Загрузить", upload: factory_payment, slot: true, reply: "Платёжка принята."}]
       - - role: yulia
           card: "1а"
           id: "1а/7"
@@ -384,7 +433,7 @@ stages:
           mail:
             to: factoryEmail
             subject: "{deal}: аванс оплачен"
-            body: "Здравствуйте!\n\nПо заказу {deal} аванс оплачен, платёжное поручение во вложении.\nПодтвердите, пожалуйста, запуск в производство и срок изготовления.\n\nС уважением,\n{person}, Entryx"
+            body: "Здравствуйте!\n\nПо заказу {deal}{orderNumber?, заказ завода № :}{orderNumber|} аванс{factoryAdvanceSum? :}{factoryAdvanceSum|}{factoryAdvanceSum? ₸:} оплачен, платёжное поручение во вложении.\nПодтвердите, пожалуйста, запуск в производство и срок изготовления.\n\nС уважением,\n{person}, Entryx"
             attach: [factory_payment]
           options:
             - {label: "Отправить", save: true, mail: true, reply: "Письмо с платёжкой ушло на {factoryEmail}.", group: "Аванс заводу оплачен"}
@@ -1625,7 +1674,7 @@ stages:
 #   stage  — перевести сделку в служебный этап (Отложена / Отменена) по решению человека.
 option_sets:
   advance_pay:
-    - {label: "Аванс оплачен", set: {customerAdvancePaid: true}}
+    - {label: "Аванс оплачен", upload: customer_advance_payment, slot: true, set: {customerAdvancePaid: true}, reply: "Аванс заказчика оплачен, платёжка в сделке."}
     - {label: "Оплаты нет в выписке", reason: true, then: advance_remind}
   advance_remind:
     - {label: "Заказчик оплатил — проверить выписку", then: advance_check}
@@ -1738,11 +1787,11 @@ option_sets:
 # Задача ветки встаёт в текущий шаг сделки и держит переход (если не `blocking: false`).
 branches:
   advance_remind: {role: manager, card: "1б", due_days: 1, opts: advance_remind, task: "Аванс не оплачен в срок. Напомнить заказчику об авансе (почта или WhatsApp) и внести его ответ."}
-  advance_check:  {role: buh, card: "1б", due_days: 1, opts: advance_pay, task: "Заказчик говорит, что оплатил аванс. Найти оплату в выписке и поставить отметку."}
+  advance_check:  {role: buh, card: "1б", due_days: 1, opts: advance_pay, head: "Шаг 1 · Запуск", title: "Проверить оплату аванса в выписке", ask: "{deal}: заказчик говорит, что оплатил аванс. Найдите оплату в выписке и загрузите платёжку.", docs: [customer_invoice], task: "Заказчик говорит, что оплатил аванс. Найти оплату в выписке и поставить отметку."}
   advance_decide: {role: zhenya, card: "1б", due_days: 1, opts: advance_decide, task: "Заказчик не оплатил аванс после напоминаний. Решить: ждём или переводим сделку в «Отложена»."}
   launch_remind:  {role: yulia, card: "1а", available_field: launchRemindOn, due_field: launchRemindOn, head: "Шаг 1а · Аванс заводу", title: "Напомнить заводу о запуске", ask: "{deal}: Юль, завод так и не подтвердил запуск после аванса. Напиши ему ещё раз. Подтвердил?", fields: [{key: launchRemindDays, label: "Напомнить ещё через, дней", type: number, min: 1, hint: "2", required: false}], options: [{label: "Подтвердил", reply: "Записал.", group: ["На изготовлении", "Старт подготовки монтажа"]}, {label: "Нет", save: true, need: [launchRemindDays], reason: true, stamp: launchRemindOn, stamp_days: launchRemindDays, then: launch_remind, reply: "Записал. Через {launchRemindDays} дн. напомню ещё раз."}], task: "Завод не подтвердил запуск после аванса. Написать заводу ещё раз."}
   sverka_fix:     {role: yulia, card: "1", blocking: false, due_days: 2, opts: sverka, task: "Отправить заводу комментарии по спецификации и запросить новую версию. Когда пришлёт — сравнить заново в карточке сверки и загрузить финальную."}
-  fadv_retry:     {role: madina, card: "1а", due_days: 1, opts: fadv_retry, task: "Счёт на аванс заводу второй день в реестре. Утвердить, иначе на 3-й день — эскалация Опердиру."}
+  fadv_retry:     {role: madina, card: "1а", due_days: 1, opts: fadv_retry, available_field: factoryAdvanceRemindOn, due_field: factoryAdvanceRemindOn, head: "Шаг 1а · Аванс заводу", title: "Утвердить аванс заводу (перенесено)", ask: "{deal}: Мадин, оплату аванса заводу переносили. Утвердишь?", docs: [factory_invoice], task: "Счёт на аванс заводу второй день в реестре. Утвердить, иначе на 3-й день — эскалация Опердиру."}
   fadv_decide:    {role: zhenya, card: "1а", due_days: 1, opts: fadv_decide, task: "Аванс заводу не утверждён дважды, запуск производства под угрозой. Решить."}
   factory_shift:  {role: yulia, card: "2", due_days: 2, head: "Шаг 2 · Производство", title: "Записать новый срок от завода", ask: "{deal}: Юль, завод сдвигает срок. Получи официальное письмо с новой датой, впиши её ниже и сообщи менеджеру.", fields: [{key: productionDue, label: "Новый срок изготовления", type: date}], options: [{label: "Записать новый срок", save: true, reply: "Новый срок записал: {productionDue:first}. Сроки задач пересчитаются."}], task: "Завод сдвигает срок. Получить официальное письмо с новой датой, вписать её в сделку, сообщить менеджеру."}
   factory_silent: {role: zhenya, card: "2", due_days: 1, opts: decided, task: "Завод не отвечает по статусу заказа. Решить, кто и как выходит на завод."}

@@ -328,7 +328,8 @@ class ChatViews:
         suggested = self.engine.suggested(step, deal)
         missing = [f["label"] for f in step["fields"] if f.get("required", True)
                    and not (draft.get(f["key"]) or field_value(f, deal.get(f["key"])) or suggested.get(f["key"]))]
-        upload = [DOC_TYPES.get(k, k) for k in upload_kinds(opts[0])] if len(opts) == 1 else []
+        have = {d["kind"] for d in self.engine.store.docs(row[1]) if d["task_id"] == row[0]}
+        upload = [DOC_TYPES.get(k, k) for k in upload_kinds(opts[0]) if k not in have] if len(opts) == 1 else []
         if len(opts) == 1 and opts[0].get("save") and not upload and not missing and not unread and not step.get("confirm"):
             try:
                 res = self.engine.answer(row[0], 0, fields=draft)
@@ -339,7 +340,8 @@ class ChatViews:
                 return f"Записал в карточку {title}: {got}.\nЗакрыть шаг не вышло: {exc}\n\n{self.card_link(agent, row)}"
             return f"Готово: {title} — {got}. Шаг закрыт, дальше бот передал сделку по процессу.\n\n{self.menu(agent)}"
         self.engine.store.set_draft(row[0], draft)
-        left = ([f"загрузить: {', '.join(upload)}"] if upload else []) + (
+        # Файлы, выбранные в карточке, но ещё не отправленные, мост не видит — не называем их незагруженными.
+        left = ([f"проверить, что в карточке выбраны файлы: {', '.join(upload)}"] if upload else []) + (
             [f"заполнить: {', '.join(missing)}"] if missing else [])
         tail = ("Осталось " + "; ".join(left) + ", потом нажать «" + opts[0]["label"] + "».") if left else \
             "Проверьте и нажмите кнопку ответа."

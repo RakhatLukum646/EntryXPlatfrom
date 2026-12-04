@@ -21,6 +21,7 @@ import httpx
 import yaml
 
 import carrier
+import doc_check
 import logistics
 from twenty import Twenty
 
@@ -961,6 +962,11 @@ class Engine:
                 self.store.db.execute("update task set blocking=0, spec=? where id=?",
                                       (json.dumps(step, ensure_ascii=False), task_id))
                 refreshed += 1
+            if (role, card, stage_key) == ("manager", "1б", "DOGOVOR") and not step.get("branch") and not step.get("id"):
+                # Счёт на аванс заказчику был карточкой без файла: открытые задачи — на новую, с обязательным счётом.
+                step = {**STEP_CATALOG["1/1б"], "blocking": False}
+                self.store.db.execute("update task set spec=? where id=?", (json.dumps(step, ensure_ascii=False), task_id))
+                refreshed += 1
             current = STEP_CATALOG.get("5/2" if step.get("id") == "5/3" else step.get("id"))
             if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
                 current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due') if step.get(k)}}
@@ -1080,9 +1086,26 @@ class Engine:
         """Чем заполнить пустые поля карточки (`autofill: logistics`) из сделки и её документов."""
         if step.get("autofill") == "carrier":
             return self.carrier_facts(deal.get("id"))
+        if step.get("autofill") == "factory_advance":
+            return {k: v for k, v in self.advance_facts(deal.get("id")).items() if not deal.get(k)}
+        if step.get("autofill") == "factory_ready":
+            ready = deal.get("factoryReadyDate")
+            return {"productionDue": ready} if ready and not deal.get("productionDue") else {}
         if step.get("autofill") != "logistics":
             return {}
         return {k: v for k, v in self.found(deal).items() if not deal.get(k)}
+
+    def advance_facts(self, deal_id: str) -> dict:
+        """Сумма и срок аванса заводу из счёта на аванс, а если его нет — из счёта завода."""
+        out: dict = {}
+        for kind in ("factory_invoice", "factory_bill"):
+            text = self.doc_text(deal_id, kind) if self.doc_text else ""
+            if text:
+                prefill = doc_check.invoice_facts(text, {}, kind)["prefill"]
+                for key in ("factoryAdvanceSum", "factoryAdvanceDue"):
+                    if prefill.get(key):
+                        out.setdefault(key, prefill[key])
+        return out
 
     def carrier_facts(self, deal_id: str) -> dict:
         """Реквизиты перевозчика и данные из документов машины и водителя (текст файлов и то, что прочитано с фото)."""
@@ -1111,6 +1134,8 @@ class Engine:
         if not 0 <= idx < len(opts):
             raise ValueError("Нет такой кнопки.")
         opt = opts[idx]
+        if not opt.get("reason"):  # текст причины от другой кнопки к этому ответу не относится
+            reason = None
         deal = self.crm.get("opportunities", deal_id) or {}
         if not self.available(step, deal):
             raise ValueError(f"Эта задача запланирована на {self.available_on(step, deal).strftime('%d.%m.%Y')}.")
@@ -1203,6 +1228,9 @@ class Engine:
             self.mailer.send(str(deal.get(mail.get("to")) or ""), fill(mail.get("subject") or "", values_) or "",
                              fill(mail.get("body") or "", values_) or "", paths)
             self.store.log(deal_id, "mail", f"Письмо «{fill(mail.get('subject') or '', values_)}» → {deal.get(mail.get('to'))}")
+        mail_note = ""
+        if letter := opt.get("comment_mail"):
+            mail_note = self.send_comments(letter, deal, deal_id, person, reason or "", files_dir)
         registry_link = ""
         if opt.get("registry") == "smr":
             contract = self.store.docs(deal_id, "smr_contract")
@@ -1246,6 +1274,8 @@ class Engine:
         reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
         if registry_link:
             reply += f" Строка: {registry_link}"
+        if mail_note:
+            reply = f"{mail_note} {reply}".strip()
         following = self.next_line(step, opt, deal, res.get("forecast") or "")
         if following:
             reply = f"{reply} {following}".strip()
@@ -1261,6 +1291,21 @@ class Engine:
         if not res.get("kept"):
             self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"], "next": following}
+
+    def send_comments(self, letter: dict, deal: dict, deal_id: str, person: str, reason: str,
+                      files_dir: Path | None) -> str:
+        """Комментарии заводу письмом. Нет почты бота или адреса — не мешаем ответу, а говорим, что не ушло."""
+        to = str(deal.get(letter.get("to")) or "").strip()
+        if not self.mailer:
+            return "Письмо заводу не ушло: почта бота не подключена, отправьте комментарии сами."
+        if not to:
+            return "Письмо заводу не ушло: не вписана почта завода."
+        values = {**deal, "person": person, "reason": reason.strip()}
+        paths = [p for kind in letter.get("attach") or [] for p in [self.doc_path(deal_id, kind, files_dir)] if p]
+        subject = fill(letter.get("subject") or "", values) or ""
+        self.mailer.send(to, subject, fill(letter.get("body") or "", values) or "", paths)
+        self.store.log(deal_id, "mail", f"Письмо «{subject}» → {to}")
+        return f"Комментарии ушли письмом на {to}."
 
     def next_line(self, step: dict, opt: dict, deal: dict, forecast: str) -> str:
         """«Следующий шаг: …» в конце действия, если дальше ждём человека или дату (замечание босса)."""

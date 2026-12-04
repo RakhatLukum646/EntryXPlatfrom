@@ -34,7 +34,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import (  # noqa: E402
     DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
-    fill, step_of,
+    fill, step_of, upload_kinds,
 )
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
@@ -50,6 +50,7 @@ import doc_check  # noqa: E402
 from mailer import Mailer  # noqa: E402
 from registry import Registry  # noqa: E402
 import webchat  # noqa: E402
+import chat_docs  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("entryx.bridge")
@@ -440,6 +441,22 @@ async def chat_api(request: Request) -> StreamingResponse:
         return StreamingResponse(local_answer(agent, query), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     if agent in PROCESS["agents"] and query:
+        # «Какие документы есть», «дай счёт завода» — мост отвечает сам, ссылками на файлы сделки.
+        def documents() -> str | None:
+            with lock:
+                return chat_docs.answer(query, body.get("scope") or "", crm.list("opportunities"),
+                                        engine.store.docs, PUBLIC_URL)
+        try:
+            listed = await run_in_threadpool(documents)
+        except Exception as exc:
+            log.warning("chat docs %s: %s", agent, exc)
+            listed = None
+        if listed:
+            def links() -> Iterator[str]:
+                yield webchat.sse({"event": "message", "answer": listed})
+                yield webchat.sse({"event": "message_end"})
+            return StreamingResponse(links(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         # «Двери технические, аванс не нужен, 20 дней» — поля открытой карточки: мост записывает их сам.
         def fill() -> str | None:
             with lock:
@@ -487,6 +504,7 @@ async def answer_api(request: Request) -> dict:
         files.append((f.get("name") or "file", data, f.get("kind") or ""))  # kind: какой документ из карточки
 
     def run() -> dict:
+        verify_files(row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
         with lock:
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
@@ -503,6 +521,28 @@ async def answer_api(request: Request) -> dict:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, "label": res["option"]["label"], "reply": res["reply"], "files": res["files"],
             "fields": res["fields"]}
+
+
+# Здесь не тот файл закрывает шаг и двигает деньги: проверяем не только при выборе, но и при ответе.
+VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice")
+
+
+def verify_files(row: tuple, idx: int, files: list[tuple]) -> None:
+    opts = options_of(step_of(row))
+    kinds = upload_kinds(opts[idx]) if 0 <= idx < len(opts) else []
+    deal = None
+    for name, data, kind in files:
+        kind = kind or (kinds[0] if len(kinds) == 1 else "")
+        if kind not in VERIFIED:
+            continue
+        deal = deal or crm.get("opportunities", row[1]) or {}
+        try:
+            out = checker.run(name, data, kind, deal)
+        except Exception as exc:  # проверка не ответила — не запираем задачу
+            log.warning("verify %s: %s", kind, exc)
+            continue
+        if not out["ok"]:
+            raise ValueError(out["message"])
 
 
 def prefill_from_checks(deal_id: str, files: list[tuple]) -> None:
@@ -556,7 +596,8 @@ async def check_api(request: Request) -> dict:
     if len(data) > MAX_FILE:
         raise HTTPException(413, f"Файл «{body.get('name')}» больше 25 МБ.")
     try:
-        out = await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "")
+        deal = await run_in_threadpool(crm.get, "opportunities", row[1])
+        out = await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "", deal)
         if (warn := doors_vs_deal(row[1], out)):
             out["ask"] = [*out.get("ask", []), warn]
         return out

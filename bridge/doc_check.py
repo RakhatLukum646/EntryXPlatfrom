@@ -28,7 +28,17 @@ from doc_table import MONTHS, meta, number
 
 # Какой документ ждёт слот карточки (ключ из doc_types процесса).
 EXPECT = {"contract": "contract", "spec": "spec", "spec_final": "spec", "factory_bill": "invoice",
-          "factory_invoice": "invoice", "factory_payment": "payment"}
+          "factory_invoice": "invoice", "factory_payment": "payment", "customer_invoice": "invoice",
+          "customer_advance_payment": "payment"}
+# Платёжки, где кроме вида документа сверяем сумму и получателя со сделкой.
+PAYMENTS = {"factory_payment": "factoryAdvanceSum", "customer_advance_payment": "customerAdvanceSum"}
+ADVANCE_SUM = re.compile(r"(?:аванс|предоплат)\w*(?:\s*\(?\s*(\d{1,3}(?:[.,]\d+)?)\s*%\s*\)?)?\s*(?:[:\-–—=]\s*)?"
+                         r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{5,})(?:[.,]\d{1,2})?(?!\s*%)", re.I)
+BILL_DATE = re.compile(r"сч[её]т(?:\s+на\s+\w+)?\s*(?:№|N)\s*[\w/-]+\s+от\s+«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})",
+                       re.I)
+READY = re.compile(r"(?:готовност\w*|срок\s+изготовлени\w*)[^\d\n]{0,25}?«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})",
+                   re.I)
+ORDER = re.compile(r"заказ\w*(?:\s+завода)?\s*(?:№|N)\s*([\w/-]*\d[\w/-]*)", re.I)
 # Документы машины и водителя (шаг 3/5): по тексту файла — то ли это. Фото и сканы пока не читаем.
 TRUCK = {
     "carrier_requisites": ("реквизиты перевозчика", [r"\b(?:БИН|ИИН|ИНН)\b",
@@ -254,7 +264,13 @@ def supplier(text: str) -> tuple[str, str]:
     return "", ""
 
 
-def invoice_facts(text: str, summary: dict) -> dict:
+def plain(n) -> str:
+    return str(int(n) if float(n).is_integer() else n)
+
+
+def invoice_facts(text: str, summary: dict, slot: str = "") -> dict:
+    """Что взять из счёта. В счёте завода сумма всего заказа и сумма аванса — разные поля."""
+    text = text or ""
     prefill, facts = {}, []
     total = (summary.get("totals") or {}).get("sum")
     if total is None:
@@ -262,12 +278,67 @@ def invoice_facts(text: str, summary: dict) -> dict:
         found = [n for n in found if n]
         total = max(found) if found else None
     if total:
-        prefill["factoryAdvanceSum"] = str(int(total) if float(total).is_integer() else total)
         facts.append(f"Сумма: {fmt(total)}")
-    if (m := PAY_UNTIL.search(text or "")) and (due := parse_day(*m.groups())):
-        prefill["factoryAdvanceDue"] = due.isoformat()
+    advance, percent = None, ""
+    if (m := ADVANCE_SUM.search(text)):
+        percent, advance = m.group(1) or "", number(m.group(2))
+    elif total and (m := re.search(r"(?:аванс|предоплат)\w*\s*[:\-–—]?\s*(\d{1,2})\s*%", text, re.I)):
+        percent, advance = m.group(1), round(total * int(m.group(1)) / 100)
+    if advance:
+        facts.append("Аванс" + (f" {percent}%" if percent else "") + f": {fmt(advance)}")
+    due = (m := PAY_UNTIL.search(text)) and parse_day(*m.groups())
+    if due:
         facts.append(f"Оплатить до {due.strftime('%d.%m.%Y')}")
+    if slot == "customer_invoice":
+        if (amount := advance or total):
+            prefill["customerAdvanceSum"] = plain(amount)
+        return {"prefill": prefill, "facts": facts, "ask": []}
+    if slot == "factory_bill":
+        if total:
+            prefill["factoryBillSum"] = plain(total)
+        if advance:
+            prefill["factoryAdvanceSum"] = plain(advance)
+        if (m := ORDER.search(text)):
+            prefill["orderNumber"] = m.group(1).rstrip("./-")
+            facts.append(f"Заказ № {prefill['orderNumber']}")
+        if (m := BILL_DATE.search(text)) and (day := parse_day(*m.groups())):
+            prefill["factoryBillDate"] = day.isoformat()
+        if (m := READY.search(text)) and (day := parse_day(*m.groups())):
+            prefill["factoryReadyDate"] = day.isoformat()
+            facts.append(f"Готовность {day.strftime('%d.%m.%Y')}")
+    elif (amount := advance or total):  # счёт на аванс: нужна сумма аванса, а не всего заказа
+        prefill["factoryAdvanceSum"] = plain(amount)
+    if due:
+        prefill["factoryAdvanceDue"] = due.isoformat()
     return {"prefill": prefill, "facts": facts, "ask": []}
+
+
+def has_amount(text: str, amount) -> bool:
+    """Есть ли в тексте именно эта сумма, с любыми разделителями разрядов."""
+    digits = str(int(amount))
+    head = len(digits) % 3 or 3
+    groups = [digits[:head], *(digits[i:i + 3] for i in range(head, len(digits), 3))]
+    sep = r"[ \u00a0\u202f.,']?"
+    return bool(re.search(rf"(?<!\d){sep.join(groups)}(?!\d)(?![ \u00a0\u202f']\d{{3}})", text))
+
+
+def payment_problem(text: str, slot: str, deal: dict) -> str:
+    """Платёжка не про этот аванс: другая сумма или другой получатель. Пусто — расхождений не нашли."""
+    if slot not in PAYMENTS or not (text or "").strip():
+        return ""
+    expected = number(str(deal.get(PAYMENTS[slot]) or ""))
+    if expected and not has_amount(text, expected):
+        return f"В платёжке нет суммы аванса {fmt(expected)}. Это другая оплата: выберите другой файл."
+    low = text.lower().replace("ё", "е")
+    if slot == "factory_payment":
+        name = str(deal.get("factory") or "")
+        words = [w[:5] for w in re.findall(r"[а-яa-z0-9]{4,}", name.lower().replace("ё", "е"))
+                 if w not in ("завод", "фабрика", "компания")]
+        if words and not any(w in low for w in words):
+            return f"В платёжке не вижу получателя «{name}». Выберите платёжку этому заводу."
+    elif not any(pattern.search(text) for _, pattern in OURS):
+        return "В платёжке не вижу нашу компанию получателем. Выберите платёжку аванса от заказчика."
+    return ""
 
 
 def fmt(n) -> str:
@@ -308,8 +379,12 @@ def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -
     if expect and found != expect:
         guess = f": похоже, это {NAMES[found]}" if found != "other" else ""
         return {**out, "ok": False, "message": f"{WRONG.get(expect, 'Не тот документ')}{guess}. Выберите другой файл."}
+    stated = m.get("date")
+    if found == "invoice":  # первая дата в счёте — часто срок готовности, а не дата счёта
+        bill = (b := BILL_DATE.search(text)) and parse_day(*b.groups())
+        stated = bill.strftime("%d.%m.%Y") if bill else None
     title = NAMES[found].capitalize() + (f" № {m['number']}" if m.get("number") else "") + \
-        (f" от {m['date']}" if m.get("date") else "")
+        (f" от {stated}" if stated else "")
     out["facts"].append(title)
     if found == "contract":
         extra = contract_facts(text, signed)
@@ -332,7 +407,7 @@ def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -
             out["facts"].append(f"{qty} шт")
             out["prefill"]["doorsCount"] = str(qty)
     elif found == "invoice":
-        extra = invoice_facts(text, summary)
+        extra = invoice_facts(text, summary, slot)
         out["facts"] += extra["facts"]
         out["prefill"] = extra["prefill"]
         if slot in ("factory_bill", "factory_invoice") and (name := supplier(text)[0]):
@@ -507,7 +582,14 @@ class Checker:
             self.store.db.commit()
 
     # --- проверка файла в слоте --------------------------------------------------
-    def run(self, name: str, data: bytes, slot: str) -> dict:
+    def run(self, name: str, data: bytes, slot: str, deal: dict | None = None) -> dict:
+        out = self._run(name, data, slot)
+        if deal and out["ok"] and out.get("found") == "payment":
+            if (problem := payment_problem((self.cached(data) or {}).get("text") or "", slot, deal)):
+                return {**out, "ok": False, "message": problem}
+        return out
+
+    def _run(self, name: str, data: bytes, slot: str) -> dict:
         expect = EXPECT.get(slot) or (slot if slot in TRUCK else None)
         ext = ext_of(name)
         if ext not in READABLE:

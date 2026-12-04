@@ -523,7 +523,7 @@ function logHTML(a, moved) {
 async function answer(t, i, files) {
   const o = t.opts[i];
   if (!o || S.picked[t.id]) return;
-  const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: S.draft[`rsn:${t.id}:txt`] || ""};
+  const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: o.reason ? S.draft[`rsn:${t.id}:txt`] || "" : ""};
   for (const f of t.fields) body.fields[f.key] = f.type === "date" ? isoOf(fieldVal(t, f)) : fieldVal(t, f);
   S.picked[t.id] = o.label; delete S.err[t.id]; renderPhone();
   try {
@@ -532,7 +532,7 @@ async function answer(t, i, files) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
     if (d.pending) { S.note[t.id] = d.reply; delete S.picked[t.id]; await loadMe(); renderPhone(); return; }
-    delete S.draft["rsn:" + t.id]; delete S.slots[t.id]; delete S.chk[t.id]; delete S.note[t.id];
+    delete S.draft["rsn:" + t.id]; delete S.draft[`rsn:${t.id}:txt`]; delete S.slots[t.id]; delete S.chk[t.id]; delete S.note[t.id];
     S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
   } catch (e) {
     delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone(); return;

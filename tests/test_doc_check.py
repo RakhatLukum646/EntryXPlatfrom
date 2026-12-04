@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bridge"))
 import doc_table  # noqa: E402
-from doc_check import check, classify  # noqa: E402
+from doc_check import check, classify, payment_problem  # noqa: E402
 from stamp import stamp, stamped_name  # noqa: E402
 
 FILLER = " Стороны обязуются исполнять обязательства надлежащим образом." * 40
@@ -128,6 +128,27 @@ class DocCheckTests(unittest.TestCase):
         res = check(INVOICE, summary(INVOICE), "invoice")
         self.assertEqual(res["prefill"], {"factoryAdvanceSum": "525000", "factoryAdvanceDue": "2026-10-15"})
         self.assertFalse(check(INVOICE, summary(INVOICE), "payment")["ok"])
+
+    def test_factory_bill_keeps_order_total_and_advance_apart(self):
+        text = ("СЧЁТ НА ОПЛАТУ № 5500\nЗаказ завода № 5500\nСумма: 12 000 000 тенге\n"
+                "Итого: 12 000 000\nАванс 30%: 3 600 000 тенге\nГотовность: 12.12.2026")
+        res = check(text, {}, "invoice", "factory_bill")
+        self.assertEqual(res["prefill"], {"factoryBillSum": "12000000", "factoryAdvanceSum": "3600000",
+                                          "orderNumber": "5500", "factoryReadyDate": "2026-12-12"})
+        self.assertNotIn("от 12.12.2026", res["message"])  # срок готовности — не дата счёта
+        self.assertEqual(check(text, {}, "invoice", "factory_invoice")["prefill"]["factoryAdvanceSum"], "3600000")
+        self.assertEqual(check(text, {}, "invoice", "customer_invoice")["prefill"], {"customerAdvanceSum": "3600000"})
+
+    def test_payment_must_match_advance_sum_and_receiver(self):
+        text = "ПЛАТЁЖНОЕ ПОРУЧЕНИЕ № 7\nПолучатель: ООО «Завод Гладиум»\nСумма: 3 600 000,00"
+        deal = {"factory": "Завод Гладиум", "factoryAdvanceSum": "3600000"}
+        self.assertEqual(payment_problem(text, "factory_payment", deal), "")
+        self.assertIn("нет суммы", payment_problem(text.replace("3 600 000", "13 600 000"), "factory_payment", deal))
+        self.assertIn("получателя", payment_problem(text.replace("Гладиум", "Стальдор"), "factory_payment", deal))
+        self.assertIn("нашу компанию", payment_problem(text, "customer_advance_payment", {}))
+        self.assertEqual(payment_problem(text.replace("ООО «Завод Гладиум»", "ТОО «ENTRYX»"),
+                                         "customer_advance_payment", {"customerAdvanceSum": "3600000"}), "")
+        self.assertFalse(check("Меню кафе. Суп 1200", {}, "payment", "customer_advance_payment")["ok"])
 
     def test_scan_is_not_blocked(self):
         res = check("", {}, "contract")
