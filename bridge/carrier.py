@@ -43,7 +43,7 @@ SECTIONS = (
         "1.1. Перевозчик обязуется доставить вверенный ему груз по маршруту {pickupAddress|%(b)s} → "
         "{objectAddress|%(b)s}, а Заказчик — принять услугу и оплатить её.",
         "1.2. Груз: {cargoDescription|%(b)s}. Транспорт: {truckCount|%(b)s}.",
-        "1.3. Дата погрузки: {productionDue:first|%(b)s}. Срок доставки: {deliveryDate|%(b)s}.",
+        "1.3. Дата погрузки: {productionDue:first|%(b)s}. Срок доставки: {haulDeliveryDate|%(b)s}.",
         "1.4. Водитель: {driverName|%(b)s}, телефон {driverPhone|%(b)s}. Машина и госномер: {truckNumber|%(b)s}.",
     )),
     ("2. Обязанности сторон", (

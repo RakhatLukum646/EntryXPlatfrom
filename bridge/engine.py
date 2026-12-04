@@ -127,6 +127,17 @@ def delivery_date(deal: dict) -> str:
     return (day + timedelta(days=PROCESS.get("transit_days", 0))).date().isoformat()
 
 
+def haul_delivery_date(deal: dict) -> str:
+    """Срок доставки для договора перевозки. Раньше погрузки он быть не может — тогда пусто: впишет человек."""
+    day = delivery_date(deal)
+    try:
+        if calendar_date(day.split(",")[0].strip()) < calendar_date(str(deal.get("productionDue") or "").split(",")[0].strip()):
+            return ""
+    except ValueError:
+        pass
+    return day
+
+
 def next_weekday(weekday: int, after):
     """Ближайший такой день недели строго после `after`: в день запуска статус не спрашиваем."""
     return after + timedelta(days=(weekday - after.weekday() - 1) % 7 + 1)
@@ -140,6 +151,7 @@ def fill(text: str, deal: dict) -> str | None:
     """
     ours = str(deal.get("ourCompany") or "").strip()
     values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal),
+              "haulDeliveryDate": haul_delivery_date(deal),
               "ourCompanyName": f"ТОО «{ours.upper()}»" if ours else ""}  # в сделке «Entryx», на бумаге — одно написание
     missing = False
     text = CONDITION.sub(lambda m: m.group(2) if values.get(m.group(1), deal.get(m.group(1))) else m.group(3),

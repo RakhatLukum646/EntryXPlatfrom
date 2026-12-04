@@ -422,7 +422,8 @@ class TargetFlowTests(unittest.TestCase):
         self.crm.update("opportunities", "project1", {"ourCompany": "Entryx", "carrierName": "ИП «Демо-Транс»",
                                                      "transportCost": "2400000", "driverName": "Ахметов Б.",
                                                      "truckNumber": "123 ABC", "productionDue": "2099-12-25",
-                                                     "pickupAddress": "Белгород", "objectAddress": "Астана"})
+                                                     "pickupAddress": "Белгород", "objectAddress": "Астана",
+                                                     "readyDate": ""})
         row = self.start("4/1", stage="PODGOTOVKA", wave=3)
         step, deal = step_of(row), self.crm.get("opportunities", "project1")
         card = card_of(self.views, step, deal, row)
@@ -441,6 +442,10 @@ class TargetFlowTests(unittest.TestCase):
         text = "\n".join([p.text for p in doc.paragraphs] + [c.text for t in doc.tables for c in t.rows[0].cells])
         for part in ("ЧЕРНОВИК", "ТОО «ENTRYX»", "2 400 000", "Белгород → Астана", "900101300123", "123 ABC"):
             self.assertIn(part, text)
+        self.assertIn("Срок доставки: 1 января 2100.", text)  # погрузка + дорога
+        early = {**shown, "readyDate": "2099-12-15"}  # доставка раньше погрузки — в договоре пустая строка
+        self.assertEqual(fill("{haulDeliveryDate|—}", early), "—")
+        self.assertEqual(fill("{haulDeliveryDate|—}", {**shown, "readyDate": "2099-12-28"}), "28 декабря 2099")
         self.assertEqual(carrier.facts("")["carrierMissing"],
                          "БИН/ИИН, счёт (ИИК), банк, БИК, адрес — сверьте с файлом реквизитов")
         # Своя редакция Светланы сохраняется, задача остаётся открытой.
