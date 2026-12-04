@@ -36,7 +36,10 @@ OWN = {"mont_contract": "contract", "mont_contract_signed": "contract", "smr_con
 SIGNS = {"biot_docs": ("журнал допуска или инструктажа", r"журнал|инструктаж"),
          "site_act": ("акт готовности объекта", r"\bакт(?:а|у|ом|е)?\b"),
          "layout": ("раскладку по проёмам", r"раскладк|про[её]м"),
-         "gpr": ("график работ", r"график|\bГПР\b")}
+         "gpr": ("график работ", r"график|\bГПР\b"),
+         # Договор перевозки бывает коротким (договор-заявка): общий разбор договоров его не узнаёт.
+         "carrier_contract": ("договор перевозки", r"договор[\s\S]{0,300}?(?:перевоз|экспедиц|груз)|"
+                                                   r"(?:перевоз|экспедиц)\w*[\s\S]{0,300}?договор")}
 # Платёжки, где кроме вида документа сверяем сумму и получателя со сделкой.
 PAYMENTS = {"factory_payment": "factoryAdvanceSum", "customer_advance_payment": "customerAdvanceSum"}
 ADVANCE_SUM = re.compile(r"(?:аванс|предоплат)\w*(?:\s*\(?\s*(\d{1,3}(?:[.,]\d+)?)\s*%\s*\)?)?\s*(?:[:\-–—=]\s*)?"
@@ -512,6 +515,20 @@ def seal_text(res: dict) -> tuple[str, bool]:
     if res.get("comment"):
         line += f". {str(res['comment']).rstrip('.')}"
     return line, ok
+
+
+def seal_refusal(state: dict, left: list[str]) -> str:
+    """Можно ли принять файл договора при такой проверке подписей. `left` — неотмеченные пункты карточки:
+    отметил все — значит, проверил сам, и модель его не запирает."""
+    if not left:
+        return ""
+    ticks = "; ".join(f"«{c}»" for c in left)
+    if state.get("status") == "running":
+        return f"Ещё проверяю подписи в файле. Подождите или, если проверили сами, отметьте: {ticks}."
+    if state.get("status") == "done" and not state.get("ok"):
+        found = str(state.get("text") or "").rstrip(" .")
+        return f"{found}. Если подписи в файле есть, отметьте {ticks} и загрузите ещё раз."
+    return ""
 
 
 class SealClient:

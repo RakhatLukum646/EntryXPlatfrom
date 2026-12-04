@@ -49,7 +49,8 @@ def inbox(crm: Twenty, engine: Engine, agent: str) -> dict:
         task = tasks.get(task_id)
         if not task or task.get("status") == "DONE" or deal_id not in deals:
             continue
-        if not engine.available(step_of(engine.store.task_row(task_id)) or {}, deals[deal_id]):
+        step = step_of(engine.store.task_row(task_id)) or {}
+        if not engine.available(step, deals[deal_id]):
             continue
         if role in roles:
             open_mine.setdefault(deal_id, []).append(clean_title(task.get("title"))[:40])
@@ -65,6 +66,9 @@ def inbox(crm: Twenty, engine: Engine, agent: str) -> dict:
                 add("overdue", deal_id, f"Просрочено на {days_late} дн. Ответьте в чате или напишите, что мешает.", due, person, title)
             elif days_late == 0:
                 add("today", deal_id, f"Срок сегодня, до {due.strftime('%H:%M')} по Астане.", due, person, title)
+            elif step.get("_remind") and step["_remind"] <= now.astimezone(BUSINESS_TZ).date().isoformat():
+                add("soon", deal_id, f"Вы просили напомнить. Срок {due.strftime('%d.%m')}.", due, person, title)
+                items[-1]["hot"] = True  # просьбу самого человека выделяем, хотя срок ещё не сегодня
             elif -days_late <= REMIND:
                 add("soon", deal_id, f"Напоминание: срок {due.strftime('%d.%m')}.", due, person, title)
         if lead and role not in roles and days_late >= ESC_AFTER:

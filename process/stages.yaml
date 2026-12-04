@@ -111,6 +111,7 @@ fields:
   orderNumber: "Заказ"
   invoiceNumber: "Номер счёта"
   carrierName: "Перевозчик"
+  factoryContact: "Контакт на заводе (кто встречает)"
   transportCost: "Стоимость перевозки, ₸"
   driverName: "Водитель"
   driverPhone: "Телефон водителя"
@@ -1238,6 +1239,8 @@ stages:
           value: '{carrierAddress}'
         - label: Не нашёл в реквизитах
           value: '{carrierMissing}'
+        - label: Расхождение
+          value: '{carrierMismatch}'
         - label: Госномера по техпаспорту
           value: '{truckPlates}'
         - label: VIN
@@ -1340,16 +1343,18 @@ stages:
           - label: Загрузить
             upload: carrier_contract
             slot: true
+            seal_check: true
             reply: Принято.
           - label: Напомнить завтра
             keep: true
             snooze: 1
-            reply: 'Хорошо, перенёс срок на завтра.'
+            reply: 'Хорошо, напомню завтра. Срок задачи не отодвигаю и не сокращаю.'
           - label: Не подписал — сообщить Руслану
             keep: true
             snooze: 1
             then: carrier_push
-            reply: 'Передал Руслану, чтобы дожал подпись. Ваш срок — завтра.'
+            once: true
+            reply: 'Передал Руслану, чтобы дожал подпись. Напомню вам завтра.'
           checks:
           - Подпись перевозчика
           - Наша подпись
@@ -1372,8 +1377,6 @@ stages:
         - label: Отправлено
           reply: Отмечено.
         type: letter
-        docs:
-        - layout
       - role: ruslan
         card: '5'
         id: 5/2
@@ -1384,9 +1387,35 @@ stages:
         head: Шаг 5 · Погрузка
         title: 'Договориться с водителем: на заводе к 8:00'
         ask: '{deal}: Руслан, договорись с водителем встать на погрузку на заводе завтра в 8:00. Что ответил водитель?'
+        autofill: logistics
+        info:
+        - label: Водитель
+          value: '{driverName}{driverPhone?, :}{driverPhone|}'
+        - label: Завод
+          value: '{factory}'
+        fields:
+        - key: pickupAddress
+          label: Адрес завода
+          required: false
+        - key: factoryContact
+          label: Контакт на заводе (кто встречает)
+          required: false
+          hint: Имя и телефон
+        message: "Здравствуйте! Завтра погрузка на заводе{factory? :}{factory|}, нужно быть в 8:00.\nАдрес: {pickupAddress|уточню}.\nЗаказ: {orderNumber|уточню}.\nНа заводе встречает: {factoryContact|уточню}."
         options:
-        - label: Будет к 8:00
+        - label: Будет в 8:00
+          save: true
           reply: Записал.
+        - label: Другое время
+          save: true
+          reason: true
+          reason_label: Во сколько будет водитель?
+          then: driver_time
+          reply: Записал. Передал Юле новое время, чтобы предупредила завод.
+        - label: Сохранить адрес и контакт
+          save: true
+          keep: true
+          reply: Сохранил, текст водителю обновлён.
         - label: Не отвечает
           reason: true
           keep: true
@@ -1408,18 +1437,29 @@ stages:
             reply: Записал.
           - label: Опаздывает
             reason: true
+            reason_label: Во сколько будет водитель и что случилось?
             keep: true
-            then: driver_late
+            once: true
+            then: driver_eta
+            reply: Передал Юле время, чтобы предупредила завод. Когда водитель приедет, нажмите «На заводе».
     - - role: yulia
         card: '5'
         id: 5/8
         head: Шаг 5 · Погрузка
         title: Подтвердить погрузку у завода
         ask: '{deal}: Юль, водитель на заводе. Отметь ниже, грузят ли машину.'
+        due_today: true
         options:
         - label: Грузят
           reply: Записал.
           group: Машина на погрузке
+        - label: Не грузят / проблема
+          reason: true
+          reason_label: Почему не грузят?
+          keep: true
+          once: true
+          then: loading_problem
+          reply: Передал Жене. Когда начнут грузить, нажмите «Грузят».
         chain:
         - role: yulia
           card: '5'
@@ -1473,6 +1513,13 @@ stages:
           options:
           - label: Ведомость верна
             reply: Записал.
+          - label: Есть ошибка
+            reason: true
+            reason_label: Что не так в ведомости?
+            keep: true
+            once: true
+            then: vedomost_fix
+            reply: Записал, поставил задачу написать заводу.
           checks:
           - 'Фрамуги: левые и правые по заказу'
           - 'Наличники: левые и правые по заказу'
@@ -1480,6 +1527,7 @@ stages:
           blocking: false
           docs:
           - factory_scans
+          - spec
         - role: anara
           card: '5'
           id: 5/19
@@ -2221,7 +2269,11 @@ branches:
   truck_decide:   {role: zhenya, card: "3", due_days: 1, opts: decided, task: "Логист не нашёл машину к сроку. Решить: другая цена, другой перевозчик или сдвиг даты."}
   carrier_push:   {role: ruslan, card: "4", due_days: 1, opts: decided, task: "Перевозчик не подписал договор в УчётЭДО. Дожать подпись или найти другого перевозчика."}
   factory_ack_retry: {role: yulia, card: "4", due_days: 1, opts: factory_ack, task: "Завод не подтвердил доверенность. Позвонить и повторить письмо."}
-  driver_late:    {role: yulia, card: "5", due_days: 1, opts: decided, task: "Водитель опаздывает. Спросить завод, загрузят ли сегодня, и вписать новое время."}
+  driver_late:    {role: yulia, card: "5", due_days: 1, opts: decided, task: "Водитель опаздывает. Предупредить завод о новом времени (оно ниже) и спросить, загрузят ли сегодня."}
+  driver_eta:     {role: yulia, card: "5", due_days: 1, due_today: true, opts: decided, task: "Водитель опаздывает на погрузку (новое время ниже). Предупредить завод и спросить, загрузят ли сегодня."}
+  driver_time:    {role: yulia, card: "5", blocking: false, due_days: 1, opts: decided, task: "Водитель приедет в другое время (оно ниже). Предупредить завод."}
+  loading_problem: {role: zhenya, card: "5", due_days: 1, due_today: true, opts: decided, task: "Завод не грузит машину. Решить, как действовать (причина ниже)."}
+  vedomost_fix:   {role: yulia, card: "5", blocking: false, due_days: 1, opts: decided, task: "Ошибка в ведомости фурнитуры. Написать заводу до СНТ и получить исправленную."}
   invoice_fix:    {role: yulia, card: "5", due_days: 1, opts: scans, task: "Ошибка в накладной завода. Письмо заводу сразу, до СНТ; получить исправленную накладную."}
   docs_missing:   {role: yulia, card: "5", due_days: 1, opts: scans, task: "Завод прислал неполный комплект. Запросить недостающие документы (счёт-фактура, ведомость)."}
   recheck_fix:    {role: yulia, card: "5", blocking: false, due_days: 1, opts: decided, task: "У Анары замечания к документам завода. Исправить с заводом."}

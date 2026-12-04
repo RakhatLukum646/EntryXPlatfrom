@@ -189,6 +189,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "info": [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
                  if (v := fill(i["value"], shown))] + pto_info(views.pto, step, deal.get("id") or row[1]),
         "mail": mail_preview(store, step, deal, row),
+        # Готовый текст, который человек копирует и отправляет сам (водителю).
+        "message": fill(step.get("message") or "", shown) or "",
         "draft": "Скачать черновик договора (Word)" if step.get("draft") == "carrier" else "",
         "crew_history": bool(step.get("crew_history")),
         "crews": crew_options(shown, views.crm.list("opportunities")) if step.get("crew_history") else [],
@@ -200,7 +202,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                   if len(upload_kinds(o)) > 1 or o.get("slot") else [],
                   "mail": bool(o.get("mail")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
+                  "reason_label": o.get("reason_label") or "",
                   "all": bool(o.get("all_checks")),
+                  "keep": bool(o.get("keep")),
                   "pri": i == 0 and o["label"] != "Загрузить"} for i, o in enumerate(opts)],
     }
 

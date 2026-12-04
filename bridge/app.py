@@ -34,7 +34,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import (  # noqa: E402
     DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
-    fill, step_of, upload_kinds,
+    checks_of, fill, step_of, upload_kinds,
 )
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
@@ -511,6 +511,7 @@ async def answer_api(request: Request) -> dict:
 
     def run() -> dict:
         verify_files(row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
+        verify_seal(row, int(body.get("opt") or 0), files, body.get("checks") or [])
         with lock:
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
@@ -549,6 +550,18 @@ def verify_files(row: tuple, idx: int, files: list[tuple]) -> None:
             continue
         if not out["ok"]:
             raise ValueError(out["message"])
+
+
+def verify_seal(row: tuple, idx: int, files: list[tuple], checks: list[str]) -> None:
+    """Кнопка с `seal_check`: файл без видимых подписей не принимаем, пока человек сам не отметил пункты."""
+    step = step_of(row)
+    opts = options_of(step)
+    if not files or not 0 <= idx < len(opts) or not opts[idx].get("seal_check"):
+        return
+    left = [c for c in checks_of(step, crm.get("opportunities", row[1]) or {}) if c not in checks]
+    for _, data, _ in files:
+        if problem := doc_check.seal_refusal(checker.seal(doc_check.sha(data)), left):
+            raise ValueError(problem)
 
 
 def prefill_from_checks(deal_id: str, files: list[tuple]) -> None:

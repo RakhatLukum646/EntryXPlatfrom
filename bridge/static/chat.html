@@ -486,9 +486,10 @@ function v5HTML(t) {
   if (t.signers.length) h += sgHTML(t.signers);
   if (t.draft) h += `<div class="btns"><a class="btn" href="/api/carrier-draft?agent=${encodeURIComponent(S.agent)}&task_id=${encodeURIComponent(t.id)}" download>${esc(t.draft)}</a></div>`;
   if (t.mail && rsn === undefined) h += mailHTML(t);
+  if (t.message) h += `<div class="fcard mail"><div><span>Текст водителю — скопируйте и отправьте</span><b class="mail-b">${esc(t.message)}</b></div></div>`;
   if (rsn !== undefined) {
     const o = t.opts[rsn];
-    h += `<label class="sr" for="rsn-${t.id}">Что случилось</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="«${esc(o.label)}»: что случилось и что известно — уйдёт в задачу следующему">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
+    h += `<label class="sr" for="rsn-${t.id}">Что случилось</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="«${esc(o.label)}»: ${esc(o.reason_label || "что случилось и что известно")} — уйдёт в задачу следующему">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
       <div class="btns"><button class="btn pri" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>Отправить</button><button class="btn" data-rsnx="${t.id}"${wait ? " disabled" : ""}>Отмена</button></div>`;
   } else {
     const up = t.opts.find(o => o.upload);
@@ -548,6 +549,8 @@ async function answer(t, i, files) {
     if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
     if (d.pending) { S.note[t.id] = d.reply; delete S.picked[t.id]; await loadMe(); renderPhone(); return; }
     delete S.draft["rsn:" + t.id]; delete S.draft[`rsn:${t.id}:txt`]; delete S.slots[t.id]; delete S.chk[t.id]; delete S.note[t.id];
+    // Задача осталась у человека («Напомнить завтра», «Не подписал») — ответ бота виден прямо в карточке.
+    if (o.keep && d.reply) S.note[t.id] = d.reply;
     S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
   } catch (e) {
     delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone(); return;
@@ -643,9 +646,15 @@ function liveActions(md, key) {
   const mark = "**Ваши дела сейчас:**", text = String(md || "").replace(/\r/g, "");
   if (!S.me || !text.includes(mark)) return text;
   const deal = projectOf(key);
+  // В чате сделки дела уже стоят карточками: старый список под ответом убираем целиком, обычный текст оставляем.
+  if (deal) {
+    const [head, ...parts] = text.split(mark);
+    const prose = parts.join("\n").split("\n").filter(l => l.trim() && !/^\s{0,2}\d+\.\s|^\s{2,}\S|^\s*<button|^\s*\[🔔/.test(l));
+    return [head.replace(/\n-{3,}\s*$/, "\n"), ...prose].join("\n").trimEnd();
+  }
   const live = block => {
     const ids = [...block.matchAll(/\[([0-9a-f]{8})\]/g)].map(m => m[1]);
-    return !ids.length || S.me.tasks.some(t => t.id.startsWith(ids[0]) && (!deal || t.deal_id === key));
+    return !ids.length || S.me.tasks.some(t => t.id.startsWith(ids[0]));
   };
   // Блоков в одном ответе бывает несколько (ассистент повторяет прошлый) — разбираем каждый отдельно.
   const [head, ...parts] = text.split(mark);

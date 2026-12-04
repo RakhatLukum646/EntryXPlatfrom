@@ -981,7 +981,7 @@ class Engine:
                 refreshed += 1
             current = STEP_CATALOG.get("5/2" if step.get("id") == "5/3" else step.get("id"))
             if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
-                current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due') if step.get(k)}}
+                current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due', '_remind') if step.get(k)}}
             if current and current != step and not step.get("branch"):
                 # Refresh open cards in place, including their remaining chains. Completed history stays intact.
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(current, ensure_ascii=False), task_id))
@@ -1085,6 +1085,8 @@ class Engine:
             payload["assigneeId"] = member
         if step.get("due_days"):
             payload["dueAt"] = (datetime.now(timezone.utc) + timedelta(days=step["due_days"])).isoformat()
+        if step.get("due_today"):  # дело дня погрузки: срок — сегодня до 18:00 по Астане
+            payload["dueAt"] = datetime.now(BUSINESS_TZ).replace(hour=18, minute=0, second=0, microsecond=0).isoformat()
         if due := self.due_from_field(step, deal):
             payload["dueAt"] = due
         if payload.get("dueAt") and (limit := self.due_limit(step, deal)) and limit < payload["dueAt"][:10]:
@@ -1099,7 +1101,10 @@ class Engine:
     def suggested(self, step: dict, deal: dict) -> dict:
         """Чем заполнить пустые поля карточки (`autofill: logistics`) из сделки и её документов."""
         if step.get("autofill") == "carrier":
-            return self.carrier_facts(deal.get("id"))
+            facts = self.carrier_facts(deal.get("id"))
+            if warning := carrier.name_conflict(facts.get("carrierFileName"), deal.get("carrierName")):
+                facts["carrierMismatch"] = warning
+            return facts
         if step.get("autofill") == "factory_advance":
             return {k: v for k, v in self.advance_facts(deal.get("id")).items() if not deal.get(k)}
         if step.get("autofill") == "factory_ready":
@@ -1164,12 +1169,15 @@ class Engine:
         draft = self.store.draft(task_id)
         fields = {**draft, **{k: v for k, v in (fields or {}).items() if str(v).strip() or k not in draft}}
         if opt.get("reason") and not (reason or "").strip():
-            raise ValueError("Напишите, что случилось: это уйдёт в задачу следующему.")
+            raise ValueError(f"{opt.get('reason_label') or 'Напишите, что случилось'}: это уйдёт в задачу следующему.")
         # Пункты проверки — подсказка, а не замок (замечание босса): отмеченные записываем в ответ, пустые не мешают.
         # Исключение — кнопка с `all_checks`: она объявляет группе, что всё проверено.
         if opt.get("all_checks") and (left := [c for c in checks_of(step, deal) if c not in checks]):
             raise ValueError("Отметьте все пункты: " + "; ".join(f"«{c}»" for c in left)
                              + ". Если чего-то нет, нажмите другую кнопку и напишите причину.")
+        if opt.get("once") and (open_one := self.open_branch(deal_id, opt["then"])):  # второе нажатие — не второе событие
+            who = PROCESS["roles"][open_one["role"]]["person"]
+            raise ValueError(f"Уже передано, повторять не нужно: задача по этой проблеме ещё открыта ({who}).")
         for name in opt.get("clear") or []:  # проблему сначала закрывает тот, кому она ушла
             if open_one := self.open_branch(deal_id, name):
                 who = PROCESS["roles"][open_one["role"]]["person"]
@@ -1498,8 +1506,10 @@ class Engine:
                 "select spec from task where deal_id=? and done=0", (deal_id,)).fetchall())
         if opt.get("then") and not waiting and cur_stage in STAGES:
             branch = {**BRANCHES[opt["then"]], "branch": opt["then"]}
+            # «Откуда задача» приложение прячет как служебную строку, поэтому причину пишем отдельно: она нужна в карточке.
+            why = f"**Причина:** {reason}\n\n" if reason else ""
             self._create_task(deal, STAGES[cur_stage], cur_wave, branch, Agents._template(branch),
-                              f"**Откуда задача:** {note}\n\n")
+                              f"**Откуда задача:** {note}\n\n{why}")
         if opt.get("back") and stage_key in STAGES:
             branch = rework_step(step_of(row), opt["back"], person, reason or "")
             self._create_task(deal, STAGES[stage_key], wave, branch, Agents._template(branch, deal),
@@ -1544,8 +1554,17 @@ class Engine:
                 "deal": deal, "stage": stage_key, "wave": wave, "card": card, "forecast": forecast}
 
     def snooze(self, task_id: str, step: dict, deal: dict, days: int) -> None:
-        """«Напомнить завтра»: карточка остаётся открытой, срок переносится."""
-        step = {**step, "_due": (datetime.now(BUSINESS_TZ).date() + timedelta(days=days)).isoformat()}
+        """«Напомнить завтра»: карточка остаётся открытой. Дальний срок не сокращаем, а только напоминаем;
+        если срок раньше напоминания, переносим его на день напоминания."""
+        day = (datetime.now(BUSINESS_TZ).date() + timedelta(days=days)).isoformat()
+        current = self.store.db.execute("select due from task where id=?", (task_id,)).fetchone()[0]
+        if current and current[:10] > day:
+            with self.store.lock:
+                self.store.db.execute("update task set spec=? where id=?",
+                                      (json.dumps({**step, "_remind": day}, ensure_ascii=False), task_id))
+                self.store.db.commit()
+            return
+        step = {**step, "_due": day}
         due = self.due_from_field(step, deal)
         self.crm.update("tasks", task_id, {"dueAt": due})
         with self.store.lock:

@@ -19,8 +19,27 @@ REQUISITES = (
                                        r"\b[Бб]анк(?:\s+получателя)?\s*:\s*([^\n,;]{3,80})")),
     ("carrierBik", "БИК", re.compile(r"\bБИК\b\W{0,5}([A-Z0-9]{8,11})\b")),
     ("carrierAddress", "адрес", re.compile(r"[Аа]дрес\w*\s*[:\-–—]\s*([^\n;]{8,160}?)"
-                                           r"(?=\s*(?:[\n;]|$)|[,.]?\s+(?:БИН|ИИН|ИНН|ИИК|IBAN|БИК|[Бб]анк|[Тт]ел|р/с))")),
+                                           r"(?=\s*(?:[\n;]|$)|[,.]?\s+(?:БИН|ИИН|ИНН|ИИК|IBAN|БИК|[Бб]анк|[Тт]ел|р/с|"
+                                           r"[Дд]иректор|[Рр]уководител|[Вв]\s+лице|[Кк]онтакт))")),
 )
+# Счёт подписан, но записан не по форме (буквы не те, не та длина): показываем как есть и просим проверить.
+LOOSE_IIK = re.compile(r"(?:ИИК|IBAN)[^\n:]{0,12}?[:\-–—]?\s*(KZ[^\n;,]{6,34}?)(?=\s*(?:[\n;,]|$)|\s+(?:БИК|БИН|ИИН|[Бб]анк))")
+FIRM = re.compile(r"\b(?:ТОО|ИП|АО|ООО)\s*[«\"]([^»\"\n]{2,60})[»\"]")
+
+
+def file_name(text: str) -> str:
+    """Название перевозчика из файла реквизитов: первая фирма, которая не банк."""
+    return next((m.group(1).strip() for m in FIRM.finditer(text) if not re.search(r"банк|bank", m.group(1), re.I)), "")
+
+
+def name_conflict(in_file: str | None, in_deal: str | None) -> str:
+    def key(value: str) -> str:
+        return re.sub(r"\b(?:тоо|ип|ао|ооо)\b|[^0-9a-zа-я]", "", value.lower().replace("ё", "е"))
+
+    mine, theirs = key(in_file or ""), key(in_deal or "")
+    if not mine or not theirs or mine in theirs or theirs in mine:
+        return ""
+    return f"В реквизитах «{in_file}», а в заявке «{in_deal}». Проверьте, чей это файл."
 
 
 # Ответ модели (воркфлоу doc-truck) → поле карточки. Реквизиты из модели берём, только если их нет в тексте.
@@ -75,14 +94,20 @@ def facts(text: str, models: dict | None = None) -> dict:
     for kind, res in (models or {}).items():
         read.update(read_model(kind, res))
     out, missing = {k: v for k, v in read.items() if not k.startswith("carrier")}, []
+    clean = (text or "").replace("\u00a0", " ").replace("\r", "")
     for key, label, pattern in REQUISITES:
-        m = pattern.search((text or "").replace(" ", " ").replace("\r", ""))
+        m = pattern.search(clean)
         value = next((g for g in m.groups() if g), "") if m else ""
         value = value or read.get(key, "")
+        if not value and key == "carrierIik" and (loose := LOOSE_IIK.search(clean)):
+            value = loose.group(1)
+            missing.append("счёт (ИИК) записан не по форме")
         if value:
             out[key] = value.strip(" .,")
         else:
             missing.append(label)
+    if name := file_name(clean):
+        out["carrierFileName"] = name
     if missing:
         out["carrierMissing"] = ", ".join(missing) + " — сверьте с файлом реквизитов"
     return out

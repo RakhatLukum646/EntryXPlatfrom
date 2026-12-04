@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG, checks_of, fill
 import carrier
 from pto import Pto
-from appdata import card_of, crew_options, feed_of, group_text
+from appdata import NOISE, card_of, crew_options, feed_of, group_text
 import doc_check
 import chat_docs
 from chat_views import ChatViews
@@ -517,12 +517,87 @@ class TargetFlowTests(unittest.TestCase):
         row = self.find("4/4")
         self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith("2099-12-24"))
         tomorrow = (datetime.now(BUSINESS_TZ).date() + timedelta(days=1)).isoformat()
-        for _ in range(2):  # второе нажатие не плодит вторую задачу Руслану
-            self.assertTrue(self.engine.answer(row[0], 2)["kept"])
+        self.assertTrue(self.engine.answer(row[0], 2)["kept"])
+        with self.assertRaisesRegex(ValueError, "Уже передано"):  # второе нажатие — не второе событие
+            self.engine.answer(row[0], 2)
         self.engine.on_deal(self.crm.get("opportunities", "project1"))
-        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith(tomorrow))
+        # дальний срок напоминание не сокращает
+        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith("2099-12-24"))
+        self.assertEqual(step_of(self.store.task_row(row[0]))["_remind"], tomorrow)
         pushes = [r for r in self.open_rows() if step_of(r).get("branch") == "carrier_push"]
         self.assertEqual(len(pushes), 1)
+
+    def test_remind_tomorrow_moves_a_deadline_that_is_already_close(self):
+        today = datetime.now(BUSINESS_TZ).date()
+        self.crm.update("opportunities", "project1", {"productionDue": today.isoformat()})
+        row = self.start("4/4", stage="PODGOTOVKA", wave=3)
+        self.engine.answer(row[0], 1)
+        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith((today + timedelta(days=1)).isoformat()))
+
+    def test_loading_day_problems_have_their_own_buttons(self):
+        row = self.start("5/8", stage="POGRUZKA", wave=1)
+        today = datetime.now(BUSINESS_TZ).date().isoformat()
+        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith(today))
+        with self.assertRaisesRegex(ValueError, "Почему не грузят"):
+            self.press("5/8", "Не грузят / проблема")
+        self.assertTrue(self.press("5/8", "Не грузят / проблема", reason="Нет фурнитуры")["kept"])
+        [red] = [r for r in self.open_rows() if step_of(r).get("branch") == "loading_problem"]
+        self.assertEqual(red[4], "zhenya")
+        row = self.start("5/18", stage="POGRUZKA", wave=1)
+        self.press("5/18", "Есть ошибка", reason="Фрамуг на 2 меньше")
+        self.assertTrue(any(step_of(r).get("branch") == "vedomost_fix" for r in self.open_rows()))
+
+    def test_driver_coming_at_another_time_reaches_the_buyer(self):
+        self.crm.update("opportunities", "project1", {"pickupAddress": "г. Белгород, Заводская 1", "factory": "Гладиум"})
+        row = self.start("5/2", stage="POGRUZKA")
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertIn("Белгород", card["message"])
+        self.press("5/2", "Сохранить адрес и контакт", fields={"factoryContact": "Олег, +7 900 000 00 00"})
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertIn("Олег", card["message"])
+        with self.assertRaisesRegex(ValueError, "Во сколько"):
+            self.press("5/2", "Другое время")
+        self.press("5/2", "Другое время", reason="Приедет в 11:00")
+        [task] = [r for r in self.open_rows() if step_of(r).get("branch") == "driver_time"]
+        self.assertEqual(task[4], "yulia")
+        shown = NOISE.sub("", self.crm.get("tasks", task[0])["bodyV2"]["markdown"])  # то, что видно в приложении
+        self.assertIn("11:00", shown)
+        self.assertIsNotNone(self.find("5/5"))
+
+    def test_late_driver_time_is_passed_even_if_the_buyer_already_chases_him(self):
+        self.start("5/2", stage="POGRUZKA")
+        self.press("5/2", "Не отвечает", reason="Не берёт трубку")
+        self.press("5/2", "Будет в 8:00")
+        self.press("5/5", "Опаздывает", reason="Будет в 14:00")
+        [task] = [r for r in self.open_rows() if step_of(r).get("branch") == "driver_eta"]
+        self.assertIn("14:00", self.crm.get("tasks", task[0])["bodyV2"]["markdown"])
+
+    def test_loading_order_card_has_no_layout_file(self):
+        row = self.start("5/1", stage="POGRUZKA")
+        self.assertFalse(step_of(row).get("docs"))
+
+    def test_carrier_requisites_with_a_loose_account_and_another_name(self):
+        text = ("ТОО «Демо-Транс», БИН 990000000001, АО «Тест Банк», ИИК (IBAN): KZ00 ТЕСТ 0000 0001, БИК TESTKZKA\n"
+                "Адрес: г. Алматы, ул. Тестовая, 1. Директор: Петров П.")
+        facts = carrier.facts(text)
+        self.assertEqual(facts["carrierAddress"], "г. Алматы, ул. Тестовая, 1")
+        self.assertTrue(facts["carrierIik"].startswith("KZ00"))
+        self.assertIn("не по форме", facts["carrierMissing"])
+        self.assertEqual(facts["carrierFileName"], "Демо-Транс")
+        self.assertIn("«Тест Транс»", carrier.name_conflict(facts["carrierFileName"], "ТОО «Тест Транс»"))
+        self.assertEqual(carrier.name_conflict(facts["carrierFileName"], "ТОО Демо-Транс"), "")
+
+    def test_contract_without_visible_signatures_needs_a_human_tick(self):
+        bad = {"status": "done", "ok": False, "text": "Подписей не видно."}
+        self.assertIn("отметьте", doc_check.seal_refusal(bad, ["Подпись перевозчика"]))
+        self.assertIn("Ещё проверяю", doc_check.seal_refusal({"status": "running"}, ["Наша подпись"]))
+        self.assertEqual(doc_check.seal_refusal(bad, []), "")
+        self.assertEqual(doc_check.seal_refusal({"status": "done", "ok": True}, ["Наша подпись"]), "")
+        for wrong in ("СЧЁТ НА ОПЛАТУ № 5. Итого к оплате: 100 000", "МЕНЮ КАФЕ. Суп 900, плов 1500."):
+            self.assertFalse(doc_check.check(wrong, {}, None, "carrier_contract")["ok"], wrong)
+        for right in ("ДОГОВОР-ЗАЯВКА № 15 на перевозку груза. Перевозчик: ТОО «Демо-Транс».",
+                      "Договор перевозки груза № 5. Предмет договора: доставка."):
+            self.assertTrue(doc_check.check(right, {}, None, "carrier_contract")["ok"], right)
 
     def test_factory_letter_carries_driver_data(self):
         self.crm.update("opportunities", "project1", {"driverName": "Ахметов Б.", "driverPhone": "+7 701 000 00 00",
