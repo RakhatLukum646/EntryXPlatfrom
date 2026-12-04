@@ -134,7 +134,9 @@ def crew_options(deal: dict, history: list[dict]) -> list[dict]:
         size, rate = number(previous.get("brigadeVolume")), number(previous.get("brigadeRate"))
         if previous.get("id") == deal.get("id") or previous.get("stage") != "OPLACHENO" or not name or size <= 0 or rate <= 0:
             continue
-        candidates.append({"name": name, "volume": previous["brigadeVolume"], "rate": previous["brigadeRate"],
+        # Меньше 1000 ₸ за дверь — это старая ставка за дверь или тестовая запись, а не цена всей работы.
+        candidates.append({"name": name, "volume": previous["brigadeVolume"],
+                           "rate": previous["brigadeRate"] if rate >= size * 1000 else "",
                            "doors": str(deal.get("doorsCount") or ""),  # объём — из спецификации этой сделки
                            "project": short_name(previous.get("name")), "distance": abs(size - volume) if volume else 0})
     candidates.sort(key=lambda c: (c["distance"], c["name"]))
@@ -189,7 +191,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "mail": mail_preview(store, step, deal, row),
         "draft": "Скачать черновик договора (Word)" if step.get("draft") == "carrier" else "",
         "crew_history": bool(step.get("crew_history")),
-        "crews": crew_options(deal, views.crm.list("opportunities")) if step.get("crew_history") else [],
+        "crews": crew_options(shown, views.crm.list("opportunities")) if step.get("crew_history") else [],
         "open": step.get("open") or ("Открыть" if any(o.get("sign") for o in opts) else ""),
         "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
                   # Несколько документов одной кнопкой: у каждого своя кнопка выбора файла в карточке.
@@ -198,6 +200,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                   if len(upload_kinds(o)) > 1 or o.get("slot") else [],
                   "mail": bool(o.get("mail")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
+                  "all": bool(o.get("all_checks")),
                   "pri": i == 0 and o["label"] != "Загрузить"} for i, o in enumerate(opts)],
     }
 
@@ -236,6 +239,7 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
             "fields": [{"label": f["label"], "value": fill("{" + f["key"] + "}", a["data"].get("fields", {})) or ""}
                        for f in step.get("fields") or [] if a["data"].get("fields", {}).get(f["key"])],
             "reason": a["data"].get("reason") or "", "checks": a["data"].get("checks") or [],
+            "kept": bool(a["data"].get("kept")),
             # Что этот ответ написал в группу проекта — показываем и в чате сделки (замечание босса).
             "posted": a["data"].get("posted") or [],
 

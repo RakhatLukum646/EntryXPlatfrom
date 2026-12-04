@@ -454,6 +454,12 @@ const fieldInput = (t, f, wait) => f.type === "select" || f.type === "bool"
   : f.type === "date"
   ? `<input type="date" data-k="fld:${t.id}:${esc(f.key)}" value="${esc(isoOf(fieldVal(t, f)))}"${wait ? " disabled" : ""}>`
   : `<input type="${f.type === "number" ? "number" : f.type === "time" ? "time" : "text"}"${f.type === "number" ? ` min="${f.min ?? 0}" step="any"` : ""} data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
+// Вписанная дата расходится с найденной в выбранном документе — предупреждаем ещё до отправки.
+function dateWarn(t, f) {
+  if (f.type !== "date") return "";
+  const found = Object.values(S.chk[t.id] || {}).map(c => (c.prefill || {})[f.key]).find(Boolean), mine = isoOf(fieldVal(t, f));
+  return found && mine && mine !== found ? `<span class="hint bad">В документе другая дата: ${esc(found.split("-").reverse().join("."))}</span>` : "";
+}
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
@@ -461,12 +467,12 @@ function v5HTML(t) {
   if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
   if (t.type === "letter") h += '<span class="hint">Напишите сами по почте или в WhatsApp, затем нажмите «Отправлено».</span>';
   if (t.crew_history) h += t.crews.length
-    ? `<div class="fcard"><span class="hint">По прошлым сделкам</span>${t.crews.map((c, i) => `<div><span>${esc(c.name)}<small> · ${esc(c.project)}</small></span><b>${esc(c.rate)} ₸ за работу<small> · там ${esc(c.volume)} дверей</small></b><button class="btn sm" data-crew="${t.id}" data-choice="${i}"${wait ? " disabled" : ""}>Выбрать</button></div>`).join("")}</div>`
+    ? `<div class="fcard"><span class="hint">По прошлым сделкам</span>${t.crews.map((c, i) => `<div><span>${esc(c.name)}<small> · ${esc(c.project)}</small></span><b>${c.rate ? esc(c.rate) + " ₸ за работу" : "цену уточните"}<small> · там ${esc(c.volume)} дверей</small></b><button class="btn sm" data-crew="${t.id}" data-choice="${i}"${wait ? " disabled" : ""}>Выбрать</button></div>`).join("")}</div>`
     : '<span class="hint">В завершённых сделках пока нет бригад с объёмами и ценами. Запишите выбранную бригаду ниже.</span>';
   if (t.docs.length) h += `<div class="doc-list">${t.docs.map(docLink).join("")}</div>`;
   if (t.service) h += ptoHTML(t, wait);
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
-  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
+  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
   if (t.signers.length) h += sgHTML(t.signers);
   if (t.draft) h += `<div class="btns"><a class="btn" href="/api/carrier-draft?agent=${encodeURIComponent(S.agent)}&task_id=${encodeURIComponent(t.id)}" download>${esc(t.draft)}</a></div>`;
@@ -505,7 +511,7 @@ function v5HTML(t) {
 }
 function logHTML(a, moved) {
   const at = new Date(a.at).getTime(), now = Date.now();
-  let h = `<div class="m task is-done"><div class="tk-top"><span class="pill done">${ic("check", 12, 3)}Сделано · ${esc(relDay(at, now).toLowerCase())}, ${hm(at)}</span><span class="tk-meta">${esc(a.head)}</span></div><p class="tk-ask">${esc(a.ask || a.title)}</p></div>`;
+  let h = `<div class="m task is-done"><div class="tk-top"><span class="pill done">${ic("check", 12, 3)}${a.kept ? "Записано" : "Сделано"} · ${esc(relDay(at, now).toLowerCase())}, ${hm(at)}</span><span class="tk-meta">${esc(a.head)}</span></div><p class="tk-ask">${esc(a.ask || a.title)}</p></div>`;
   const mine = a.files.length ? `<div class="bub doc-bub">${a.files.map(docLink).join("")}</div>`
     : `<div class="bub">${esc(a.label)}${a.reason ? "\n" + esc(a.reason) : ""}</div>`;
   h += `<div class="m me">${mine}</div>`;
@@ -533,7 +539,6 @@ async function answer(t, i, files) {
     if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
     if (d.pending) { S.note[t.id] = d.reply; delete S.picked[t.id]; await loadMe(); renderPhone(); return; }
     delete S.draft["rsn:" + t.id]; delete S.draft[`rsn:${t.id}:txt`]; delete S.slots[t.id]; delete S.chk[t.id]; delete S.note[t.id];
-    if (d.kept) S.note[t.id] = d.reply;  // задача осталась: ответ бота показываем в самой карточке
     S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
   } catch (e) {
     delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone(); return;
@@ -586,7 +591,8 @@ function clickAnswer(t, i) {
 
   const o = t.opts[i];
   if (o.reason && S.draft["rsn:" + t.id] === undefined) { S.draft["rsn:" + t.id] = i; delete S.err[t.id]; renderPhone(); return; }
-  // Пункты проверки необязательные (замечание босса): отмеченные уходят в ответ, неотмеченные не мешают.
+  // Пункты проверки необязательные (замечание босса), кроме кнопок, которым нужны все: говорим до выбора файла.
+  if (o.all && checked(t).length < t.checks.length) { S.err[t.id] = `Отметьте все пункты: без этого «${o.label}» не принять.`; renderPhone(); return; }
   if (o.slots.length) {
     const got = S.slots[t.id] || {}, miss = o.slots.filter(s => !got[s.kind]);
     if (miss.length) { S.err[t.id] = "Выберите файл: " + miss.map(s => "«" + s.label + "»").join(", "); renderPhone(); return; }
@@ -971,7 +977,7 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.k; if (k) S.draft[k] = e.target.value; });
 document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
-  if (!ck) return;
+  if (!ck) { if (e.target.type === "date" && Object.keys(S.chk).length) renderPhone(); return; }
   // Без перерисовки: иначе карточка прыгает под пальцем и следующий пункт не отмечается.
   S.draft["ck:" + ck] = e.target.checked;
   const id = ck.split(":")[0], t = (S.me ? S.me.tasks : []).find(x => x.id === id);

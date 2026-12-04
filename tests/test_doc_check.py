@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bridge"))
+import doc_check  # noqa: E402
 import doc_table  # noqa: E402
 from doc_check import check, classify, payment_problem  # noqa: E402
 from stamp import stamp, stamped_name  # noqa: E402
@@ -158,6 +159,29 @@ class DocCheckTests(unittest.TestCase):
         self.assertEqual(payment_problem(text.replace("ООО «Завод Гладиум»", "ТОО «ENTRYX»"),
                                          "customer_advance_payment", {"customerAdvanceSum": "3600000"}), "")
         self.assertFalse(check("Меню кафе. Суп 1200", {}, "payment", "customer_advance_payment")["ok"])
+
+    def test_installation_documents_reject_a_cafe_menu(self):
+        menu = "МЕНЮ КАФЕ\nСуп дня 1200 тенге\nАктуальные цены"
+        for slot in ("mont_contract", "mont_contract_signed", "smr_contract", "mont_invoice", "mont_prepay",
+                     "biot_docs", "site_act", "layout", "gpr"):
+            self.assertFalse(check(menu, {}, None, slot)["ok"], slot)
+        good = {"biot_docs": "Журнал инструктажа по технике безопасности", "site_act": "АКТ готовности объекта",
+                "layout": "Раскладка дверей по этажам", "gpr": "График производства работ",
+                "mont_invoice": "СЧЁТ НА ОПЛАТУ № 5\nАванс 30%: 900 000", "mont_prepay": "ПЛАТЁЖНОЕ ПОРУЧЕНИЕ № 3",
+                "smr_contract": "ДОГОВОР подряда. Предмет договора: монтаж дверей. " + "Условия. " * 300}
+        for slot, text in good.items():
+            res = check(text, {}, None, slot)
+            self.assertTrue(res["ok"], slot)
+            self.assertEqual(res["prefill"], {}, slot)  # счёт на монтаж не пишет сумму аванса заводу
+
+    def test_doors_named_in_lines_without_a_table(self):
+        self.assertEqual(doc_check.spec_quantity("СПЕЦИФИКАЦИЯ\nДвери квартирные — 150 шт"), 150)
+        self.assertEqual(doc_check.spec_quantity("СПЕЦИФИКАЦИЯ\nДвери квартирные — 150 шт\nДвери тамбурные — 10 шт"), 160)
+        self.assertEqual(doc_check.spec_quantity("СПЕЦИФИКАЦИЯ\nДвери квартирные — 150 шт\nДвери тамбурные — 10 шт\n"
+                                                 "Всего дверей: 160 шт"), 160)
+        self.assertEqual(doc_check.spec_quantity("Спецификация: 150 дверей квартирных"), 150)
+        self.assertIsNone(doc_check.spec_quantity("Спецификация: 150 дверей квартирных и 12 дверей тамбурных"))
+        self.assertIsNone(doc_check.spec_quantity("Договор на 150 дверей"))
 
     def test_scan_is_not_blocked(self):
         res = check("", {}, "contract")

@@ -575,6 +575,18 @@ class Engine:
             return None
         return day.replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
 
+    @staticmethod
+    def due_limit(step: dict, deal: dict) -> str | None:
+        """Не позже чем за `due_before_days` до даты `due_before` (раскладка — до отгрузки), но не раньше сегодня."""
+        value = deal.get(step.get("due_before"))
+        if not value:
+            return None
+        try:
+            day = datetime.fromisoformat(calendar_date(str(value))).date() - timedelta(days=step.get("due_before_days", 0))
+        except ValueError:
+            return None
+        return max(day, datetime.now(BUSINESS_TZ).date()).isoformat()
+
     def refresh_due(self, deal: dict) -> None:
         """Дату в сделке перенесли (в карточке или в CRM) — сроки уже открытых задач переносятся вместе с ней."""
         rows = self.store.db.execute(
@@ -1075,6 +1087,8 @@ class Engine:
             payload["dueAt"] = (datetime.now(timezone.utc) + timedelta(days=step["due_days"])).isoformat()
         if due := self.due_from_field(step, deal):
             payload["dueAt"] = due
+        if payload.get("dueAt") and (limit := self.due_limit(step, deal)) and limit < payload["dueAt"][:10]:
+            payload["dueAt"] = datetime.fromisoformat(limit).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
         task = self.crm.create("tasks", payload)
         self.crm.create("taskTargets", {"taskId": task["id"], "targetOpportunityId": deal["id"]})
         self.store.add_task(task["id"], deal["id"], stage["key"], wave, step, payload.get("dueAt"))
@@ -1091,6 +1105,11 @@ class Engine:
         if step.get("autofill") == "factory_ready":
             ready = deal.get("factoryReadyDate")
             return {"productionDue": ready} if ready and not deal.get("productionDue") else {}
+        if step.get("autofill") == "mont_summary":
+            return doc_check.contract_summary(self.doc_text(deal.get("id"), "mont_contract") if self.doc_text else "")
+        if step.get("autofill") == "doors":
+            doors = deal.get("doorsCount") or self.found(deal).get("doorsCount")
+            return {k: str(doors) for k in ("brigadeVolume", "doorsCount") if doors and not deal.get(k)}
         if step.get("autofill") != "logistics":
             return {}
         return {k: v for k, v in self.found(deal).items() if not deal.get(k)}
@@ -1151,6 +1170,10 @@ class Engine:
         if opt.get("all_checks") and (left := [c for c in checks_of(step, deal) if c not in checks]):
             raise ValueError("Отметьте все пункты: " + "; ".join(f"«{c}»" for c in left)
                              + ". Если чего-то нет, нажмите другую кнопку и напишите причину.")
+        for name in opt.get("clear") or []:  # проблему сначала закрывает тот, кому она ушла
+            if open_one := self.open_branch(deal_id, name):
+                who = PROCESS["roles"][open_one["role"]]["person"]
+                raise ValueError(f"Пока не принять: сначала задачу по этой проблеме должен решить {who}.")
         for kind in opt.get("requires") or []:  # без чужого документа объявлять нечего (раскладка для ГПР)
             if not self.store.docs(deal_id, kind):
                 raise ValueError(f"Пока не принять: в сделке нет документа «{DOC_TYPES.get(kind, kind)}». "
@@ -1282,12 +1305,17 @@ class Engine:
             lines.append(f"**Файл:** [{d['name']}]({public_url}/files/{d['id']})")
         if opt.get("sign"):
             lines.append(f"**Подписал(а):** {PROCESS['roles'][role]['person']}")
+        if conflict := self.date_conflict(step, deal_id, values):
+            lines.append(f"**{conflict}**")
+            self.store.log(deal_id, "problem", conflict)
         res = self.apply_option(task_id, idx, reason, "\n\n".join(lines))
         reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
         if registry_link:
             reply += f" Строка: {registry_link}"
         if mail_note:
             reply = f"{mail_note} {reply}".strip()
+        if conflict:
+            reply = f"{reply} {conflict}".strip()
         following = self.next_line(step, opt, deal, res.get("forecast") or "")
         if following:
             reply = f"{reply} {following}".strip()
@@ -1300,9 +1328,31 @@ class Engine:
         if posted:  # лента группы берёт файлы и поля из этого ответа, а не из сегодняшней сделки
             data["posted"] = posted
             data["snapshot"] = {k: deal[k] for k in ["name", *PROCESS["fields"]] if deal.get(k)}
-        if not res.get("kept"):
-            self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
+        if res.get("kept"):  # задача осталась открытой: нажатие и ответ бота всё равно видны в ленте
+            data["kept"] = True
+        self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"], "next": following}
+
+    def open_branch(self, deal_id: str, name: str) -> dict | None:
+        """Открытая задача проблемной ветки `name` по сделке."""
+        for (spec,) in self.store.db.execute("select spec from task where deal_id=? and done=0", (deal_id,)).fetchall():
+            step = json.loads(spec or "{}")
+            if step.get("branch") == name:
+                return step
+        return None
+
+    def date_conflict(self, step: dict, deal_id: str, values: dict) -> str:
+        """Вписанная руками дата расходится с той, что в загруженном документе (`date_check`), — говорим об этом."""
+        rule = step.get("date_check")
+        if not rule or not self.doc_text or not values.get(rule["field"]):
+            return ""
+        text = self.doc_text(deal_id, rule["doc"])
+        stated = doc_check.check(text, {}, None, rule["doc"])["prefill"].get(rule["field"]) if text else None
+        if not stated or calendar_date(stated) == calendar_date(values[rule["field"]]):
+            return ""
+        day = lambda v: datetime.fromisoformat(calendar_date(v)).strftime("%d.%m.%Y")
+        return (f"Внимание: по договору срок предоплаты {day(stated)}, а вписано {day(values[rule['field']])}. "
+                "Оставил вписанную дату.")
 
     def send_comments(self, letter: dict, deal: dict, deal_id: str, person: str, reason: str,
                       files_dir: Path | None) -> str:

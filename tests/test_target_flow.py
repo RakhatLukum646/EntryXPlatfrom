@@ -782,8 +782,33 @@ class TargetFlowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Отметьте все пункты"):
                 self.engine.answer(row[0], 0, checks=checks)
         self.assertFalse(self.crm.get("opportunities", "project1").get("moneyReady"))
-        self.engine.answer(row[0], 0, checks=points)
+        self.engine.answer(row[0], 0, checks=points, fields={"doorsCount": "120"})
         self.assertTrue(self.crm.get("opportunities", "project1")["moneyReady"])
+
+    def test_answer_that_keeps_the_task_is_shown_in_the_feed(self):
+        self.start("2.1/9")
+        self.press("2.1/9", "Ещё не пришла")
+        [saved] = self.store.answers("project1", ["manager"])
+        self.assertTrue(saved["data"]["kept"])
+        self.assertIn("Напомню", saved["reply"])
+        self.assertIsNotNone(self.find("2.1/9"))
+
+    def test_shifted_term_takes_the_new_date_from_the_status_card(self):
+        self.start("2/2")
+        self.press("2/2", "Срок сдвигается", reason="нет металла", fields={"productionDue": "2099-05-20"})
+        self.assertEqual(self.crm.get("opportunities", "project1")["productionDue"], "2099-05-20")
+
+    def test_brigade_volume_comes_from_the_deal_doors(self):
+        self.crm.update("opportunities", "project1", {"doorsCount": "120"})
+        row = self.start("2.1/12")
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertEqual({f["key"]: f["value"] for f in card["fields"]}["brigadeVolume"], "120")
+        self.crm.update("opportunities", "project1", {"doorsCount": ""})
+        spec = ("СПЕЦИФИКАЦИЯ ЗАВОДА\n№ Наименование Размер Открывание Кол-во\n"
+                "1 Дверь квартирная КД-1 960×2050 левое 80\n2 Дверь квартирная КД-1 960×2050 правое 60\nИтого 140")
+        self.engine.doc_text = lambda deal_id, kind: spec if kind.startswith("spec") else ""
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertEqual({f["key"]: f["value"] for f in card["fields"]}["brigadeVolume"], "140")
 
     def test_expired_permits_stop_the_installation_track(self):
         self.start("2.1/20")
@@ -792,9 +817,63 @@ class TargetFlowTests(unittest.TestCase):
         self.assertIn("Подготовка монтажа ждёт", res["reply"])
         self.assertIsNotNone(self.find("2.1/20"))
         self.assertIsNone(self.find("2.1/22"))
-        self.assertEqual(sum(step_of(r).get("branch") == "permits_expired" for r in self.open_rows()), 1)
+        [red] = [r for r in self.open_rows() if step_of(r).get("branch") == "permits_expired"]
+        self.assertEqual(red[4], "alex")
+        with self.assertRaisesRegex(ValueError, "должен решить Александр"):
+            self.press("2.1/20", "Всё в порядке")
+        self.engine.answer(red[0], 0)
+        self.engine.on_task_done(red[0])
         self.press("2.1/20", "Всё в порядке")
         self.assertIsNotNone(self.find("2.1/22"))
+
+    def test_confirming_uploads_need_every_checkbox(self):
+        for screen in ("2.1/9", "2.1/17", "2.1/22"):
+            row = self.start(screen)
+            kind = options_of(step_of(row))[0]["upload"]
+            with self.assertRaisesRegex(ValueError, "Отметьте все пункты"):
+                self.engine.answer(row[0], 0, files=[("d.pdf", b"d", kind)], files_dir=Path(self.temp.name) / "files")
+            card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+            self.assertTrue(card["opts"][0]["all"], screen)
+
+    def test_typed_prepayment_date_that_differs_from_the_contract_is_flagged(self):
+        self.engine.doc_text = lambda deal_id, kind: (
+            "ДОГОВОР подряда № 7. Предмет договора: монтаж дверей. Заказчик вносит предоплату 30% до 10.12.2099."
+            + " Стороны обязуются исполнять обязательства надлежащим образом." * 40
+            if kind == "mont_contract_signed" else "")
+        row = self.start("2.1/7")
+        self.assertEqual(self.engine.date_conflict(step_of(row), "project1", {"montPrepayDue": "2099-12-10"}), "")
+        res = self.answer(row, overrides={"montPrepayDue": "2099-12-25"})
+        self.assertIn("по договору срок предоплаты 10.12.2099, а вписано 25.12.2099", res["reply"])
+
+    def test_installation_contract_is_summarised_for_the_approvers(self):
+        text = ("ДОГОВОР ПОДРЯДА № 7\nТОО «Entryx», именуемое в дальнейшем Заказчик, и ТОО «Монтаж Плюс», "
+                "именуемое в дальнейшем Подрядчик.\n1. Предмет договора\n1.1. Подрядчик выполняет монтаж дверей "
+                "на объекте ЖК Элит 500.\n2. Стоимость работ составляет 4 500 000 тенге.\n"
+                "3. Заказчик вносит предоплату 30% в течение 5 банковских дней.")
+        self.engine.doc_text = lambda deal_id, kind: text if kind == "mont_contract" else ""
+        for screen in ("2.1/3", "2.1/4", "2.1/5"):
+            row = self.start(screen)
+            card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+            shown = str(card)
+            for part in ("Entryx", "Монтаж Плюс", "4 500 000", "30%", "монтаж дверей на объекте ЖК Элит 500"):
+                self.assertIn(part, shown, screen)
+        self.engine.doc_text = lambda deal_id, kind: ""
+        self.assertIn("не прочитан", str(card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)))
+
+    def test_layout_is_due_before_the_factory_ships(self):
+        soon = datetime.now(BUSINESS_TZ).date() + timedelta(days=5)
+        self.crm.update("opportunities", "project1", {"productionDue": soon.isoformat()})
+        row = self.start("2.1/25")
+        due = self.crm.get("tasks", row[0])["dueAt"]
+        self.assertEqual(due[:10], (soon - timedelta(days=2)).isoformat())
+
+    def test_old_per_door_rate_is_not_offered_as_the_price_of_the_job(self):
+        past = [{"id": "old", "name": "ЖК Старый", "stage": "OPLACHENO", "brigadeName": "Бригада А",
+                 "brigadeVolume": "150", "brigadeRate": "1"},
+                {"id": "new", "name": "ЖК Новый", "stage": "OPLACHENO", "brigadeName": "Бригада Б",
+                 "brigadeVolume": "150", "brigadeRate": "900000"}]
+        rates = {c["name"]: c["rate"] for c in crew_options({**self.deal, "brigadeVolume": "150"}, past)}
+        self.assertEqual(rates, {"Бригада А": "", "Бригада Б": "900000"})
 
     def test_site_not_ready_keeps_the_act_open(self):
         self.start("2.1/17")

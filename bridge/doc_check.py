@@ -30,6 +30,13 @@ from doc_table import MONTHS, meta, number
 EXPECT = {"contract": "contract", "spec": "spec", "spec_final": "spec", "factory_bill": "invoice",
           "factory_invoice": "invoice", "factory_payment": "payment", "customer_invoice": "invoice",
           "customer_advance_payment": "payment"}
+# Документы монтажа: только «то ли это». Поля сделки из них не берём — это не договор и счёт с заказчиком.
+OWN = {"mont_contract": "contract", "mont_contract_signed": "contract", "smr_contract": "contract",
+       "mont_invoice": "invoice", "mont_prepay": "payment"}
+SIGNS = {"biot_docs": ("журнал допуска или инструктажа", r"журнал|инструктаж"),
+         "site_act": ("акт готовности объекта", r"\bакт(?:а|у|ом|е)?\b"),
+         "layout": ("раскладку по проёмам", r"раскладк|про[её]м"),
+         "gpr": ("график работ", r"график|\bГПР\b")}
 # Платёжки, где кроме вида документа сверяем сумму и получателя со сделкой.
 PAYMENTS = {"factory_payment": "factoryAdvanceSum", "customer_advance_payment": "customerAdvanceSum"}
 ADVANCE_SUM = re.compile(r"(?:аванс|предоплат)\w*(?:\s*\(?\s*(\d{1,3}(?:[.,]\d+)?)\s*%\s*\)?)?\s*(?:[:\-–—=]\s*)?"
@@ -238,12 +245,30 @@ def row_quantity(row: str) -> int | None:
     return None
 
 
+# Спецификация без таблицы: «Двери квартирные — 150 шт», «150 дверей квартирных».
+LINE_QTY = re.compile(r"^([^\n]*двер[^\n]*?)(?:[—–:]|\s-)\s*(\d{1,4})\s*шт", re.I | re.M)
+WORD_QTY = re.compile(r"(?<![\d.,])(\d{1,4})\s+двер(?:ь|и|ей)(?!\w)", re.I)
+
+
+def stated_quantity(text: str) -> int | None:
+    """Количество, названное строкой. Строка «Итого/Всего» главнее суммы строк; разные числа словами — не гадаем."""
+    if "спецификаци" not in (text or "").lower():
+        return None
+    text = text.replace("\u00a0", " ")
+    rows = [(head.strip().lower(), int(n)) for head, n in LINE_QTY.findall(text)]
+    if rows:
+        totals = [n for head, n in rows if head.startswith(("итого", "всего"))]
+        return totals[-1] if totals else sum(n for _, n in rows)
+    words = {int(n) for n in WORD_QTY.findall(text)}
+    return words.pop() if len(words) == 1 else None
+
+
 def spec_quantity(text: str) -> int | None:
     """Сколько дверей в спецификации, пришедшей текстом (pdf): таблицу из такого текста выжимка не собирает.
     Берём число из строки «Итого» и только если оно сходится с суммой по строкам позиций."""
     head = (text or "").lower()
     if "наименов" not in head or not re.search(r"кол-?\s*во|количеств|кол\.", head):
-        return None
+        return stated_quantity(text)
     lines = (text or "").replace("\u00a0", " ").splitlines()
     for i, line in enumerate(lines):
         if not (m := TOTAL_ROW.match(line)):
@@ -344,6 +369,32 @@ def payment_problem(text: str, slot: str, deal: dict) -> str:
     return ""
 
 
+CONTRACT_SUM = re.compile(r"(?:стоимост\w*|цена|сумма)\s+(?:настоящего\s+)?(?:договора|работ|услуг)[^\d\n]{0,60}?"
+                          r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{5,})", re.I)
+SUBJECT = re.compile(r"предмет\s+договора\s*[:.]?\s*(?:\d+(?:\.\d+)*\.?\s*)?(.{15,220}?)(?:\.(?=\s|$)|$)", re.I)
+
+
+def contract_summary(text: str) -> dict:
+    """Коротко о договоре: стороны, сумма, предоплата, предмет. Чего в тексте нет, того в сводке нет."""
+    if not (text or "").strip():
+        return {"montSubject": "Текст файла не прочитан: откройте договор"}
+    out = {}
+    if sides := parties(text):
+        out["montSides"] = ", ".join(sides)
+    found = [number(m.group(1)) for m in CONTRACT_SUM.finditer(text)]
+    found = found or [number(m.group(1)) for m in TOTAL.finditer(text)]
+    if found := [n for n in found if n]:
+        out["montSum"] = f"{fmt(max(found))}"
+    for s in sentences(text):
+        if ADVANCE.search(s) and (pct := PERCENT.search(s)):
+            money = ADVANCE_SUM.search(s)
+            out["montPrepay"] = f"{pct.group(1)}%" + (f" — {fmt(number(money.group(2)))}" if money else "")
+            break
+    if m := SUBJECT.search(flat(text)):
+        out["montSubject"] = m.group(1).strip(" .,;")
+    return out
+
+
 def fmt(n) -> str:
     return f"{n:,.0f}".replace(",", " ") if isinstance(n, (int, float)) else str(n)
 
@@ -373,7 +424,20 @@ def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -
             return {"ok": True, "found": expect, "facts": [], "prefill": {}, "ask": [], "message": f"Вижу {name}."}
         return {"ok": False, "found": None, "facts": [], "prefill": {}, "ask": [],
                 "message": f"Не вижу {name} в этом файле. Выберите другой файл."}
+    if slot in SIGNS:
+        name, sign = SIGNS[slot]
+        ok = bool(re.search(sign, text, re.I))
+        return {"ok": ok, "found": slot if ok else None, "facts": [], "prefill": {}, "ask": [],
+                "message": "Файл выбран." if ok else f"Не похоже на {name}. Выберите другой файл."}
     found = classify(text, summary)
+    if slot in OWN:
+        expect = OWN[slot]
+        if found != expect:
+            guess = f": похоже, это {NAMES[found]}" if found != "other" else ""
+            return {"ok": False, "found": found, "facts": [], "prefill": {}, "ask": [],
+                    "message": f"{WRONG[expect]}{guess}. Выберите другой файл."}
+        if slot != "mont_contract_signed":
+            return {"ok": True, "found": found, "facts": [], "prefill": {}, "ask": [], "message": "Файл выбран."}
     m = meta(text)
     signed = parse_day(*m["date"].split(".")) if m.get("date") else None
     if slot == "mont_contract_signed":
