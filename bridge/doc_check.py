@@ -74,6 +74,9 @@ LOCATED = re.compile(r"объект\w*[^;]{0,400}?(?:расположенн\w*|�
 OURS = [("Entryx", re.compile(r"entryx|энтрикс|ентрикс", re.I)), ("MCPG", re.compile(r"mcpg|мспг|эмсипиджи", re.I))]
 TOTAL = re.compile(r"(?:всего\s+к\s+оплате|итого\s+к\s+оплате|к\s+оплате|итого|всего)\s*[:\-]?\s*"
                    r"((?:\d{1,3}(?:[\s ]\d{3})+|\d+)(?:[.,]\d{1,2})?)", re.I)
+# Счёт без «Итого»: «Сумма: 12 000 000», «Общая сумма заказа: …». «Сумма НДС» и «сумма аванса» — не итог.
+STATED_TOTAL = re.compile(r"(?<!\w)сумма(?:\s+(?:сч[её]та|заказа|к\s+оплате))?\s*[:\-–—=]\s*"
+                          r"((?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d{1,2})?)", re.I)
 PAY_UNTIL = re.compile(r"(?:оплатить\s+до|срок\s+оплаты|сч[её]т\s+действителен\s+до|действителен\s+до)\s*[:\-]?\s*"
                        r"«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})", re.I)
 # Стороны названы в преамбуле: «<название>, именуемое в дальнейшем «Покупатель»».
@@ -274,8 +277,8 @@ def invoice_facts(text: str, summary: dict, slot: str = "") -> dict:
     prefill, facts = {}, []
     total = (summary.get("totals") or {}).get("sum")
     if total is None:
-        found = [number(m.group(1)) for m in TOTAL.finditer(text or "")]
-        found = [n for n in found if n]
+        found = [number(m.group(1)) for m in TOTAL.finditer(text)]
+        found = [n for n in found if n] or [n for m in STATED_TOTAL.finditer(text) if (n := number(m.group(1)))]
         total = max(found) if found else None
     if total:
         facts.append(f"Сумма: {fmt(total)}")

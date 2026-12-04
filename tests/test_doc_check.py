@@ -139,6 +139,15 @@ class DocCheckTests(unittest.TestCase):
         self.assertEqual(check(text, {}, "invoice", "factory_invoice")["prefill"]["factoryAdvanceSum"], "3600000")
         self.assertEqual(check(text, {}, "invoice", "customer_invoice")["prefill"], {"customerAdvanceSum": "3600000"})
 
+    def test_invoice_total_without_a_total_row(self):
+        text = "СЧЁТ НА ОПЛАТУ № 7700\nСумма НДС: 1 285 714\nСумма: 12 000 000 тенге\nАванс 30%: 3 600 000 тенге"
+        res = check(text, {}, "invoice", "factory_bill")
+        self.assertEqual(res["prefill"]["factoryBillSum"], "12000000")
+        self.assertEqual(res["prefill"]["factoryAdvanceSum"], "3600000")
+        self.assertIn("Сумма: 12 000 000", res["message"].replace("\u00a0", " "))
+        only_vat = check("СЧЁТ НА ОПЛАТУ № 1\nСумма НДС: 100 000", {}, "invoice", "factory_bill")
+        self.assertNotIn("factoryBillSum", only_vat["prefill"])
+
     def test_payment_must_match_advance_sum_and_receiver(self):
         text = "ПЛАТЁЖНОЕ ПОРУЧЕНИЕ № 7\nПолучатель: ООО «Завод Гладиум»\nСумма: 3 600 000,00"
         deal = {"factory": "Завод Гладиум", "factoryAdvanceSum": "3600000"}
