@@ -350,6 +350,12 @@ YES = {"yes": "есть", "no": "нет", "unclear": "не разобрать"}
 def seal_text(res: dict) -> tuple[str, bool]:
     """Ответ модели → строка для карточки и «всё ли в порядке» (подписи обеих сторон и печать заказчика)."""
     sig = {k: res.get(f"{k}_signature") for k in ("customer", "supplier")}
+    if res.get("both_only"):  # договор перевозки: нужны подписи обеих сторон, кто из них кто — модель не знает
+        ok = all(v == "yes" for v in sig.values())
+        line = "Подписи обеих сторон есть" if ok else "Проверьте: обе подписи в файле не видны"
+        if res.get("comment"):
+            line += f". {str(res['comment']).rstrip('.')}"
+        return line, ok
     stamp = res.get("customer_stamp")
     ok = all(v == "yes" for v in sig.values()) and stamp == "yes"
     if ok:
@@ -437,7 +443,7 @@ class Checker:
         row = self.store.db.execute("select result from doc_check where sha=?", (digest,)).fetchone()
         return bool(row and EDS.search(flat(json.loads(row[0]).get("text"))))
 
-    def start_seal(self, name: str, data: bytes) -> dict:
+    def start_seal(self, name: str, data: bytes, both_only: bool = False) -> dict:
         digest = sha(data)
         state = self.seal(digest)
         if state["status"] in ("running", "done"):
@@ -446,12 +452,14 @@ class Checker:
             self.store.db.execute("insert or replace into doc_seal values (?,?,?,?,?)",
                                   (digest, "running", "", "", datetime.now(timezone.utc).isoformat(timespec="seconds")))
             self.store.db.commit()
-        self.pool.submit(self._seal, digest, name, data)
+        self.pool.submit(self._seal, digest, name, data, both_only)
         return {**self.seal(digest), "sha": digest}
 
-    def _seal(self, digest: str, name: str, data: bytes) -> None:
+    def _seal(self, digest: str, name: str, data: bytes, both_only: bool = False) -> None:
         try:
             res, status, error = self.seal_client.check(name, data), "done", ""
+            if both_only:
+                res = {**res, "both_only": True}
         except Exception as exc:
             log.warning("seal check %s: %s", name, exc)
             res, status, error = {}, "failed", str(exc)[:500]
@@ -485,6 +493,7 @@ class Checker:
         if slot in TRUCK and out.get("found") != slot and out["ok"]:
             out["message"] = f"Фото и сканы пока не проверяю: убедитесь сами, что это {TRUCK[slot][0]}."
         # Договор (и скан, и фото): подпись и печать смотрит модель по самому файлу.
-        if expect == "contract" and out["ok"] and ext in SEAL_EXT and self.seal_client:
-            out["seal"] = self.start_seal(name, data)
+        carrier = slot == "carrier_contract"
+        if (expect == "contract" or carrier) and out["ok"] and ext in SEAL_EXT and self.seal_client:
+            out["seal"] = self.start_seal(name, data, carrier)
         return out

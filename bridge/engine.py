@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+import carrier
 import logistics
 from twenty import Twenty
 
@@ -137,7 +138,9 @@ def fill(text: str, deal: dict) -> str | None:
     `{поле:first}` — только до первой запятой: «16 ноября, по письму завода» → «16 ноября».
     `{поле|текст}` — если поле пустое, подставить текст (тогда None не будет).
     """
-    values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal)}
+    ours = str(deal.get("ourCompany") or "").strip()
+    values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal),
+              "ourCompanyName": f"ТОО «{ours.upper()}»" if ours else ""}  # в сделке «Entryx», на бумаге — одно написание
     missing = False
     text = CONDITION.sub(lambda m: m.group(2) if values.get(m.group(1), deal.get(m.group(1))) else m.group(3),
                          text or "")
@@ -543,6 +546,8 @@ class Engine:
     @staticmethod
     def due_from_field(step: dict, deal: dict) -> str | None:
         """Срок задачи по дате из сделки (`due_field` ± `due_offset`), 18:00 по Астане."""
+        if step.get('_due'):  # человек перенёс напоминание (`snooze`)
+            return datetime.fromisoformat(step['_due']).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
         if step.get('_test_opened_on'):
             return datetime.fromisoformat(step['_test_opened_on']).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
         if step.get('_on'):
@@ -945,7 +950,7 @@ class Engine:
                 refreshed += 1
             current = STEP_CATALOG.get("5/2" if step.get("id") == "5/3" else step.get("id"))
             if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
-                current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on') if step.get(k)}}
+                current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due') if step.get(k)}}
             if current and current != step and not step.get("branch"):
                 # Refresh open cards in place, including their remaining chains. Completed history stays intact.
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(current, ensure_ascii=False), task_id))
@@ -1060,6 +1065,8 @@ class Engine:
 
     def suggested(self, step: dict, deal: dict) -> dict:
         """Чем заполнить пустые поля карточки (`autofill: logistics`) из сделки и её документов."""
+        if step.get("autofill") == "carrier":
+            return carrier.facts(self.doc_text(deal.get("id"), "carrier_requisites") if self.doc_text else "")
         if step.get("autofill") != "logistics":
             return {}
         return {k: v for k, v in self.found(deal).items() if not deal.get(k)}
@@ -1354,7 +1361,10 @@ class Engine:
         self.store.log(deal_id, "problem" if problem else "answer", note)
         branch = None
         cur_stage, cur_wave, _ = self.store.deal(deal_id)
-        if opt.get("then") and cur_stage in STAGES:
+        waiting = opt.get("then") and any(  # повторное нажатие не плодит вторую такую же задачу
+            json.loads(s or "{}").get("branch") == opt["then"] for (s,) in self.store.db.execute(
+                "select spec from task where deal_id=? and done=0", (deal_id,)).fetchall())
+        if opt.get("then") and not waiting and cur_stage in STAGES:
             branch = {**BRANCHES[opt["then"]], "branch": opt["then"]}
             self._create_task(deal, STAGES[cur_stage], cur_wave, branch, Agents._template(branch),
                               f"**Откуда задача:** {note}\n\n")
@@ -1371,6 +1381,8 @@ class Engine:
         if opt.get("keep"):
             # Не закрываем: человек продолжает (логист ищет машину), а руководитель получает уведомление о проблеме.
             self.crm.update("tasks", task_id, {"bodyV2": {"markdown": body}})
+            if opt.get("snooze"):
+                self.snooze(task_id, step_of(row), deal, opt["snooze"])
             return {"option": opt, "person": person, "title": task.get("title"), "branch": None, "deal": deal,
                     "stage": stage_key, "wave": wave, "card": card, "forecast": "", "kept": True}
         if opt.get("back"):
@@ -1380,6 +1392,16 @@ class Engine:
             self.move(deal, opt["stage"], note)
         return {"option": opt, "person": person, "title": task.get("title"), "branch": branch,
                 "deal": deal, "stage": stage_key, "wave": wave, "card": card, "forecast": forecast}
+
+    def snooze(self, task_id: str, step: dict, deal: dict, days: int) -> None:
+        """«Напомнить завтра»: карточка остаётся открытой, срок переносится."""
+        step = {**step, "_due": (datetime.now(BUSINESS_TZ).date() + timedelta(days=days)).isoformat()}
+        due = self.due_from_field(step, deal)
+        self.crm.update("tasks", task_id, {"dueAt": due})
+        with self.store.lock:
+            self.store.db.execute("update task set spec=?, due=? where id=?",
+                                  (json.dumps(step, ensure_ascii=False), due, task_id))
+            self.store.db.commit()
 
     def move(self, deal: dict, stage_key: str, why: str) -> None:
         """Перевод в служебный этап по решению человека (Отложена / Отменена)."""

@@ -1,5 +1,6 @@
 """Behavioral regression tests for the customer success flow. No live CRM writes."""
 import copy
+import io
 import sys
 import json
 import tempfile
@@ -7,8 +8,11 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from docx import Document
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG
+from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG, fill
+import carrier
 from pto import Pto
 from appdata import card_of, crew_options, feed_of, group_text
 import doc_check
@@ -409,6 +413,69 @@ class TargetFlowTests(unittest.TestCase):
                 "driver_license": "Водительское удостоверение AB 123456"}
         for slot, text in good.items():
             self.assertTrue(doc_check.check(text, {}, slot, slot)["ok"], slot)
+
+    def test_carrier_contract_card_reads_requisites_and_builds_draft(self):
+        requisites = ("ИП «Демо-Транс»\nИИН: 900101300123\nБанк: АО «Народный Банк Казахстана»\n"
+                      "ИИК: KZ12 3456 7890 1234 567A\nБИК: HSBKKZKX\n"
+                      "Адрес: г. Астана, ул. Сыганак, 5, тел. +7 701 000 00 00")
+        self.engine.doc_text = lambda deal_id, kind: requisites if kind == "carrier_requisites" else ""
+        self.crm.update("opportunities", "project1", {"ourCompany": "Entryx", "carrierName": "ИП «Демо-Транс»",
+                                                     "transportCost": "2400000", "driverName": "Ахметов Б.",
+                                                     "truckNumber": "123 ABC", "productionDue": "2099-12-25",
+                                                     "pickupAddress": "Белгород", "objectAddress": "Астана"})
+        row = self.start("4/1", stage="PODGOTOVKA", wave=3)
+        step, deal = step_of(row), self.crm.get("opportunities", "project1")
+        card = card_of(self.views, step, deal, row)
+        info = {i["label"]: i["value"] for i in card["info"]}
+        self.assertEqual(info["Наша ТОО"], "ТОО «ENTRYX»")
+        self.assertEqual(info["БИН/ИИН перевозчика"], "900101300123")
+        self.assertEqual(info["ИИК"], "KZ12 3456 7890 1234 567A")
+        self.assertEqual(info["Банк"], "АО «Народный Банк Казахстана»")
+        self.assertEqual(info["Адрес перевозчика"], "г. Астана, ул. Сыганак, 5")
+        self.assertNotIn("Не нашёл в реквизитах", info)
+        self.assertEqual(card["checks"], [])
+        self.assertTrue(card["draft"])
+        shown = {**deal, **self.engine.suggested(step, deal)}
+        data = carrier.contract(lambda text: fill(text, shown) or "")
+        doc = Document(io.BytesIO(data))
+        text = "\n".join([p.text for p in doc.paragraphs] + [c.text for t in doc.tables for c in t.rows[0].cells])
+        for part in ("ЧЕРНОВИК", "ТОО «ENTRYX»", "2 400 000", "Белгород → Астана", "900101300123", "123 ABC"):
+            self.assertIn(part, text)
+        self.assertEqual(carrier.facts("")["carrierMissing"],
+                         "БИН/ИИН, счёт (ИИК), банк, БИК, адрес — сверьте с файлом реквизитов")
+        # Своя редакция Светланы сохраняется, задача остаётся открытой.
+        files_dir = Path(self.temp.name) / "files"
+        res = self.engine.answer(row[0], 1, files=[("мой.docx", b"d", "carrier_draft")], files_dir=files_dir)
+        self.assertTrue(res["kept"])
+        self.assertIn("мой.docx", [d["name"] for d in card_of(self.views, step, deal, row)["docs"]])
+
+    def test_signed_carrier_contract_waits_until_loading_and_can_be_postponed(self):
+        self.crm.update("opportunities", "project1", {"productionDue": "2099-12-25"})
+        row = self.start("4/1", stage="PODGOTOVKA", wave=3)
+        self.answer(row, 0)
+        row = self.find("4/4")
+        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith("2099-12-24"))
+        tomorrow = (datetime.now(BUSINESS_TZ).date() + timedelta(days=1)).isoformat()
+        for _ in range(2):  # второе нажатие не плодит вторую задачу Руслану
+            self.assertTrue(self.engine.answer(row[0], 2)["kept"])
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith(tomorrow))
+        pushes = [r for r in self.open_rows() if step_of(r).get("branch") == "carrier_push"]
+        self.assertEqual(len(pushes), 1)
+
+    def test_factory_letter_carries_driver_data(self):
+        self.crm.update("opportunities", "project1", {"driverName": "Ахметов Б.", "driverPhone": "+7 701 000 00 00",
+                                                     "truckNumber": "123 ABC", "carrierName": "Демо-Транс"})
+        row = self.start("4/7", stage="PODGOTOVKA", wave=3)
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        for part in ("Ахметов Б.", "+7 701 000 00 00", "123 ABC", "Демо-Транс"):
+            self.assertIn(part, card["mail"]["body"])
+        self.assertEqual({i["label"]: i["value"] for i in card["info"]}["Машина и номер"], "123 ABC")
+
+    def test_carrier_contract_needs_both_signatures_only(self):
+        res = {"customer_signature": "yes", "supplier_signature": "yes", "customer_stamp": "no", "both_only": True}
+        self.assertEqual(doc_check.seal_text(res), ("Подписи обеих сторон есть", True))
+        self.assertFalse(doc_check.seal_text({**res, "supplier_signature": "no"})[1])
 
     def test_contract_card_takes_both_files_and_sets_flags(self):
         self.engine.on_deal(self.crm.get("opportunities", "project1"))

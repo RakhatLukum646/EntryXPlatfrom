@@ -27,14 +27,14 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 load_dotenv(Path(__file__).with_name(".env"))
 
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import (  # noqa: E402
     DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
-    step_of,
+    fill, step_of,
 )
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
@@ -43,6 +43,7 @@ from inbox import hot_count, inbox  # noqa: E402
 from tracker import all_tasks, tracker  # noqa: E402
 from twenty import Twenty  # noqa: E402
 import appdata  # noqa: E402
+import carrier  # noqa: E402
 from pto import Client, Pto  # noqa: E402
 import doc_reader  # noqa: E402
 import doc_check  # noqa: E402
@@ -563,6 +564,20 @@ async def check_api(request: Request) -> dict:
         log.warning("doc check %s: %s", body.get("name"), exc)
         return {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [],
                 "message": "Не успел проверить файл: проверьте его сами."}
+
+
+@app.get("/api/carrier-draft")
+def carrier_draft_api(request: Request, agent: str, task_id: str) -> Response:
+    """Типовой черновик договора перевозки по данным сделки и реквизитам из файла Руслана (шаг 4/1)."""
+    check_agent(request, agent)
+    row = engine.store.task_row(task_id)
+    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    deal = crm.get("opportunities", row[1]) or {}
+    shown = {**deal, **engine.suggested(step_of(row) or {}, deal)}
+    return Response(carrier.contract(lambda text: fill(text, shown) or ""),
+                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": "attachment; filename=\"carrier-contract-draft.docx\""})
 
 
 @app.get("/api/seal")

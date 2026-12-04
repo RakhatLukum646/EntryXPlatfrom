@@ -116,6 +116,7 @@ doc_types:
 
   truck_docs: "Загрузить документы машины и водителя"
   carrier_requisites: "Реквизиты перевозчика"
+  carrier_draft: "Договор перевозки (наша редакция)"
   truck_passport: "Техпаспорт тягача и прицепа"
   driver_license: "Удостоверение водителя"
   driver_poa: "Сделать доверенность на водителя"
@@ -183,7 +184,7 @@ group_texts:
     - "Груз: {cargoDescription}"
     - "Машина: {truckNumber}"
     - "Водитель {driverName}{driverPhone?, :}{driverPhone|}"
-  "ПОСТАВКИ: {deal} — машина выехала. Накладная на вывоз в сделке.": ["С печатью {ourCompany|нашей ТОО}."]
+  "ПОСТАВКИ: {deal} — машина выехала. Накладная на вывоз в сделке.": ["С печатью {ourCompanyName|нашей ТОО}."]
   "СНТ выставлена: {sntNumber}": ["До прохода границы. Номер СНТ в сделке."]
   "Машина прошла границу": ["Дальше — заказ в 1С и приёмка."]
   "Накладные готовы": ["Реализация проведена до приезда машины."]
@@ -734,8 +735,11 @@ stages:
         id: 4/1
         head: Шаг 4 · Договор и доверенность
         title: Отправить договор перевозки в УчётЭДО
-        ask: '{deal}: Свет, подготовь типовой договор перевозки и отправь перевозчику в УчётЭДО. Данные и документы от Руслана — ниже.'
+        ask: '{deal}: Свет, черновик договора перевозки готов: скачай, проверь, при необходимости поправь и загрузи свою редакцию. Потом отправь перевозчику в УчётЭДО.'
+        autofill: carrier
+        draft: carrier
         docs:
+        - carrier_draft
         - carrier_requisites
         - truck_passport
         - driver_license
@@ -743,24 +747,41 @@ stages:
         options:
         - label: Отправлено в УчётЭДО
           reply: Отмечено.
-        checks:
-        - 'Данные: Белгород → Астана, 2,4 млн ₸, ТОО «ENTRYX», перевозчик ИП «Демо-Транс»'
+        - label: Загрузить свою редакцию
+          upload: carrier_draft
+          keep: true
+          reply: Сохранил вашу редакцию. Отправьте её в УчётЭДО и отметьте.
         info:
         - label: Маршрут
           value: '{pickupAddress} → {objectAddress}'
         - label: Стоимость, ₸
           value: '{transportCost}'
         - label: Наша ТОО
-          value: '{ourCompany}'
+          value: '{ourCompanyName}'
         - label: Перевозчик
           value: '{carrierName}'
+        - label: БИН/ИИН перевозчика
+          value: '{carrierBin}'
+        - label: Банк
+          value: '{carrierBank}'
+        - label: ИИК
+          value: '{carrierIik}'
+        - label: БИК
+          value: '{carrierBik}'
+        - label: Адрес перевозчика
+          value: '{carrierAddress}'
+        - label: Не нашёл в реквизитах
+          value: '{carrierMissing}'
         chain:
         - role: sveta
           card: '4'
           id: 4/3
           head: Шаг 4 · Договор и доверенность
           title: Сделать доверенность на водителя
-          ask: '{deal}: Свет, сделай доверенность на водителя {driverName|по заявке} и загрузи сюда.'
+          ask: '{deal}: Свет, сделай доверенность на водителя {driverName|по заявке}{truckNumber?, машина :}{truckNumber|} и загрузи сюда.'
+          docs:
+          - driver_license
+          - truck_passport
           options:
           - label: Загрузить
             upload: driver_poa
@@ -771,39 +792,78 @@ stages:
             alt: Номер счёта совпадает
           - t: Водитель {driverName}{driverPhone?, :}{driverPhone|}
             alt: Водитель из заявки
+          - t: Машина и номер {truckNumber}
+            alt: Госномер совпадает с техпаспортом
         - role: yulia
           card: '4'
           id: 4/7
           head: Шаг 4 · Договор и доверенность
           title: Отправить заводу доверенность и данные водителя
-          ask: '{deal}: Юль, отправь заводу доверенность и данные водителя для погрузки.'
-          options:
-          - label: Отправлено
-            reply: Отмечено.
-          type: letter
+          ask: '{deal}: Юль, письмо заводу с доверенностью и данными водителя готово: проверь почту завода и отправь.'
           docs:
           - driver_poa
           - carrier_requisites
           - truck_passport
           - driver_license
           - truck_docs
+          fields:
+          - key: factoryEmail
+            label: Почта завода
+            required: false
+            hint: zakaz@zavod.kz
+          info:
+          - label: Водитель
+            value: '{driverName}'
+          - label: Телефон водителя
+            value: '{driverPhone}'
+          - label: Машина и номер
+            value: '{truckNumber}'
+          - label: Перевозчик
+            value: '{carrierName}'
+          mail:
+            to: factoryEmail
+            subject: '{deal}: доверенность и данные водителя на погрузку'
+            body: "Здравствуйте!\n\nПо заказу {deal} на погрузку приедет водитель {driverName|—}.\nТелефон: {driverPhone|—}.\nМашина и номер: {truckNumber|—}.\nПеревозчик: {carrierName|—}.\nДата погрузки: {productionDue:first|уточним}.\n\nВо вложении доверенность на водителя, его удостоверение и техпаспорт. Подтвердите, пожалуйста, получение.\n\nС уважением,\n{person}, Entryx"
+            attach:
+            - driver_poa
+            - driver_license
+            - truck_passport
+          options:
+          - label: Отправить
+            save: true
+            mail: true
+            reply: Письмо с доверенностью ушло на {factoryEmail}.
+          - label: Отправлено вручную
+            save: true
+            reply: 'Отмечено: данные водителя ушли заводу другим путём.'
         spawn:
         - role: sveta
           card: '4'
           id: 4/4
           head: Шаг 4 · Договор и доверенность
           title: Загрузить договор, подписанный перевозчиком
-          ask: '{deal}: Свет, как перевозчик подпишет договор, загрузи его сюда.'
+          ask: '{deal}: Свет, ждём подписанный договор от перевозчика до погрузки. Как подпишет — загрузи сюда.'
+          due_field: productionDue
+          due_offset: -1
+          docs:
+          - carrier_draft
           options:
           - label: Загрузить
             upload: carrier_contract
+            slot: true
             reply: Принято.
-          - label: Не подписал
-            reason: true
+          - label: Напомнить завтра
             keep: true
+            snooze: 1
+            reply: 'Хорошо, перенёс срок на завтра.'
+          - label: Не подписал — сообщить Руслану
+            keep: true
+            snooze: 1
             then: carrier_push
+            reply: 'Передал Руслану, чтобы дожал подпись. Ваш срок — завтра.'
           checks:
           - Подпись перевозчика
+          - Наша подпись
     - []
   - key: POGRUZKA
     label: Погрузка
@@ -988,7 +1048,7 @@ stages:
           - label: Машина
             value: '{truckNumber}'
           - label: Получатель
-            value: '{ourCompany}'
+            value: '{ourCompanyName}'
         - role: anara
           card: '7'
           id: 7/4
@@ -1017,7 +1077,7 @@ stages:
         id: 6/2
         head: Шаг 6 · Выезд
         title: Загрузить накладную на вывоз
-        ask: '{deal}: Юль, сделай накладную на вывоз по накладной завода, поставь печать {ourCompany|нашей ТОО} и загрузи.'
+        ask: '{deal}: Юль, сделай накладную на вывоз по накладной завода, поставь печать {ourCompanyName|нашей ТОО} и загрузи.'
         options:
         - label: Загрузить
           upload: dispatch_invoice

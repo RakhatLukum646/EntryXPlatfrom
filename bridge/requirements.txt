@@ -5,3 +5,4 @@ PyYAML==6.0.4
 python-dotenv==1.2.4
 pymupdf==1.26.3
 openpyxl==3.1.5
+python-docx==1.2.0

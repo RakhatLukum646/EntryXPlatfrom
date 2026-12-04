@@ -187,6 +187,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "info": [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
                  if (v := fill(i["value"], shown))] + pto_info(views.pto, step, deal.get("id") or row[1]),
         "mail": mail_preview(store, step, deal, row),
+        "draft": "Скачать черновик договора (Word)" if step.get("draft") == "carrier" else "",
         "crew_history": bool(step.get("crew_history")),
         "crews": crew_options(deal, views.crm.list("opportunities")) if step.get("crew_history") else [],
         "open": step.get("open") or ("Открыть" if any(o.get("sign") for o in opts) else ""),

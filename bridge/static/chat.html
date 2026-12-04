@@ -469,6 +469,7 @@ function v5HTML(t) {
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
   if (t.signers.length) h += sgHTML(t.signers);
+  if (t.draft) h += `<div class="btns"><a class="btn" href="/api/carrier-draft?agent=${encodeURIComponent(S.agent)}&task_id=${encodeURIComponent(t.id)}" download>${esc(t.draft)}</a></div>`;
   if (t.mail && rsn === undefined) h += mailHTML(t);
   if (rsn !== undefined) {
     const o = t.opts[rsn];
@@ -652,13 +653,16 @@ function messagesHTML(key) {
     if (m.at && (prev === null || ddiff(m.at, prev) !== 0)) out += `<div class="sep">${esc(relDay(m.at, now))}, ${hm(m.at)}</div>`;
     else if (m.at && prev && m.at - prev >= 50 * 60000) out += `<div class="sep">${hm(m.at)}</div>`;
     if (m.at) prev = m.at;
-    const a = m.fresh ? " in" : "";
-    if (m.from === "me") { out += `<div class="m me${a}"><div class="bub">${esc(m.text)}</div></div>`; return; }
-    let inner = m.text ? `<div class="md">${mdHTML(liveActions(m.text, key))}</div>` : m.pending ? '<div class="typing" aria-label="Агент печатает"><i></i><i></i><i></i></div>' : "";
-    if (m.err) inner += `<div class="err">Агент не ответил: ${esc(m.err)}</div><div class="btns"><button class="btn sm" data-retry="${esc(key)}">Повторить</button></div>`;
-    out += `<div class="m${a}">${inner}</div>`;
+    out += messageHTML(m, key);
   });
   return out;
+}
+function messageHTML(m, key) {
+    const a = m.fresh ? " in" : "";
+    if (m.from === "me") return `<div class="m me${a}"><div class="bub">${esc(m.text)}</div></div>`;
+    let inner = m.text ? `<div class="md">${mdHTML(liveActions(m.text, key))}</div>` : m.pending ? '<div class="typing" aria-label="Агент печатает"><i></i><i></i><i></i></div>' : "";
+    if (m.err) inner += `<div class="err">Агент не ответил: ${esc(m.err)}</div><div class="btns"><button class="btn sm" data-retry="${esc(key)}">Повторить</button></div>`;
+    return `<div class="m${a}">${inner}</div>`;
 }
 function composerHTML(key, placeholder) {
   return `<div class="comp"><form class="comp-row" data-form="${esc(key)}"><button type="button" class="ib round" data-attach="1" aria-label="Прикрепить документ">${ic("plus", 20)}</button><button type="button" class="ib round" data-voice="${esc(key)}" aria-label="Записать голосовое сообщение" title="Голосовой ввод"${S.busy ? " disabled" : ""}>${ic("mic", 20)}</button><div class="cin"><label class="sr" for="in-${esc(key)}">Сообщение</label><input id="in-${esc(key)}" data-k="${esc(key)}" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(S.draft[key] || "")}"><button class="send" aria-label="Отправить"${S.busy ? " disabled" : ""}>${ic("send", 16, 2.2)}</button></div></form></div>`;
@@ -679,17 +683,20 @@ function pchatHTML() {
     // Только смены этапа, которые вызвал ответ самого человека (его задача закрылась последней перед сменой).
     const stages = (p.moves || []).filter(e => S.me.people.includes(e.by)).map(e => ({at: new Date(e.at).getTime(), text: e.text}));
     const log = p.log || [];
+    // Переписка с ботом — в той же ленте по времени: «Сделано» не встаёт выше старых реплик.
+    let last = 0;
+    const talk = ((S.chats[S.pid] || {}).list || []).map(m => ({at: (last = m.at || last), html: messageHTML(m, S.pid)}));
     const items = p.events.filter(e => ["problem", "held"].includes(e.kind)).slice(-20).map(e =>
       ({at: new Date(e.at).getTime(), ev: 1, html: `<div class="m"><p class="jr${e.kind === "problem" ? " prob" : ""}">${e.kind === "problem" ? "⚠️ " : ""}${esc(e.text)}</p></div>`})
     ).concat(log.map((a, k) => {
       const at = new Date(a.at).getTime(), next = k + 1 < log.length ? new Date(log[k + 1].at).getTime() : Infinity;
       return logHTML(a, stages.filter(s => s.at >= at - 1000 && s.at < Math.min(next, at + 15000)).map(s => s.text));
     })).concat((p.uploads || []).map(u => ({at: new Date(u.at).getTime(),
-      html: u.pto ? `<div class="m"><div class="doc-list"><span class="doc-t">Результат ПТО</span>${docLink(u)}</div></div>` : `<div class="m me"><div class="bub doc-bub">${u.task ? `<span class="doc-t">К задаче: ${esc(u.task)}</span>` : ""}${docLink(u)}<span class="doc-t">сохранён в сделке</span></div></div>`}))).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
+      html: u.pto ? `<div class="m"><div class="doc-list"><span class="doc-t">Результат ПТО</span>${docLink(u)}</div></div>` : `<div class="m me"><div class="bub doc-bub">${u.task ? `<span class="doc-t">К задаче: ${esc(u.task)}</span>` : ""}${docLink(u)}<span class="doc-t">сохранён в сделке</span></div></div>`}))).concat(talk).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
     let prev = null;
     for (const it of items) {
-      if (prev === null || ddiff(it.at, prev) !== 0) chat += `<div class="sep">${esc(relDay(it.at, now))}, ${hm(it.at)}</div>`;
-      prev = it.at;
+      if (it.at && (prev === null || ddiff(it.at, prev) !== 0)) chat += `<div class="sep">${esc(relDay(it.at, now))}, ${hm(it.at)}</div>`;
+      prev = it.at || prev;
       chat += it.html;
     }
   }
@@ -698,7 +705,7 @@ function pchatHTML() {
   const inLog = new Set(((p && p.log) || []).map(a => a.task_id));
   const closed = Object.values(S.seen).filter(t => t.deal_id === S.pid && !t.v5 && !ids.has(t.id) && S.done[t.id] && !inLog.has(t.id));
   chat += closed.map(taskHTML).join("");
-  chat += messagesHTML(S.pid);
+  if (!p) chat += messagesHTML(S.pid);
   if (p && p.scheduled && p.scheduled.length) chat += `<div class="m"><div class="fcard">${p.scheduled.map(t => `<div><span>Следующий шаг · ${esc(t.date)}</span><b>${esc(t.title)}</b>${S.me.can_open_today && t.id ? `<button type="button" class="btn sm" data-open-today="${esc(t.id)}">Для теста: открыть сегодня</button>` : ""}</div>`).join("")}</div><span class="hint">В этот день задача появится на «Сегодня».</span></div>`;
   // Keep the selected open task last, including after loading history and assistant replies.
   const selected = S.draft["active:" + S.pid];
