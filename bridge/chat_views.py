@@ -286,14 +286,16 @@ class ChatViews:
         """Поля карточки текстом: «двери технические, аванс не нужен, 20 дней». None — полей в тексте нет,
         сообщение уходит ассистенту. Карточке больше ничего не нужно — шаг закрывается; иначе значения
         ждут в карточке (черновик), а бот говорит, чего не хватает."""
-        if looks_like_question(text):
+        # Из чата сделки сообщение приходит как «По сделке «…»: …»: название не разбираем, иначе «2.1» в нём станет датой.
+        said = re.sub(r"^По сделке «.*?»:\s*", "", text)
+        if looks_like_question(said):
             return None
         hits = []
         for item in self.live_items(agent):
             row = item[3]
             step = step_of(row) or {}
-            found = parse_fields(text, step.get("fields") or [])
-            if found or unread_dates(text, step.get("fields") or [], found):
+            found = parse_fields(said, step.get("fields") or [])
+            if found or unread_dates(said, step.get("fields") or [], found):
                 hits.append((item, step, found))
         if not hits:
             return None
@@ -311,7 +313,7 @@ class ChatViews:
                     f"или заполните карточку в приложении.\n\n{self.menu(agent)}")
         (item, step, found) = hits[0]
         row, deal = item[3], deals.get(item[3][1]) or {}
-        unread = unread_dates(text, step["fields"], found)
+        unread = unread_dates(said, step["fields"], found)
         retry = ""
         if unread:
             example = f"{unread[0]['label'].split()[0].lower()} {datetime.now(BUSINESS_TZ) + timedelta(days=7):%d.%m}"

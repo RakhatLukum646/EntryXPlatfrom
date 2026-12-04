@@ -460,6 +460,15 @@ function dateWarn(t, f) {
   const found = Object.values(S.chk[t.id] || {}).map(c => (c.prefill || {})[f.key]).find(Boolean), mine = isoOf(fieldVal(t, f));
   return found && mine && mine !== found ? `<span class="hint bad">В документе другая дата: ${esc(found.split("-").reverse().join("."))}</span>` : "";
 }
+// Правим одну подсказку под полем: перерисовка карточки во время набора увела бы фокус из даты.
+function showDateWarn(el) {
+  const [, id, key] = (el.dataset.k || "").split(":");
+  const t = (S.me ? S.me.tasks : []).find(x => x.id === id), f = t && t.fields.find(x => x.key === key);
+  if (!f) return;
+  const old = el.parentElement.querySelector(".hint.bad");
+  if (old) old.remove();
+  el.parentElement.insertAdjacentHTML("beforeend", dateWarn(t, f));
+}
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
@@ -977,7 +986,7 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.k; if (k) S.draft[k] = e.target.value; });
 document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
-  if (!ck) { if (e.target.type === "date" && Object.keys(S.chk).length) renderPhone(); return; }
+  if (!ck) { if (e.target.type === "date") showDateWarn(e.target); return; }
   // Без перерисовки: иначе карточка прыгает под пальцем и следующий пункт не отмечается.
   S.draft["ck:" + ck] = e.target.checked;
   const id = ck.split(":")[0], t = (S.me ? S.me.tasks : []).find(x => x.id === id);

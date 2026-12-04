@@ -317,6 +317,13 @@ class TargetFlowTests(unittest.TestCase):
             self.engine._create_task({}, STAGES["DOGOVOR"], 0, step, Agents._template(step, {}))
         self.assertEqual(self.crm.data, before)
 
+    def test_deal_name_in_the_chat_prefix_is_not_read_as_a_value(self):
+        self.engine.on_deal(self.crm.get("opportunities", "project1"))
+        row = self.find("1/1")
+        self.views.fill("manager", "По сделке «ТЕСТ 2.1»: двери технические, аванс нужен")
+        self.assertNotIn("customerAdvanceDue", self.store.draft(row[0]))
+        self.assertEqual(self.store.draft(row[0])["techDoors"], "Технические")
+
     def test_chat_text_fills_card_fields_and_closes_save_only_step(self):
         self.engine.on_deal(self.crm.get("opportunities", "project1"))
         row = self.find("1/1")
