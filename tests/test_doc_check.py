@@ -159,6 +159,20 @@ class DocCheckTests(unittest.TestCase):
                                          "customer_advance_payment", {"customerAdvanceSum": "3600000"}), "")
         self.assertFalse(check("Меню кафе. Суп 1200", {}, "payment", "customer_advance_payment")["ok"])
 
+    def test_installation_documents_reject_a_cafe_menu(self):
+        menu = "МЕНЮ КАФЕ\nСуп дня 1200 тенге\nАктуальные цены"
+        for slot in ("mont_contract", "mont_contract_signed", "smr_contract", "mont_invoice", "mont_prepay",
+                     "biot_docs", "site_act", "layout", "gpr"):
+            self.assertFalse(check(menu, {}, None, slot)["ok"], slot)
+        good = {"biot_docs": "Журнал инструктажа по технике безопасности", "site_act": "АКТ готовности объекта",
+                "layout": "Раскладка дверей по этажам", "gpr": "График производства работ",
+                "mont_invoice": "СЧЁТ НА ОПЛАТУ № 5\nАванс 30%: 900 000", "mont_prepay": "ПЛАТЁЖНОЕ ПОРУЧЕНИЕ № 3",
+                "smr_contract": "ДОГОВОР подряда. Предмет договора: монтаж дверей. " + "Условия. " * 300}
+        for slot, text in good.items():
+            res = check(text, {}, None, slot)
+            self.assertTrue(res["ok"], slot)
+            self.assertEqual(res["prefill"], {}, slot)  # счёт на монтаж не пишет сумму аванса заводу
+
     def test_scan_is_not_blocked(self):
         res = check("", {}, "contract")
         self.assertTrue(res["ok"])

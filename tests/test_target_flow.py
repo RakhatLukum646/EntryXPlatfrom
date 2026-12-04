@@ -782,8 +782,33 @@ class TargetFlowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Отметьте все пункты"):
                 self.engine.answer(row[0], 0, checks=checks)
         self.assertFalse(self.crm.get("opportunities", "project1").get("moneyReady"))
-        self.engine.answer(row[0], 0, checks=points)
+        self.engine.answer(row[0], 0, checks=points, fields={"doorsCount": "120"})
         self.assertTrue(self.crm.get("opportunities", "project1")["moneyReady"])
+
+    def test_answer_that_keeps_the_task_is_shown_in_the_feed(self):
+        self.start("2.1/9")
+        self.press("2.1/9", "Ещё не пришла")
+        [saved] = self.store.answers("project1", ["manager"])
+        self.assertTrue(saved["data"]["kept"])
+        self.assertIn("Напомню", saved["reply"])
+        self.assertIsNotNone(self.find("2.1/9"))
+
+    def test_shifted_term_takes_the_new_date_from_the_status_card(self):
+        self.start("2/2")
+        self.press("2/2", "Срок сдвигается", reason="нет металла", fields={"productionDue": "2099-05-20"})
+        self.assertEqual(self.crm.get("opportunities", "project1")["productionDue"], "2099-05-20")
+
+    def test_brigade_volume_comes_from_the_deal_doors(self):
+        self.crm.update("opportunities", "project1", {"doorsCount": "120"})
+        row = self.start("2.1/12")
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertEqual({f["key"]: f["value"] for f in card["fields"]}["brigadeVolume"], "120")
+        self.crm.update("opportunities", "project1", {"doorsCount": ""})
+        spec = ("СПЕЦИФИКАЦИЯ ЗАВОДА\n№ Наименование Размер Открывание Кол-во\n"
+                "1 Дверь квартирная КД-1 960×2050 левое 80\n2 Дверь квартирная КД-1 960×2050 правое 60\nИтого 140")
+        self.engine.doc_text = lambda deal_id, kind: spec if kind.startswith("spec") else ""
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertEqual({f["key"]: f["value"] for f in card["fields"]}["brigadeVolume"], "140")
 
     def test_expired_permits_stop_the_installation_track(self):
         self.start("2.1/20")

@@ -862,9 +862,11 @@ stages:
             - id: "2/2"
               title: "Ответ завода по сроку"
               ask: "{deal}: Юль, что завод ответил по сроку?"
+              fields:
+                - {key: productionDue, label: "Новая дата готовности, если срок сдвигается", type: date, required: false}
               options:
                 - {label: "Идёт по сроку", reply: "Записал."}
-                - {label: "Срок сдвигается", reason: true, then: factory_shift}
+                - {label: "Срок сдвигается", reason: true, save: true, then: factory_shift, reply: "Записал{productionDue? , готовность теперь :}{productionDue:first|}. Поставил задачу получить от завода письмо."}
                 - {label: "Не ответил", reason: true, then: factory_silent}
         # Подготовка монтажа: параллельная дорожка, переход этапов не держит.
         - role: manager
@@ -922,6 +924,7 @@ stages:
                 - role: alex
                   id: "2.1/12"
                   due_days: 3
+                  autofill: doors  # объём бригады и «Дверей» — из сделки или спецификации
                   title: "Подобрать бригаду"
                   ask: "{deal}: Саш, договорись с бригадой. Объём и ставки прошлых бригад — ниже."
                   info:
@@ -1041,6 +1044,8 @@ stages:
         title: Подтвердить деньги и готовность объекта
         ask: '{deal}: Данил, отгрузка {productionDue:first|скоро}{deliveryDate?, доставка на объект :}{deliveryDate|}{doorsCount?, дверей — :}{doorsCount|}. Спроси снабженца и начальника участка и отметь, что они ответили.'
         autofill: logistics  # груз и «откуда» для справки, пока заявку ещё не отправляли
+        fields:
+        - {key: doorsCount, label: "Дверей, шт.", type: number, min: 1}
         info:
         - label: Срок поставки на объект (план)
           value: '{deliveryDate}'
@@ -1063,6 +1068,7 @@ stages:
         options:
         - label: Деньги есть
           all_checks: true  # «Объект готов принять» объявляем только по всем пунктам (замечание босса)
+          save: true
           set:
             moneyReady: true
           reply: Записал.

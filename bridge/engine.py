@@ -1091,6 +1091,9 @@ class Engine:
         if step.get("autofill") == "factory_ready":
             ready = deal.get("factoryReadyDate")
             return {"productionDue": ready} if ready and not deal.get("productionDue") else {}
+        if step.get("autofill") == "doors":
+            doors = deal.get("doorsCount") or self.found(deal).get("doorsCount")
+            return {k: str(doors) for k in ("brigadeVolume", "doorsCount") if doors and not deal.get(k)}
         if step.get("autofill") != "logistics":
             return {}
         return {k: v for k, v in self.found(deal).items() if not deal.get(k)}
@@ -1300,8 +1303,9 @@ class Engine:
         if posted:  # лента группы берёт файлы и поля из этого ответа, а не из сегодняшней сделки
             data["posted"] = posted
             data["snapshot"] = {k: deal[k] for k in ["name", *PROCESS["fields"]] if deal.get(k)}
-        if not res.get("kept"):
-            self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
+        if res.get("kept"):  # задача осталась открытой: нажатие и ответ бота всё равно видны в ленте
+            data["kept"] = True
+        self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"], "next": following}
 
     def send_comments(self, letter: dict, deal: dict, deal_id: str, person: str, reason: str,

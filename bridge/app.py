@@ -526,11 +526,11 @@ async def answer_api(request: Request) -> dict:
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, "label": res["option"]["label"], "reply": res["reply"], "files": res["files"],
-            "fields": res["fields"], "kept": bool(res.get("kept"))}
+            "fields": res["fields"]}
 
 
 # Здесь не тот файл закрывает шаг и двигает деньги: проверяем не только при выборе, но и при ответе.
-VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice")
+VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice", *doc_check.OWN, *doc_check.SIGNS)
 
 
 def verify_files(row: tuple, idx: int, files: list[tuple]) -> None:

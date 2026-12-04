@@ -505,7 +505,7 @@ function v5HTML(t) {
 }
 function logHTML(a, moved) {
   const at = new Date(a.at).getTime(), now = Date.now();
-  let h = `<div class="m task is-done"><div class="tk-top"><span class="pill done">${ic("check", 12, 3)}Сделано · ${esc(relDay(at, now).toLowerCase())}, ${hm(at)}</span><span class="tk-meta">${esc(a.head)}</span></div><p class="tk-ask">${esc(a.ask || a.title)}</p></div>`;
+  let h = `<div class="m task is-done"><div class="tk-top"><span class="pill done">${ic("check", 12, 3)}${a.kept ? "Записано" : "Сделано"} · ${esc(relDay(at, now).toLowerCase())}, ${hm(at)}</span><span class="tk-meta">${esc(a.head)}</span></div><p class="tk-ask">${esc(a.ask || a.title)}</p></div>`;
   const mine = a.files.length ? `<div class="bub doc-bub">${a.files.map(docLink).join("")}</div>`
     : `<div class="bub">${esc(a.label)}${a.reason ? "\n" + esc(a.reason) : ""}</div>`;
   h += `<div class="m me">${mine}</div>`;
@@ -533,7 +533,6 @@ async function answer(t, i, files) {
     if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
     if (d.pending) { S.note[t.id] = d.reply; delete S.picked[t.id]; await loadMe(); renderPhone(); return; }
     delete S.draft["rsn:" + t.id]; delete S.draft[`rsn:${t.id}:txt`]; delete S.slots[t.id]; delete S.chk[t.id]; delete S.note[t.id];
-    if (d.kept) S.note[t.id] = d.reply;  // задача осталась: ответ бота показываем в самой карточке
     S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
   } catch (e) {
     delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone(); return;

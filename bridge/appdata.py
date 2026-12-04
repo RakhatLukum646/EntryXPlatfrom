@@ -189,7 +189,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "mail": mail_preview(store, step, deal, row),
         "draft": "Скачать черновик договора (Word)" if step.get("draft") == "carrier" else "",
         "crew_history": bool(step.get("crew_history")),
-        "crews": crew_options(deal, views.crm.list("opportunities")) if step.get("crew_history") else [],
+        "crews": crew_options(shown, views.crm.list("opportunities")) if step.get("crew_history") else [],
         "open": step.get("open") or ("Открыть" if any(o.get("sign") for o in opts) else ""),
         "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
                   # Несколько документов одной кнопкой: у каждого своя кнопка выбора файла в карточке.
@@ -236,6 +236,7 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
             "fields": [{"label": f["label"], "value": fill("{" + f["key"] + "}", a["data"].get("fields", {})) or ""}
                        for f in step.get("fields") or [] if a["data"].get("fields", {}).get(f["key"])],
             "reason": a["data"].get("reason") or "", "checks": a["data"].get("checks") or [],
+            "kept": bool(a["data"].get("kept")),
             # Что этот ответ написал в группу проекта — показываем и в чате сделки (замечание босса).
             "posted": a["data"].get("posted") or [],
 

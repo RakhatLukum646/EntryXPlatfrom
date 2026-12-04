@@ -30,6 +30,13 @@ from doc_table import MONTHS, meta, number
 EXPECT = {"contract": "contract", "spec": "spec", "spec_final": "spec", "factory_bill": "invoice",
           "factory_invoice": "invoice", "factory_payment": "payment", "customer_invoice": "invoice",
           "customer_advance_payment": "payment"}
+# Документы монтажа: только «то ли это». Поля сделки из них не берём — это не договор и счёт с заказчиком.
+OWN = {"mont_contract": "contract", "mont_contract_signed": "contract", "smr_contract": "contract",
+       "mont_invoice": "invoice", "mont_prepay": "payment"}
+SIGNS = {"biot_docs": ("журнал допуска или инструктажа", r"журнал|инструктаж"),
+         "site_act": ("акт готовности объекта", r"\bакт(?:а|у|ом|е)?\b"),
+         "layout": ("раскладку по проёмам", r"раскладк|про[её]м"),
+         "gpr": ("график работ", r"график|\bГПР\b")}
 # Платёжки, где кроме вида документа сверяем сумму и получателя со сделкой.
 PAYMENTS = {"factory_payment": "factoryAdvanceSum", "customer_advance_payment": "customerAdvanceSum"}
 ADVANCE_SUM = re.compile(r"(?:аванс|предоплат)\w*(?:\s*\(?\s*(\d{1,3}(?:[.,]\d+)?)\s*%\s*\)?)?\s*(?:[:\-–—=]\s*)?"
@@ -373,7 +380,20 @@ def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -
             return {"ok": True, "found": expect, "facts": [], "prefill": {}, "ask": [], "message": f"Вижу {name}."}
         return {"ok": False, "found": None, "facts": [], "prefill": {}, "ask": [],
                 "message": f"Не вижу {name} в этом файле. Выберите другой файл."}
+    if slot in SIGNS:
+        name, sign = SIGNS[slot]
+        ok = bool(re.search(sign, text, re.I))
+        return {"ok": ok, "found": slot if ok else None, "facts": [], "prefill": {}, "ask": [],
+                "message": "Файл выбран." if ok else f"Не похоже на {name}. Выберите другой файл."}
     found = classify(text, summary)
+    if slot in OWN:
+        expect = OWN[slot]
+        if found != expect:
+            guess = f": похоже, это {NAMES[found]}" if found != "other" else ""
+            return {"ok": False, "found": found, "facts": [], "prefill": {}, "ask": [],
+                    "message": f"{WRONG[expect]}{guess}. Выберите другой файл."}
+        if slot != "mont_contract_signed":
+            return {"ok": True, "found": found, "facts": [], "prefill": {}, "ask": [], "message": "Файл выбран."}
     m = meta(text)
     signed = parse_day(*m["date"].split(".")) if m.get("date") else None
     if slot == "mont_contract_signed":
