@@ -11,7 +11,7 @@ from pathlib import Path
 from docx import Document
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG, fill
+from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG, checks_of, fill
 import carrier
 from pto import Pto
 from appdata import card_of, crew_options, feed_of, group_text
@@ -283,7 +283,9 @@ class TargetFlowTests(unittest.TestCase):
         kinds = options_of(step)[opt].get("upload") or []
         kinds = [kinds] if isinstance(kinds, str) else kinds
         files = [(f"{k}.pdf", b"%PDF-test", k) for k in kinds]
-        result = self.engine.answer(row[0], opt, fields=fields, files=files, files_dir=Path(self.temp.name) / "files")
+        checks = checks_of(step, self.crm.get("opportunities", row[1]) or {})  # человек отмечает все пункты
+        result = self.engine.answer(row[0], opt, checks=checks, fields=fields, files=files,
+                                    files_dir=Path(self.temp.name) / "files")
         if not result.get("kept"):
             self.engine.on_task_done(row[0])
         return result
@@ -771,6 +773,47 @@ class TargetFlowTests(unittest.TestCase):
         self.answer(self.find("2/2"))
         self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "PODGOTOVKA")
         self.assertEqual(self.open_screen("2/1"), [])
+
+    def test_money_is_ready_only_when_every_point_is_checked(self):
+        self.crm.update("opportunities", "project1", {"productionDue": "2099-12-01", "readyDate": ""})
+        row = self.start("2.2/1", stage="PODGOTOVKA")
+        points = checks_of(step_of(row), self.crm.get("opportunities", "project1"))
+        for checks in ([], points[:-1]):
+            with self.assertRaisesRegex(ValueError, "Отметьте все пункты"):
+                self.engine.answer(row[0], 0, checks=checks)
+        self.assertFalse(self.crm.get("opportunities", "project1").get("moneyReady"))
+        self.engine.answer(row[0], 0, checks=points)
+        self.assertTrue(self.crm.get("opportunities", "project1")["moneyReady"])
+
+    def test_expired_permits_stop_the_installation_track(self):
+        self.start("2.1/20")
+        for _ in range(2):  # повторное нажатие не плодит задачи Жене
+            res = self.press("2.1/20", "Есть просроченные", reason="у двоих кончились удостоверения")
+        self.assertIn("Подготовка монтажа ждёт", res["reply"])
+        self.assertIsNotNone(self.find("2.1/20"))
+        self.assertIsNone(self.find("2.1/22"))
+        self.assertEqual(sum(step_of(r).get("branch") == "permits_expired" for r in self.open_rows()), 1)
+        self.press("2.1/20", "Всё в порядке")
+        self.assertIsNotNone(self.find("2.1/22"))
+
+    def test_site_not_ready_keeps_the_act_open(self):
+        self.start("2.1/17")
+        self.press("2.1/17", "Объект не готов", reason="лифт не работает")
+        self.assertIsNotNone(self.find("2.1/17"))
+        self.assertIsNone(self.find("2.1/19"))
+        self.assertTrue(any(step_of(r).get("branch") == "site_not_ready" for r in self.open_rows()))
+
+    def test_ready_for_installation_needs_the_layout(self):
+        self.start("2.1/25")
+        self.press("2.1/25", "Проект не совпадает", reason="два проёма уже")
+        self.assertIsNotNone(self.find("2.1/25"))
+        self.start("2.1/19")
+        with self.assertRaisesRegex(ValueError, "Раскладка по проёмам"):
+            self.press("2.1/19", "Загрузить", files=[("gpr.pdf", b"g")])
+        self.assertFalse(any("готов к монтажу" in text for _, _, text in self.store.events("project1")))
+        self.press("2.1/25", "Загрузить", files=[("layout.pdf", b"l")])
+        self.press("2.1/19", "Загрузить", files=[("gpr.pdf", b"g")])
+        self.assertTrue(any("готов к монтажу" in text for _, _, text in self.store.events("project1")))
 
     def test_manager_sees_delivery_date_and_door_count(self):
         self.crm.update("opportunities", "project1", {"doorsCount": "120", "factory": "Белгород",

@@ -523,7 +523,7 @@ stages:
                   pto_link: true
                   options:
                     - {label: "Загрузить", upload: layout, reply: "Принято."}
-                    - {label: "Проект не совпадает", reason: true, then: layout_mismatch}
+                    - {label: "Проект не совпадает", reason: true, keep: true, then: layout_mismatch, reply: "Записал, Данил получил задачу решить с заказчиком. Ваша задача остаётся: когда проект сойдётся, загрузите раскладку. До этого ГПР монтажа не примется."}
                 - role: alex
                   id: "2.1/12"
                   due_days: 3
@@ -584,7 +584,7 @@ stages:
                       ask: "{deal}: Игорь, возьми у бригадира удостоверения и допуски и подтверди, что всё в порядке."
                       options:
                         - {label: "Всё в порядке", reply: "Записал."}
-                        - {label: "Есть просроченные", reason: true}
+                        - {label: "Есть просроченные", reason: true, keep: true, then: permits_expired, reply: "Записал и поставил задачу Жене. Подготовка монтажа ждёт: когда допуски обновят, нажмите «Всё в порядке»."}
                     - role: igor
                       id: "2.1/22"
                       title: "Загрузить открывающие документы БиОТ"
@@ -598,7 +598,7 @@ stages:
                       checks: ["Лифт или подъёмник работает", "Черновая отделка закончена", "Кафель в МОП уложен", "Акт подписан с объектом"]
                       options:
                         - {label: "Загрузить", upload: site_act, reply: "Принято."}
-                        - {label: "Объект не готов", reason: true, then: site_not_ready}
+                        - {label: "Объект не готов", reason: true, keep: true, then: site_not_ready, reply: "Записал и поставил задачу Жене. Ваша задача остаётся: когда объект будет готов, загрузите акт."}
                     - role: alex
                       id: "2.1/19"
                       title: "Загрузить ГПР монтажа"
@@ -608,7 +608,7 @@ stages:
                       info:
                         - {label: "Срок изготовления", value: "{productionDue:first}"}
                         - {label: "Доставка на объект", value: "{readyDate:first}"}
-                      options: [{label: "Загрузить", upload: gpr, reply: "Принято. Написал в группу «Монтаж: готов к монтажу».", group: "Монтаж: готов к монтажу"}]
+                      options: [{label: "Загрузить", upload: gpr, requires: [layout], reply: "Принято. Написал в группу «Монтаж: готов к монтажу».", group: "Монтаж: готов к монтажу"}]
             - role: manager
               id: "2.1/8"
               title: "Выставить счёт 30% и отправить заказчику"
@@ -667,6 +667,7 @@ stages:
         - Проезд для фуры открыт
         options:
         - label: Деньги есть
+          all_checks: true  # «Объект готов принять» объявляем только по всем пунктам (замечание босса)
           set:
             moneyReady: true
           reply: Записал.
@@ -1798,6 +1799,7 @@ branches:
   mont_approve:   {role: zhenya, card: "2.1", blocking: false, due_days: 2, opts: mont_approve, task: "Договор на монтаж отходит от шаблона. Согласовать с юристом и финдиром."}
   mont_rework:    {role: manager, card: "2.1", blocking: false, due_days: 2, opts: mont_contract, task: "Отклонения в договоре на монтаж не согласованы. Переделать договор."}
   site_not_ready: {role: zhenya, card: "2.1", blocking: false, due_days: 1, opts: decided, task: "Объект не готов к монтажу. Решить по срокам монтажа."}
+  permits_expired: {role: zhenya, card: "2.1", blocking: false, due_days: 1, opts: decided, task: "У бригады просроченные допуски. Решить: ждём новые или меняем людей. Подготовка монтажа стоит, пока Игорь не подтвердит допуски."}
   layout_mismatch: {role: manager, card: "2.1", blocking: false, due_days: 3, opts: decided, task: "Проект заказчика не совпадает со спецификацией завода. Решить с заказчиком до отгрузки."}
   money_recheck:  {role: manager, card: "2.2", due_days: 2, opts: money, task: "Объект обещал деньги позже. Повторить проверку оплаты через 2 дня."}
   money_decide:   {role: zhenya, card: "2.2", due_days: 1, opts: money_decide, task: "У объекта нет денег на оплату. Решить: везём, везём под гарантийное письмо или ждём."}

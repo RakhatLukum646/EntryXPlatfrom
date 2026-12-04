@@ -229,9 +229,9 @@ class ChatViews:
     def apply(self, agent: str, row: tuple, idx: int, reason: str | None = None) -> str:
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
-        if opt.get("upload") or opt.get("save"):
-            # Карточка нового вида ждёт файл или поля: из чата агента их не передать.
-            need = "файл" if opt.get("upload") else "заполнить поля карточки"
+        if opt.get("upload") or opt.get("save") or opt.get("all_checks"):
+            # Карточка нового вида ждёт файл, поля или отметки: из чата агента их не передать.
+            need = "файл" if opt.get("upload") else "заполнить поля карточки" if opt.get("save") else "отметить пункты"
             return (f"Эту задачу закрывают в приложении: нужен {need}. "
                     f"[Открыть карточку]({PUBLIC_URL}/app?agent={agent}#deal={row[1]})\n\n{self.menu(agent)}")
         try:

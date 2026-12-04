@@ -533,6 +533,7 @@ async function answer(t, i, files) {
     if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
     if (d.pending) { S.note[t.id] = d.reply; delete S.picked[t.id]; await loadMe(); renderPhone(); return; }
     delete S.draft["rsn:" + t.id]; delete S.draft[`rsn:${t.id}:txt`]; delete S.slots[t.id]; delete S.chk[t.id]; delete S.note[t.id];
+    if (d.kept) S.note[t.id] = d.reply;  // задача осталась: ответ бота показываем в самой карточке
     S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
   } catch (e) {
     delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone(); return;

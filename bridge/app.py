@@ -520,7 +520,7 @@ async def answer_api(request: Request) -> dict:
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, "label": res["option"]["label"], "reply": res["reply"], "files": res["files"],
-            "fields": res["fields"]}
+            "fields": res["fields"], "kept": bool(res.get("kept"))}
 
 
 # Здесь не тот файл закрывает шаг и двигает деньги: проверяем не только при выборе, но и при ответе.

@@ -1147,6 +1147,14 @@ class Engine:
         if opt.get("reason") and not (reason or "").strip():
             raise ValueError("Напишите, что случилось: это уйдёт в задачу следующему.")
         # Пункты проверки — подсказка, а не замок (замечание босса): отмеченные записываем в ответ, пустые не мешают.
+        # Исключение — кнопка с `all_checks`: она объявляет группе, что всё проверено.
+        if opt.get("all_checks") and (left := [c for c in checks_of(step, deal) if c not in checks]):
+            raise ValueError("Отметьте все пункты: " + "; ".join(f"«{c}»" for c in left)
+                             + ". Если чего-то нет, нажмите другую кнопку и напишите причину.")
+        for kind in opt.get("requires") or []:  # без чужого документа объявлять нечего (раскладка для ГПР)
+            if not self.store.docs(deal_id, kind):
+                raise ValueError(f"Пока не принять: в сделке нет документа «{DOC_TYPES.get(kind, kind)}». "
+                                 "Задача остаётся у вас, вернитесь к ней после загрузки.")
         kinds = upload_kinds(opt)
         had = self.store.docs(deal_id) if kinds else []
         if len(kinds) == 1 and not files and not any(d["task_id"] == task_id for d in had):
