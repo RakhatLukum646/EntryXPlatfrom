@@ -16,7 +16,7 @@ body{display:block;height:auto;min-height:100vh;overflow:visible;background:#f7f
 .service-stat.accent{background:#f1f5ff}.service-stat.accent b{color:var(--blue)}
 .service-switch{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.service-switch a{text-decoration:none;padding:8px 14px;border-radius:22px;color:var(--mut);background:var(--card);font-size:13px}.service-switch a[aria-current]{color:white;background:var(--ink)}
 .service-filters{display:flex;flex-wrap:wrap;gap:8px;padding:2px 0 12px;margin-bottom:12px}
-.service-filters button{flex:1 0 auto;white-space:nowrap;border:1px solid var(--line);border-radius:24px;padding:8px 14px;font-size:13px;text-align:center}
+.service-filters button{flex:0 0 auto;white-space:nowrap;border:1px solid var(--line);border-radius:24px;padding:8px 14px;font-size:13px;text-align:center}
 .service-filters button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
 .service-section-title{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:22px 0 12px}
 .service-section-title h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;font-weight:600;color:var(--mut)}.service-section-title span{font-size:12px;color:var(--mut)}
