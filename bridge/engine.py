@@ -179,12 +179,23 @@ def as_list(value) -> list:
 
 
 def add_bank_days(start: date, days: int) -> date:
-    """Банковские дни: выходные не считаем. Праздники РК не учитываются — дату можно поправить в карточке 13/1."""
+    """Банковские дни: без выходных и праздников из `holidays` процесса."""
+    off = {str(d) for d in PROCESS.get("holidays") or []}
     day = start
     while days > 0:
         day += timedelta(days=1)
-        days -= day.weekday() < 5
+        days -= day.weekday() < 5 and day.isoformat() not in off
     return day
+
+
+def overdue_days(deal: dict) -> str:
+    """Сколько дней прошло после срока по договору (перенос по обещанию заказчика его не сдвигает)."""
+    try:
+        due = date.fromisoformat(str(deal.get("contractPaymentDue") or deal.get("paymentDue") or "")[:10])
+    except ValueError:
+        return ""
+    late = (datetime.now(BUSINESS_TZ).date() - due).days
+    return f"{late} дн." if late > 0 else ""
 
 
 def payment_rest(deal: dict) -> str:
@@ -210,7 +221,9 @@ def fill(text: str, deal: dict) -> str | None:
     """
     ours = str(deal.get("ourCompany") or "").strip()
     values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal),
-              "paymentRest": payment_rest(deal),
+              "paymentRest": payment_rest(deal), "overdueDays": overdue_days(deal),
+              "contractPaymentDue": deal.get("contractPaymentDue") or deal.get("paymentDue"),
+              "ourRequisites": (PROCESS.get("requisites") or {}).get(ours) or "",
               "haulDeliveryDate": haul_delivery_date(deal),
               "ourCompanyName": f"ТОО «{ours.upper()}»" if ours else ""}  # в сделке «Entryx», на бумаге — одно написание
     missing = False
@@ -1301,14 +1314,15 @@ class Engine:
             if any(str(f[0]).rsplit(".", 1)[-1].lower() not in allowed for f in files):
                 raise ValueError(opt.get("file_message") or "Такой файл здесь не подходит.")
         if opt.get("facts_match") or opt.get("facts_report"):
-            differ, blank = self.counted(deal_id, fields)
+            source = "hardware" if str(step.get("positions")).startswith("hardware") else "waybill"
+            differ, blank = self.counted(deal_id, fields, source)
             if opt.get("facts_match"):
                 if blank:
                     raise ValueError("Впишите, сколько приехало по факту, в каждой строке.")
                 if differ:
                     raise ValueError("Не сходится: " + "; ".join(differ) + ". Исправьте или нажмите «Расхождение».")
-                if not self.document_positions(deal_id) and (left := [c for c in checks_of(step, deal) if c not in checks]):
-                    raise ValueError("Позиции накладной не распознаны: проверьте по файлу и отметьте все пункты.")
+                if not self.document_positions(deal_id, source) and [c for c in checks_of(step, deal) if c not in checks]:
+                    raise ValueError("Позиции из файла не распознаны: проверьте по нему и отметьте все пункты.")
             elif differ:
                 reason = f"{(reason or '').strip()}. По строкам: {'; '.join(differ)}".lstrip(". ")
         if opt.get("no_open_problems"):
@@ -1517,13 +1531,13 @@ class Engine:
         rows = self.store.db.execute("select spec from task where deal_id=? and done=0", (deal_id,)).fetchall()
         return [s for s in (json.loads(spec or "{}") for (spec,) in rows) if s.get("branch")]
 
-    def document_positions(self, deal_id: str) -> list[dict]:
-        return self.document_reviewer.positions(deal_id) if self.document_reviewer else []
+    def document_positions(self, deal_id: str, source: str = "waybill") -> list[dict]:
+        return self.document_reviewer.positions(deal_id, source) if self.document_reviewer else []
 
-    def counted(self, deal_id: str, fields: dict) -> tuple[list[str], bool]:
-        """«По факту» из карточки против накладной завода: расхождения и есть ли пустые строки."""
+    def counted(self, deal_id: str, fields: dict, source: str) -> tuple[list[str], bool]:
+        """«По факту» из карточки против накладной или ведомости завода: расхождения и есть ли пустые строки."""
         differ, blank = [], False
-        for i, row in enumerate(self.document_positions(deal_id)):
+        for i, row in enumerate(self.document_positions(deal_id, source)):
             fact = str(fields.get(f"fact:{i}") or "").replace(",", ".").replace(" ", "")
             if not fact:
                 blank = True
@@ -1533,7 +1547,8 @@ class Engine:
             except InvalidOperation:
                 same = False
             if not same:
-                differ.append(f"{row['name']}: по накладной {row['qty']}, по факту {fact}")
+                paper = "ведомости" if source == "hardware" else "накладной"
+                differ.append(f"{row['name']}: по {paper} {row['qty']}, по факту {fact}")
         return differ, blank
 
     def date_conflict(self, step: dict, deal_id: str, values: dict) -> str:
@@ -1703,6 +1718,9 @@ class Engine:
             self.crm.update("opportunities", deal_id, opt["set"])
             deal = {**deal, **opt["set"]}
         for target, source in (opt.get("move") or {}).items():
+            if target == "paymentDue" and deal.get(target) and not deal.get("contractPaymentDue"):
+                self.crm.update("opportunities", deal_id, {"contractPaymentDue": deal[target]})
+                deal = {**deal, "contractPaymentDue": deal[target]}
             self.move_date(deal, target, source)
             deal = self.crm.get("opportunities", deal_id) or deal
         for name in as_list(opt.get("close")):
@@ -1719,6 +1737,9 @@ class Engine:
             branch = {**BRANCHES[opt["then"]], "branch": opt["then"]}
             # «Откуда задача» приложение прячет как служебную строку, поэтому причину пишем отдельно: она нужна в карточке.
             why = f"**Причина:** {reason}\n\n" if reason else ""
+            # Справка ветки (долг и просрочка для Жени) — строками в самой задаче: цифры на момент передачи.
+            why += "".join(f"**{i['label']}:** {value}\n\n" for i in branch.get("info") or []
+                           if (value := fill(i["value"], deal)))
             self._create_task(deal, STAGES[cur_stage], cur_wave, branch, Agents._template(branch),
                               f"**Откуда задача:** {note}\n\n{why}")
         if opt.get("back") and stage_key in STAGES:

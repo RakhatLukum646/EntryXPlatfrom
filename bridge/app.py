@@ -34,7 +34,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import (  # noqa: E402
     DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
-    checks_of, fill, step_of, upload_kinds,
+    checks_of, fill, payment_rest, step_of, upload_kinds,
 )
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
@@ -305,6 +305,13 @@ def deal_facts(deal: dict) -> list[str]:
     if gate and engine.flag(deal, gate.get("when")):
         state = "выполнено" if engine.flag(deal, gate["flag"]) else f"НЕ выполнено. {gate['message']}"
         out.append(f"  шлюз на выходе из этапа, отметка «{PROCESS['flags'][gate['flag']]}»: {state}")
+    # Деньги считает код: модель не должна вычислять долг и срок сама (замечание к письму-требованию).
+    if rest := payment_rest(deal):
+        out.append("  расчёт оплаты от системы — в письмах и ответах бери только эти значения, ничего не пересчитывай: "
+                   + fill("к оплате {paymentRest} ₸; срок по договору {contractPaymentDue|не задан}; обещал оплатить {promisedPayDate|не называл};счёт № {shipmentCustomerInvoiceNumber|не указан}; "
+                          "договор № {customerContractNumber|не распознан}; получатель {ourCompanyName|не указан}; "
+                          "реквизиты: {ourRequisites|в счёте, не выдумывай их}",
+                          {**deal, **engine.suggested({"autofill": "customer_contract"}, deal), "paymentRest": rest}))
     docs = engine.store.docs(deal_id)
     latest = {d["kind"]: d["id"] for d in docs if d["kind"] in DOC_TYPES}
     from_pto = views.pto.result_ids(deal_id) if views.pto else set()

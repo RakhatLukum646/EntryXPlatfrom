@@ -4,9 +4,9 @@ from datetime import date
 from pathlib import Path
 
 import test_target_flow as flow
-from delivery_docs import Reviewer
-from doc_check import payment_problem
-from engine import add_bank_days, checks_of, options_of, payment_rest, step_of
+from delivery_docs import Reviewer, compare, contract_values
+from doc_check import act_check, payment_problem
+from engine import add_bank_days, checks_of, options_of, overdue_days, payment_rest, step_of
 from test_delivery_docs import PACKET, docx_bytes
 
 
@@ -83,6 +83,47 @@ class CloseOutTests(unittest.TestCase):
         row = self.case.start("13/8", stage="OZHIDAET_OPLATU")
         with self.assertRaisesRegex(ValueError, "открыты проблемы"):
             self.press(row, "Пришла вся сумма")
+
+    def test_hardware_is_counted_against_the_factory_list(self):
+        self.count_card()
+        rows = self.case.engine.document_positions("project1", "hardware")
+        row = self.case.start("11/2", stage="RAZGRUZKA")
+        card = flow.card_of(self.case.views, step_of(row), self.deal(), row)
+        self.assertEqual((card["positions"]["mode"], card["positions"]["rows"]), ("fact", rows))
+
+    def test_shortage_with_a_discount_sends_the_invoices_to_be_corrected(self):
+        self.press(self.case.start("11/2", stage="RAZGRUZKA"), "Недостача", reason="6 ручек")
+        self.press(self.branch("claim"), "Скидка на следующий заказ", files=[("a.pdf", b"%PDF", "claim_reply")])
+        self.assertIsNotNone(self.branch("invoice_correct"))
+
+    def test_unpaid_needs_a_date_and_keeps_the_contract_due(self):
+        self.case.crm.update("opportunities", "project1", {"paymentDue": "2000-01-10"})
+        row = self.case.start("13/3", stage="OZHIDAET_OPLATU")
+        with self.assertRaisesRegex(ValueError, "Заполните поле"):
+            self.press(row, "Не оплатил", reason="обещает позже")
+        self.press(row, "Не оплатил", reason="обещает позже", fields={"promisedPayDate": "2099-01-10"})
+        self.assertEqual(self.deal()["paymentDue"], "2099-01-10")
+        self.assertEqual(self.deal()["contractPaymentDue"], "2000-01-10")
+        self.assertFalse(self.case.engine.available(step_of(row), self.deal()))
+        self.assertIn("дн.", overdue_days(self.deal()))
+
+    def test_act_without_remarks_is_refused_after_a_shortage(self):
+        ok = {"ok": True, "message": "Файл выбран."}
+        text = "Акт приёма-передачи. Принято 120 дверей без замечаний."
+        self.assertFalse(act_check(ok, text, {"hasDefect": True})["ok"])
+        self.assertEqual(act_check(ok, text, {"doorsCount": "120"})["message"], "Файл выбран.")
+        self.assertIn("Не вижу в акте количество 150", act_check(ok, text, {"doorsCount": "150"})["message"])
+
+    def test_contract_number_and_holidays(self):
+        self.assertEqual(contract_values("ДОГОВОР ПОСТАВКИ № UDM/Пос/U-D-2/153954 от 1 декабря")["customerContractNumber"],
+                         "UDM/Пос/U-D-2/153954")
+        self.assertEqual(add_bank_days(date(2026, 12, 15), 1), date(2026, 12, 17))  # 16 декабря — праздник
+
+    def test_same_totals_with_other_names_are_explained(self):
+        def table(name):
+            return {"items": [{"name": name, "qty": "10", "sum": "100"}], "totals": {"qty": "10", "sum": "100"}}
+        report = compare(table("Дверь ДМ 2080 760"), table("Дверь ДМ Техническая"))
+        self.assertIn("расходятся только названия", report["problems"][0])
 
 
 if __name__ == "__main__":

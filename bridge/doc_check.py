@@ -379,6 +379,19 @@ def has_amount(text: str, amount) -> bool:
     return bool(re.search(rf"(?<!\d){sep.join(groups)}(?!\d)(?![ \u00a0\u202f']\d{{3}})", text))
 
 
+def act_check(out: dict, text: str, deal: dict) -> dict:
+    """Акт против приёмки: «без замечаний» при рекламации не принимаем, на пропавшее количество указываем."""
+    if not text.strip():
+        return out
+    if deal.get("hasDefect") and re.search(r"без\s+замечаний|замечани\w+\s+нет|претензи\w+\s+не\s+име", text, re.I):
+        return {**out, "ok": False, "message": "В акте написано, что замечаний нет, а по приёмке есть рекламация. "
+                                               "Впишите замечания в акт и загрузите заново."}
+    doors = str(deal.get("doorsCount") or "").strip()
+    if doors.isdigit() and int(doors) and not has_amount(text, int(doors)):
+        return {**out, "message": f"Файл выбран. Не вижу в акте количество {doors}: проверьте."}
+    return out
+
+
 def paid_to_us(text: str) -> bool:
     """Получатель — мы, а не плательщик: наша платёжка заводу тоже называет нашу компанию."""
     blocks = [re.split(r"отправител|плательщик", m.group(1), flags=re.I)[0]
@@ -713,6 +726,8 @@ class Checker:
     # --- проверка файла в слоте --------------------------------------------------
     def run(self, name: str, data: bytes, slot: str, deal: dict | None = None) -> dict:
         out = self._run(name, data, slot)
+        if deal and out["ok"] and slot == "acceptance_act":
+            out = act_check(out, (self.cached(data) or {}).get("text") or "", deal)
         if deal and out["ok"] and out.get("found") == "payment":
             if (problem := payment_problem((self.cached(data) or {}).get("text") or "", slot, deal)):
                 return {**out, "ok": False, "message": problem}
@@ -746,7 +761,7 @@ class Checker:
             out = self._check_truck(name, data, slot, out)
         # Договор (и скан, и фото): подпись и печать смотрит модель по самому файлу.
         haul = slot == "carrier_contract"
-        sealed = expect == "contract" or haul or slot == "signed_invoices"
+        sealed = expect == "contract" or haul or slot in ("signed_invoices", "acceptance_act")
         if sealed and out["ok"] and ext in SEAL_EXT and self.seal_client:
             out["seal"] = self.start_seal(name, data, haul)
         return out

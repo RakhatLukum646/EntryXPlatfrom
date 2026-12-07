@@ -265,7 +265,11 @@ def compare(invoice, specification):
     if problems:
         shipped, ordered = (sum(row["qty"] for row in rows.values()) for rows in (actual, expected))
         more = len(problems) - 8
-        problems = [f"Всего в накладной {shipped} шт, в спецификации {ordered} шт.", *problems[:8],
+        paid = [amount((s.get("totals") or {}).get("sum")) for s in (invoice, specification)]
+        same = shipped == ordered and None not in paid and abs(paid[0] - paid[1]) <= Decimal("0.01")
+        head = (f"Количество ({shipped} шт) и итоговая сумма совпадают — расходятся только названия или размеры."
+                if same else f"Всего в накладной {shipped} шт, в спецификации {ordered} шт.")
+        problems = [head, *problems[:8],
                     *([f"И ещё расхождений: {more}."] if more > 0 else [])]
     report = result(problems, unknown, [f"Сверено позиций: {len(actual)} / {len(expected)}"])
     # Частичная отгрузка и другое написание у завода выглядят так же, как ошибка: решает человек.
@@ -375,10 +379,10 @@ class Reviewer:
         docs = [d for d in docs if " (подписано)" not in d["name"]] or docs
         return [d for d in docs if d["task_id"] == docs[-1]["task_id"]] if docs else []
 
-    def positions(self, deal_id):
-        """Позиции накладной завода для карточек — из уже прочитанного, без вызова моделей."""
+    def positions(self, deal_id, source="waybill"):
+        """Позиции накладной или ведомости завода для карточек — из уже прочитанного, без вызова моделей."""
         docs = self.batch(deal_id)
-        key = (deal_id, tuple(d["id"] for d in docs))
+        key = (deal_id, source, tuple(d["id"] for d in docs))
         if key in self._positions:
             return self._positions[key]
         reads = []
@@ -393,7 +397,11 @@ class Reviewer:
                 reads.append(json.loads(row[0]) if row else extract(doc["name"], data))
             except Exception:
                 reads.append({"text": "", "summary": {}})
-        bill = self.waybill(self.bundle(reads)) if reads else None
+        bill = None
+        if reads and source == "waybill":
+            bill = self.waybill(self.bundle(reads))
+        elif reads and (piece := sections(self.bundle(reads).get("text") or "").get("hardware")):
+            bill = json.loads(doc_table.main(piece)["summary"])
         rows = {}
         for item in (bill or {}).get("items") or []:
             name = " ".join(x for x in (str(item.get("name") or "").strip(), str(item.get("size") or "").strip()) if x)
@@ -624,9 +632,11 @@ class Reviewer:
         return {"prefill": prefill, "reports": reports}
 
 def contract_values(text):
+    number = re.search(r"договор[^\n№]{0,60}№\s*([\w/-][\w./-]{0,40}[\w/]|\d+)", text[:800], re.I)
     match = re.search(r"(?:сумма|стоимость|цена)\s+(?:настоящего\s+)?договора[^\d\n]{0,40}(\d[\d \u00a0]*(?:[.,]\d{1,2})?)", text, re.I)
     price = re.search(r"цена\s+(?:за\s+)?(?:одн[а-я]*\s+)?(?:двер[а-я]*|единиц[а-я]*)[^\d\n]{0,20}(\d[\d \u00a0]*(?:[.,]\d{1,2})?)", text, re.I)
     return {k: v for k, v in {
         "customerContractSum": str(doc_table.number(match[1].strip())) if match else "",
         "customerContractPrice": str(doc_table.number(price[1].strip())) if price else "",
+        "customerContractNumber": number[1] if number else "",
     }.items() if v and v != "None"}

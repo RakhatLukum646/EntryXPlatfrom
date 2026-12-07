@@ -131,6 +131,8 @@ fields:
   arrivalTime: "Время прибытия"
   siteReadyDate: "Участок будет готов"
   deliveredDate: "Поставка по акту"
+  contractPaymentDue: "Срок оплаты по договору"
+  customerContractNumber: "Номер договора с заказчиком"
   promisedPayDate: "Заказчик обещал оплатить"
   customerPaidSum: "Заказчик уже оплатил, ₸"
 
@@ -178,6 +180,7 @@ doc_types:
   storage_video: "Снять видео хранения"
   acceptance_act: "Загрузить акт приёма-передачи"
   claim_photo: "Фото расхождения"
+  corrected_invoices: "Исправленные накладные"
   claim_reply: "Ответ завода по рекламации"
   signed_invoices: "Подписать накладные у заказчика"
   customer_payment: "Загрузить платёжку заказчика"
@@ -209,6 +212,16 @@ money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, cu
 # Дорога от завода до объекта, дней (эталон ЖК «Атлант»: отгрузка 16-го, приёмка 23-го). Пока дату доставки
 # не вписали на границе, срок поставки на объект бот считает от готовности.
 transit_days: 7
+
+# Нерабочие будни РК — для сроков в банковских днях (производственный календарь 2027, tengrinews.kz).
+# Список на следующий год добавляйте сюда; Курбан айт 2027 выпадает на воскресенье.
+holidays: ['2026-12-16', '2027-01-01', '2027-01-04', '2027-01-07', '2027-03-08', '2027-03-15', '2027-03-22', '2027-03-23', '2027-03-24', '2027-05-03', '2027-05-07', '2027-05-10', '2027-07-06', '2027-10-25', '2027-12-16']
+
+# Реквизиты наших компаний для требования оплаты одной строкой (БИН, банк, ИИК, БИК).
+# Пока пусто, в тексте стоит «реквизиты в счёте».
+requisites:
+  Entryx: ''
+  MCPG: ''
 
 # Пояснения под статусами в группе проекта (тексты прототипа). Ключ — запись «group» из шага.
 # Каждый элемент списка — своя строка; строка с пустым полем сделки не показывается.
@@ -1541,6 +1554,7 @@ stages:
           id: 5/18
           head: Шаг 5 · Погрузка
           title: Проверить ведомость фурнитуры
+          positions: hardware_list
           ask: '{deal}: Юль, сверь ведомость завода с заказом.'
           options:
           - label: Ведомость верна
@@ -1984,10 +1998,13 @@ stages:
           ask: '{deal}: Ерканат, посчитай фурнитуру по ведомости завода. Грузчикам: сначала фурнитура, потом двери; большие к большим, левые к левым; дефект или недостачу сразу фотографировать с этикеткой.'
           docs: [factory_scans]
           optional_docs: [claim_photo]
+          positions: hardware
           options:
           - label: Сходится
+            facts_match: true
             reply: Записал.
           - label: Недостача
+            facts_report: true
             reason: true
             reason_label: Чего не хватает и сколько
             save: true
@@ -2140,6 +2157,7 @@ stages:
         - Доверенность приложена
         docs:
         - sales_invoices
+        - corrected_invoices
         - customer_poa
         spawn:
         - role: manager
@@ -2187,14 +2205,16 @@ stages:
           save: true
           reply: Отмечено.
         type: letter
+        autofill: customer_contract
         docs: [shipment_customer_invoice, contract]
         info:
+        - {label: Договор, value: '{customerContractNumber|Номер не распознан — откройте договор}'}
         - {label: Счёт заказчику, value: '{shipmentCustomerInvoiceNumber|Нет номера}'}
         - {label: Сумма счёта, value: '{shipmentCustomerInvoiceSum|Нет суммы}'}
         - {label: К оплате с учётом аванса, value: '{paymentRest|Нет суммы счёта — проверьте счёт заказчику}'}
         - {label: Поставка по акту, value: '{deliveredDate|Нет даты акта}'}
         message_label: Текст требования — скопируйте и отправьте вместе со счётом
-        message: '{deal}: просим оплатить поставку по счёту № {shipmentCustomerInvoiceNumber|—}. К оплате {paymentRest|—} ₸, срок — до {paymentDue|даты по договору}. Получатель — {ourCompanyName|ENTRYX}, реквизиты в счёте.'
+        message: '{deal}: просим оплатить поставку{customerContractNumber? по договору № :}{customerContractNumber|}, счёт № {shipmentCustomerInvoiceNumber|—}. К оплате {paymentRest|—} ₸, срок — до {paymentDue|даты по договору}. Получатель — {ourCompanyName|ENTRYX}, {ourRequisites|реквизиты в счёте}.'
         fields:
         - key: paymentDue
           label: Оплата до
@@ -2229,7 +2249,7 @@ stages:
           title: 'Оплата: что ответил заказчик'
           ask: '{deal}: Данил, сегодня срок оплаты. Что ответил заказчик?'
           fields:
-          - {key: promisedPayDate, label: 'Если не оплатил: на какую дату обещает', type: date, required: false, not_past: true}
+          - {key: promisedPayDate, label: 'Если не оплатил: когда обещает или когда переспросить', type: date, required: false, not_past: true}
           options:
           - label: Оплатил
             reply: Записал.
@@ -2237,9 +2257,10 @@ stages:
             reason: true
             keep: true
             save: true
+            need: [promisedPayDate]
             move: {paymentDue: promisedPayDate}
             then: payment_decide
-            reply: Записал и передал Жене. Если указана обещанная дата, срок оплаты перенесён на неё.
+            reply: Записал и передал Жене. Спрошу снова в указанный день.
         - role: manager
           card: '13'
           id: 13/7
@@ -2409,10 +2430,13 @@ option_sets:
     - {label: "Есть брак или недостача", reason: true, set: {hasDefect: true}}
   claim_delivery:
     - {label: "Замена на объекте"}
+  invoice_correct:
+    - {label: "Загрузить", upload: corrected_invoices, reply: "Принято."}
+    - {label: "Корректировка не нужна", reason: true, reply: "Записал."}
   claim:
     - {label: "Замена за счёт завода", upload: claim_reply, then: claim_delivery, reply: "Принято. Поставил вам задачу довезти замену: она не пропадёт, пока не отметите."}
-    - {label: "Скидка на следующий заказ", upload: claim_reply, reply: "Принято."}
-    - {label: "Завод отказал", reason: true}
+    - {label: "Скидка на следующий заказ", upload: claim_reply, then: invoice_correct, reply: "Принято. Бухгалтерия исправит накладные под принятое количество до подписи."}
+    - {label: "Завод отказал", reason: true, then: invoice_correct, reply: "Записал. Бухгалтерия исправит накладные под принятое количество до подписи."}
     - {label: "Завод молчит 5 дней", reason: true, then: claim_escalate}
   payment:
     - {label: "Оплата пришла"}
@@ -2465,6 +2489,7 @@ branches:
   site_originals: {role: erkanat, card: "11", blocking: false, due_days: 1, opts: decided, task: "Не все оригиналы дошли. Довезти недостающие."}
   originals_missing: {role: manager, card: "12", due_days: 1, opts: decided, task: "Бухгалтерия получила не все оригиналы накладных. Довезти недостающие."}
   payment_rest:   {role: manager, card: "13", blocking: false, due_days: 2, opts: decided, task: "Заказчик оплатил не всю сумму. Напомнить об остатке."}
+  invoice_correct: {role: buh, card: "11а", due_days: 1, opts: invoice_correct, task: "Принято меньше, чем в накладной. Исправить накладные под принятое количество до подписи."}
   claim_escalate: {role: zhenya, card: "11а", due_days: 1, opts: decided, task: "Завод 5 дней молчит по рекламации. Повторное письмо ушло, нужно решение Опердира."}
-  payment_decide: {role: zhenya, card: "13", due_days: 1, opts: payment_decide, task: "Заказчик не оплатил поставку в срок. Решить по монтажу."}
-  payment_wait:   {role: buh, card: "13", due_days: 3, opts: payment, task: "Ждём оплату после просрочки. Найти оплату в выписке и отметить её."}
+  payment_decide: {role: zhenya, card: "13", due_days: 1, opts: payment_decide, task: "Заказчик не оплатил поставку в срок. Решить по монтажу.", info: &debt [{label: Долг, value: "{paymentRest}"}, {label: Срок по договору, value: "{contractPaymentDue}"}, {label: Просрочка, value: "{overdueDays}"}, {label: Обещал оплатить, value: "{promisedPayDate}"}]}
+  payment_wait:   {role: buh, card: "13", due_days: 3, opts: payment, task: "Ждём оплату после просрочки. Найти оплату в выписке и отметить её.", info: *debt}

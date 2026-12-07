@@ -475,9 +475,12 @@ function showDateWarn(el) {
 const posName = r => r.name + (r.qty ? ` — ${r.qty} шт` : "");
 function posHTML(t, wait) {
   const {mode, rows} = t.positions, mark = mode === "mark";
-  if (!rows.length) return '<span class="hint">Позиции из накладной не распознаны — откройте файл.</span>';
-  if (mode === "fact") return `<div class="pos"><b>Позиции накладной: ${rows.length}</b>${rows.map((r, i) => `<label class="fld-r"><span class="fld-l">${esc(r.name)} · по накладной ${esc(r.qty || "—")}</span><input type="number" min="0" inputmode="numeric" placeholder="по факту" data-k="fact:${t.id}:${i}" value="${esc(S.draft[`fact:${t.id}:${i}`] || "")}"${wait ? " disabled" : ""}></label>`).join("")}</div>`;
-  return `<div class="pos"><b>Позиции накладной: ${rows.length}</b>${mark ? '<span class="hint">Проверьте каждую и отметьте те, которых нет в Нацкаталоге.</span>' : ""}<ol>${rows.map((r, i) => `<li>${mark ? `<label class="ck"><input type="checkbox" data-pos="${t.id}:${i}"${S.draft[`pos:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${i + 1}. ${esc(posName(r))}</span></label>` : `${i + 1}. ${esc(posName(r))}`}</li>`).join("")}</ol></div>`;
+  const hw = t.positions.source === "hardware", title = (hw ? "Позиции ведомости: " : "Позиции накладной: ") + rows.length;
+  if (!rows.length) return `<span class="hint">Позиции из ${hw ? "ведомости" : "накладной"} не распознаны — откройте файл.</span>`;
+  const side = re => rows.filter(r => re.test(r.name)).reduce((n, r) => n + (Number(String(r.qty).replace(/\s/g, "")) || 0), 0);
+  const left = side(/лев/i), right = side(/прав/i), sides = left || right ? `<span class="hint">Левых: ${left}, правых: ${right}.</span>` : "";
+  if (mode === "fact") return `<div class="pos"><b>${title}</b>${sides}${rows.map((r, i) => `<label class="fld-r"><span class="fld-l">${esc(r.name)} · по ${hw ? "ведомости" : "накладной"} ${esc(r.qty || "—")}</span><input type="number" min="0" inputmode="numeric" placeholder="по факту" data-k="fact:${t.id}:${i}" value="${esc(S.draft[`fact:${t.id}:${i}`] || "")}"${wait ? " disabled" : ""}></label>`).join("")}</div>`;
+  return `<div class="pos"><b>${title}</b>${mark ? '<span class="hint">Проверьте каждую и отметьте те, которых нет в Нацкаталоге.</span>' : ""}<ol>${rows.map((r, i) => `<li>${mark ? `<label class="ck"><input type="checkbox" data-pos="${t.id}:${i}"${S.draft[`pos:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${i + 1}. ${esc(posName(r))}</span></label>` : `${i + 1}. ${esc(posName(r))}`}</li>`).join("")}</ol></div>`;
 }
 const missing = t => t.positions && t.positions.mode === "mark" ? t.positions.rows.filter((r, i) => S.draft[`pos:${t.id}:${i}`]) : [];
 function v5HTML(t) {
