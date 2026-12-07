@@ -6,3 +6,4 @@ python-dotenv==1.2.4
 pymupdf==1.26.3
 openpyxl==3.1.5
 python-docx==1.2.0
+python-multipart==0.0.34

@@ -8,11 +8,13 @@ from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 from typing import Literal
 from service_tasks import NewServiceTask, ServiceTasks, TaskStatusChange
 from service_bot import ServiceBot, ServiceQuestion, card_context
+from service_reports import MAX_MEDIA, MEDIA_FIELDS, WorkReport, upload_media, save_report
+from urllib.parse import quote
 
 STATUSES = {"open", "in_progress", "closed", "cancelled", "deferred"}
 FIELDS = ("id,complex_id,type,status,urgency,work_type,work_detail,problem,note,"
@@ -37,6 +39,36 @@ class ServiceClient:
     @property
     def configured(self):
         return bool(self.url and self.key)
+
+    def headers(self):
+        headers = {"apikey": self.key, "Prefer": "return=representation"}
+        if not self.key.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {self.key}"
+        return headers
+
+    def storage(self, method, path, *, body=None, content=None, headers=None):
+        if not self.configured:
+            raise HTTPException(503, "Сервис ещё не подключён к источнику заявок")
+        try:
+            with httpx.Client(timeout=60, transport=self.transport, trust_env=False) as http:
+                response = http.request(method, self.url + "/storage/v1/" + path,
+                                        headers={**self.headers(), **(headers or {})}, json=body, content=content)
+            response.raise_for_status()
+            return response.json() if response.content else {}
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(502, "Не удалось сохранить или открыть файл. Повторите позже.") from None
+
+    def count(self, params):
+        if not self.configured:
+            raise HTTPException(503, "Сервис ещё не подключён к источнику заявок")
+        try:
+            with httpx.Client(timeout=20, transport=self.transport, trust_env=False) as http:
+                response = http.get(self.url + "/rest/v1/requests", params={"select": "id", **params},
+                                    headers={**self.headers(), "Prefer": "count=exact", "Range": "0-0"})
+            response.raise_for_status()
+            return int(response.headers["Content-Range"].split("/")[-1])
+        except (httpx.HTTPError, ValueError, KeyError):
+            raise HTTPException(502, "Не удалось загрузить показатели сервиса") from None
 
     def call(self, method, table, *, params=None, body=None):
         if not self.configured:
@@ -112,6 +144,25 @@ def configure_service(app):
         admin(request)
         return {"configured": client.configured, "read_only": read_only, "bot_configured": bot.configured}
 
+    @router.get("/service-ui.js", include_in_schema=False)
+    @router.get("/service-request-ui.js", include_in_schema=False)
+    @router.get("/service.css", include_in_schema=False)
+    def service_asset(request: Request):
+        admin(request)
+        name = request.url.path.rsplit("/", 1)[-1]
+        return FileResponse(Path(__file__).with_name("static") / name,
+                            media_type="text/javascript" if name.endswith(".js") else "text/css",
+                            headers={"Cache-Control": "no-store"})
+
+    @router.get("/api/service/summary")
+    def summary(request: Request):
+        admin(request)
+        today = datetime.now(timezone(timedelta(hours=5))).date()
+        return {"active": client.count({"status": "in.(open,in_progress,deferred)"}),
+                "new": client.count({"status": "eq.open"}),
+                "closed_week": client.count({"status": "eq.closed", "closed_at": f"gte.{today - timedelta(days=6)}",
+                                              "and": f"(closed_at.lte.{today})"})}
+
     @router.get("/api/service/requests")
     def requests(request: Request, status: str = "active", offset: int = 0):
         admin(request)
@@ -132,7 +183,54 @@ def configure_service(app):
         history = client.call("GET", "request_history", params={"request_id": f"eq.{request_id}",
                               "select": "id,kind,body,actor_name,created_at,media_paths,media_kinds",
                               "order": "created_at.desc", "limit": "100"})
-        return {"item": row, "history": history}
+        media = client.call("GET", "media", params={"request_id": f"eq.{request_id}", "select": MEDIA_FIELDS,
+                                                    "order": "created_at.desc", "limit": "100"})
+        for item in media:
+            item["url"] = f"/api/service/requests/{request_id}/media/{item['id']}"
+            item.pop("storage_path", None)
+        return {"item": row, "history": history, "media": media}
+
+    @router.get("/api/service/requests/{request_id}/media/{media_id}")
+    def open_media(request_id: UUID, media_id: UUID, request: Request):
+        admin(request)
+        records = client.call("GET", "media", params={"id": f"eq.{media_id}", "request_id": f"eq.{request_id}",
+                                                       "select": MEDIA_FIELDS})
+        if not records:
+            raise HTTPException(404, "Файл не найден")
+        path = records[0]["storage_path"]
+        if not path or path.startswith("/") or ".." in path.split("/") or ":" in path:
+            raise HTTPException(422, "Некорректный путь файла")
+        signed = client.storage("POST", "object/sign/request-media/" + quote(path, safe="/"), body={"expiresIn": 3600})
+        url = signed.get("signedURL", "")
+        if not url.startswith("/object/sign/request-media/"):
+            raise HTTPException(502, "Не удалось открыть файл")
+        return RedirectResponse(client.url + "/storage/v1" + url, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/service/requests/{request_id}/media")
+    async def add_media(request_id: UUID, request: Request):
+        admin(request)
+        if read_only:
+            raise HTTPException(403, "Заявки доступны только для просмотра")
+        if int(request.headers.get("content-length", "0")) > MAX_MEDIA + 1024 * 1024:
+            raise HTTPException(413, "Один файл — не больше 25 МБ")
+        async with request.form(max_files=1, max_fields=2) as form:
+            file = form.get("file")
+            if file is None or not hasattr(file, "read"):
+                raise HTTPException(422, "Добавьте фото или видео")
+            data = await file.read(MAX_MEDIA + 1)
+        # Storage and PostgREST are synchronous; do not block realtime's event loop.
+        from starlette.concurrency import run_in_threadpool
+        item = await run_in_threadpool(upload_media, client, request_id, data)
+        item["url"] = f"/api/service/requests/{request_id}/media/{item['id']}"
+        item.pop("storage_path", None)
+        return {"item": item}
+
+    @router.post("/api/service/requests/{request_id}/report")
+    def report(request_id: UUID, report: WorkReport, request: Request):
+        admin(request)
+        if read_only:
+            raise HTTPException(403, "Заявки доступны только для просмотра")
+        return save_report(client, request_id, report, request.state.user)
 
     @router.post("/api/service/requests/{request_id}/status")
     def status(request_id: UUID, change: StatusChange, request: Request):

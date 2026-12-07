@@ -70,6 +70,8 @@ class ServiceTests(unittest.TestCase):
             self.row.update(body)
         if request.url.path.endswith("request_history"):
             return httpx.Response(200, json=[])
+        if request.url.path.endswith("/media"):
+            return httpx.Response(200, json=[])
         return httpx.Response(200, json=[self.row])
 
     def test_list_reads_separate_source_and_filters_active_requests(self):
@@ -141,8 +143,8 @@ class ServiceTests(unittest.TestCase):
     def test_card_reads_own_history(self):
         res = self.web.get(f"/api/service/requests/{ID}")
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(self.calls[-1].url.path, "/rest/v1/request_history")
-        self.assertEqual(self.calls[-1].url.params["request_id"], f"eq.{ID}")
+        history = next(c for c in self.calls if c.url.path.endswith('/request_history'))
+        self.assertEqual(history.url.params["request_id"], f"eq.{ID}")
 
     def test_manual_task_is_persisted_without_a_supabase_request(self):
         body = {"id": ID, "title": "  Проверить дверь  ", "description": "Не закрывается", "assignee": "Данил", "due_date": "2026-12-10", "urgency": "urgent"}
