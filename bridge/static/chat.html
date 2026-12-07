@@ -469,6 +469,14 @@ function showDateWarn(el) {
   if (old) old.remove();
   el.parentElement.insertAdjacentHTML("beforeend", dateWarn(t, f));
 }
+// Позиции накладной завода. mark — отметить те, которых нет в Нацкаталоге; list — только посмотреть.
+const posName = r => r.name + (r.qty ? ` — ${r.qty} шт` : "");
+function posHTML(t, wait) {
+  const {mode, rows} = t.positions, mark = mode === "mark";
+  if (!rows.length) return '<span class="hint">Позиции из накладной не распознаны — откройте файл.</span>';
+  return `<div class="pos"><b>Позиции накладной: ${rows.length}</b>${mark ? '<span class="hint">Проверьте каждую и отметьте те, которых нет в Нацкаталоге.</span>' : ""}<ol>${rows.map((r, i) => `<li>${mark ? `<label class="ck"><input type="checkbox" data-pos="${t.id}:${i}"${S.draft[`pos:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${i + 1}. ${esc(posName(r))}</span></label>` : `${i + 1}. ${esc(posName(r))}`}</li>`).join("")}</ol></div>`;
+}
+const missing = t => t.positions && t.positions.mode === "mark" ? t.positions.rows.filter((r, i) => S.draft[`pos:${t.id}:${i}`]) : [];
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
@@ -486,12 +494,13 @@ function v5HTML(t) {
     h += `<div class="fcard"><b>Сверка накладной со спецификацией</b>${r ? `<span class="hint${r.status === "verified" ? "" : " bad"}">${esc(r.status === "verified" ? "Позиции, количества и суммы совпадают. Проверьте результат и подтвердите." : r.message)}</span>${r.status === "verified" ? "" : '<span class="hint">Частичная отгрузка или другое написание — отметьте все пункты и нажмите «Совпадает». Ошибка завода — «Есть ошибка».</span>'}` : '<span class="hint">Нажмите, чтобы проверить позиции, количества и суммы перед подтверждением.</span>'}<button class="btn" data-review="${t.id}"${wait ? " disabled" : ""}>Проверить документы</button></div>`;
   }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
+  if (t.positions) h += posHTML(t, wait);
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
   if (t.signers.length) h += sgHTML(t.signers);
   if (t.draft) h += `<div class="btns"><a class="btn" href="/api/carrier-draft?agent=${encodeURIComponent(S.agent)}&task_id=${encodeURIComponent(t.id)}" download>${esc(t.draft)}</a></div>`;
   if (t.mail && rsn === undefined) h += mailHTML(t);
-  if (t.message) h += `<div class="fcard mail"><div><span>Текст водителю — скопируйте и отправьте</span><b class="mail-b">${esc(t.message)}</b></div></div>`;
+  if (t.message) h += `<div class="fcard mail"><div><span>${esc(t.message_label || "Текст водителю — скопируйте и отправьте")}</span><b class="mail-b">${esc(t.message)}</b></div></div>`;
   if (rsn !== undefined) {
     const o = t.opts[rsn];
     h += `<label class="sr" for="rsn-${t.id}">Что случилось</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="«${esc(o.label)}»: ${esc(o.reason_label || "что случилось и что известно")} — уйдёт в задачу следующему">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
@@ -507,6 +516,10 @@ function v5HTML(t) {
         + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
         + (c && c.ask ? c.ask.map(q => `<span class="hint bad">${esc(q)}</span>`).join("") : "");
     }).join("")}</div>`;
+    for (const s of t.attach || []) {
+      const f = (S.slots[t.id] || {})[s.kind];
+      h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + f.name : s.label + " (необязательно)")}</button></div>`;
+    }
     // Договор и спецификация в одной карточке про разные двери (квартирные / технические) — сказать до отправки.
     const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
     if (dc && ds && dc !== ds) h += `<span class="hint bad">В договоре ${esc(dc.toLowerCase())} двери, а в спецификации ${esc(ds.toLowerCase())}. Проверьте, те ли это документы.</span>`;
@@ -608,8 +621,12 @@ function pollSeal(tid, kind, file, sha, n) {
 function clickAnswer(t, i) {
 
 
-  const o = t.opts[i];
-  if (o.reason && S.draft["rsn:" + t.id] === undefined) { S.draft["rsn:" + t.id] = i; delete S.err[t.id]; renderPhone(); return; }
+  const o = t.opts[i], gone = missing(t);
+  if (o.reason && S.draft["rsn:" + t.id] === undefined) {
+    if (gone.length && !S.draft[`rsn:${t.id}:txt`]) S.draft[`rsn:${t.id}:txt`] = "Нет в Нацкаталоге: " + gone.map(posName).join("; ");
+    S.draft["rsn:" + t.id] = i; delete S.err[t.id]; renderPhone(); return;
+  }
+  if (!o.reason && gone.length) { S.err[t.id] = `Вы отметили позиции, которых нет: снимите отметки или нажмите «${(t.opts.find(x => x.reason) || o).label}».`; renderPhone(); return; }
   // Пункты проверки необязательные (замечание босса), кроме кнопок, которым нужны все: говорим до выбора файла.
   if (o.all && checked(t).length < t.checks.length) { S.err[t.id] = `Отметьте все пункты: без этого «${o.label}» не принять.`; renderPhone(); return; }
   if (o.slots.length) {
@@ -618,6 +635,8 @@ function clickAnswer(t, i) {
     if (o.slots.some(s => ((S.chk[t.id] || {})[s.kind] || {}).busy)) { S.err[t.id] = "Подождите: проверяю файл."; renderPhone(); return; }
     answer(t, i, o.slots.flatMap(s => (Array.isArray(got[s.kind]) ? got[s.kind] : [got[s.kind]]).map(f => Object.assign(f, {kind: s.kind})))); return;
   }
+  const extra = (t.attach || []).flatMap(s => { const f = (S.slots[t.id] || {})[s.kind]; return f ? [Object.assign(f, {kind: s.kind})] : []; });
+  if (o.save && extra.length) { answer(t, i, extra); return; }
   if (o.upload) { docTarget = {deal: t.deal_id, task: t.id, opt: i}; const f = $("file"); f.value = ""; f.click(); return; }
   answer(t, i);
 }
@@ -996,7 +1015,7 @@ document.addEventListener("click", e => {
   if (ds.slot) {
     const f = document.createElement("input"); f.type = "file";
     f.multiple = ds.multiple === "1";
-    f.addEventListener("change", () => { if (f.files.length) { const picked = f.multiple ? Array.from(f.files) : f.files[0]; (S.slots[ds.slot] = S.slots[ds.slot] || {})[ds.kind] = picked; delete S.err[ds.slot]; renderPhone(); checkSlot(ds.slot, ds.kind, picked); } });
+    f.addEventListener("change", () => { if (f.files.length) { const picked = f.multiple ? Array.from(f.files) : f.files[0]; (S.slots[ds.slot] = S.slots[ds.slot] || {})[ds.kind] = picked; delete S.err[ds.slot]; renderPhone(); if (!ds.plain) checkSlot(ds.slot, ds.kind, picked); } });
 
     f.click(); return;
   }
@@ -1016,6 +1035,7 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.k; if (k) S.draft[k] = e.target.value; });
 document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
+  if (e.target.dataset && e.target.dataset.pos) { S.draft["pos:" + e.target.dataset.pos] = e.target.checked; return; }
   if (!ck) { if (e.target.type === "date") showDateWarn(e.target); return; }
   // Без перерисовки: иначе карточка прыгает под пальцем и следующий пункт не отмечается.
   S.draft["ck:" + ck] = e.target.checked;

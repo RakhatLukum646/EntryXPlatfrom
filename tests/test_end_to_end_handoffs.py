@@ -46,7 +46,8 @@ def run_scenario(customer_advance=False, factory_advance=False):
                 values[f["key"]] = (f["choices"][0] if f.get("choices") else
                                      "2000-01-01" if f.get("type") == "date" else
                                      "09:00" if f.get("type") == "time" else
-                                     str(max(f.get("min", 0), 120)) if f.get("type") == "number" else "Тест")
+                                     str(max(f.get("min", 0), 120)) if f.get("type") == "number" else
+                                     "СНТ-1" if f.get("pattern") else "Тест")
             stable = {"ourCompany": "Entryx", "doorsCount": "10", "brigadeVolume": "10",
                       "driverName": "Иванов Иван Иванович", "invoiceNumber": "1656",
                       "shipmentCustomerInvoiceNumber": "70", "shipmentCustomerInvoiceSum": "125000",
@@ -61,6 +62,7 @@ def run_scenario(customer_advance=False, factory_advance=False):
                 "spec_final": "Спецификация №1\n" + TABLE,
                 "driver_poa": POA, "customer_poa": POA,
                 "factory_scans": PACKET,
+                "sales_invoices": "Накладная на отпуск №1\n" + TABLE,
                 "shipment_customer_invoice": "Счёт на оплату №70\nИтого: 125 000",
                 "customer_invoice": "Счёт на аванс №A70\nИтого: 125 000",
             }

@@ -19,7 +19,8 @@ HEADERS = {
     "cmr": r"\bCMR\b|международн[а-я]*\s+(?:товарно[ -])?транспортн[а-я]*\s+накладн[а-я]*",
     "hardware": r"ведомост[а-я]*\s*(?:фурнитур[а-я]*|комплект[а-я]*|№|$)",
 }
-SLOTS = {"driver_poa", "customer_poa", "factory_scans", "shipment_customer_invoice"}
+SLOTS = {"driver_poa", "customer_poa", "factory_scans", "shipment_customer_invoice", "sales_invoices"}
+BUNDLED = ("factory_scans", "sales_invoices")  # несколько файлов проверяются вместе
 MANUAL = "Проверка не завершена. Откройте файлы, проверьте все пункты карточки и отметьте их вручную."
 
 
@@ -100,6 +101,11 @@ def result(problems=(), unknown=(), facts=(), prefill=None):
 def amount(value):
     n = doc_table.number(str(value or ""))
     return Decimal(str(n)) if n is not None else None
+
+
+def plain(number):
+    out = f"{number:f}"
+    return out.rstrip("0").rstrip(".") if "." in out else out
 
 
 def total(text, summary):
@@ -310,6 +316,7 @@ def extract(name, data, vision=None):
 class Reviewer:
     def __init__(self, store, files_dir, vision=None, model=None):
         self.store, self.files_dir, self.vision, self.model = store, Path(files_dir), vision, model
+        self._positions = {}
         with store.lock:
             store.db.execute("create table if not exists delivery_read(sha text primary key, data text)")
             store.db.execute("create table if not exists delivery_report(task_id text primary key, sources text, result text)")
@@ -362,11 +369,63 @@ class Reviewer:
             self.store.db.commit()
         return out
 
+    def batch(self, deal_id):
+        """Последний загруженный комплект сканов погрузки. Копии с отметкой «подписано» комплект не заменяют."""
+        docs = self.store.docs(deal_id, "factory_scans")
+        docs = [d for d in docs if " (подписано)" not in d["name"]] or docs
+        return [d for d in docs if d["task_id"] == docs[-1]["task_id"]] if docs else []
+
+    def positions(self, deal_id):
+        """Позиции накладной завода для карточек — из уже прочитанного, без вызова моделей."""
+        docs = self.batch(deal_id)
+        key = (deal_id, tuple(d["id"] for d in docs))
+        if key in self._positions:
+            return self._positions[key]
+        reads = []
+        for doc in docs:
+            path = next((self.files_dir / deal_id).glob(f"{doc['id']}_*"), None)
+            if not path:
+                continue
+            data = path.read_bytes()
+            row = self.store.db.execute("select data from delivery_read where sha=?",
+                                        (hashlib.sha256(data).hexdigest(),)).fetchone()
+            try:
+                reads.append(json.loads(row[0]) if row else extract(doc["name"], data))
+            except Exception:
+                reads.append({"text": "", "summary": {}})
+        bill = self.waybill(self.bundle(reads)) if reads else None
+        rows = {}
+        for item in (bill or {}).get("items") or []:
+            name = " ".join(x for x in (str(item.get("name") or "").strip(), str(item.get("size") or "").strip()) if x)
+            if name:
+                rows[name] = rows.get(name, Decimal(0)) + (amount(item.get("qty")) or Decimal(0))
+        out = [{"name": name, "qty": plain(qty) if qty else ""} for name, qty in rows.items()]
+        if out:  # пустой результат не запоминаем: файл могут дочитать позже
+            self._positions[key] = out
+        return out
+
+    def sales_review(self, read, deal_id):
+        """Накладные заказчику против накладной завода. Только общее количество: названия в 1С другие."""
+        shipped = sum((amount(row["qty"]) or Decimal(0) for row in self.positions(deal_id)), Decimal(0))
+        if not shipped:
+            return result()
+        # Повтор того же файла не считаем; разные накладные с одинаковыми строками — считаем обе.
+        parts = list({p["text"]: p for p in read.get("parts") or [read]}.values())
+        bills = [self.waybill(p) or p.get("summary") or {} for p in parts]
+        if self.unreadable(read) or not all(b.get("items") for b in bills):
+            return result(unknown=["Накладные распознаны не полностью: сверьте позиции и количество сами."])
+        stated = sum((amount(i.get("qty")) or Decimal(0) for b in bills for i in b["items"]), Decimal(0))
+        if stated == shipped:
+            return result(facts=[f"Количество совпадает с накладной завода: {plain(shipped)} шт"])
+        report = result([f"В накладных {plain(stated)} шт, в накладной завода {plain(shipped)} шт."])
+        report["soft"] = True  # частичная реализация возможна: решает человек
+        return report
+
     def saved(self, deal_id, kind):
         docs = self.store.docs(deal_id, kind)
         if not docs:
             return None
-        latest = [d for d in docs if d["task_id"] == docs[-1]["task_id"]] if kind == "factory_scans" else docs[-1:]
+        latest = self.batch(deal_id) if kind == "factory_scans" else docs[-1:]
         reads = []
         for doc in latest:
             path = next((self.files_dir / deal_id).glob(f"{doc['id']}_*"), None)
@@ -446,6 +505,8 @@ class Reviewer:
 
     def file_review(self, kind, read, deal):
         text, summary = read["text"], read["summary"]
+        if kind == "sales_invoices":
+            return self.sales_review(read, deal.get("id"))
         if kind in {"driver_poa", "customer_poa"}:
             return poa(text, summary, deal, kind, read.get("model"))
         if kind == "factory_scans":
@@ -523,22 +584,23 @@ class Reviewer:
         from engine import checks_of, upload_kinds
         reports, prefill = [], {}
         kinds = upload_kinds(opt)
-        bundles = []
+        bundles = {kind: [] for kind in BUNDLED}
         for file in files:
             name, data = file[:2]
             kind = (file[2] if len(file) > 2 else "") or (kinds[0] if len(kinds) == 1 else "")
             if kind in SLOTS:
                 read = self.read(name, data)
-                if kind == "factory_scans":
-                    bundles.append(read)
+                if kind in BUNDLED:
+                    bundles[kind].append(read)
                     continue
                 reviewed = self.file_review(kind, read, deal)
                 reports.append(reviewed)
                 prefill.update(reviewed["prefill"])
-        if bundles:
-            reviewed = self.file_review("factory_scans", self.bundle(bundles), deal)
-            reports.append(reviewed)
-            prefill.update(reviewed["prefill"])
+        for kind, reads in bundles.items():
+            if reads:
+                reviewed = self.file_review(kind, self.bundle(reads), deal)
+                reports.append(reviewed)
+                prefill.update(reviewed["prefill"])
         if step.get("document_review") == "invoice_spec":
             if task_id and self.task_report(task_id, deal["id"]) is None:
                 raise ValueError("Сначала нажмите «Проверить документы» и изучите результат сверки актуальных файлов.")

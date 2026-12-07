@@ -278,7 +278,8 @@ class TargetFlowTests(unittest.TestCase):
         fields = {}
         for f in step.get("fields", []):
             fields[f["key"]] = ("2000-01-01" if f.get("type") == "date" else "09:00" if f.get("type") == "time"
-                                else "120" if f.get("type") == "number" else f["choices"][0] if f.get("choices") else "Значение")
+                                else "120" if f.get("type") == "number" else f["choices"][0] if f.get("choices")
+                                else "СНТ-1" if f.get("pattern") else "Значение")
         fields.update(overrides or {})
         kinds = options_of(step)[opt].get("upload") or []
         kinds = [kinds] if isinstance(kinds, str) else kinds
@@ -1012,12 +1013,12 @@ class TargetFlowTests(unittest.TestCase):
                     self.answer(row, int(advance) if screen == "1/17" else 0,
                                 {"needCustomerAdvance": "Не нужен"} if screen == "1/1" else None)
                 self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "OPLACHENO")
-                self.assertEqual(len(visited), 80 if advance else 75)
+                self.assertEqual(len(visited), 79 if advance else 74)
                 self.assertEqual(len(self.open_rows()), 0)
                 dropped = self.store.db.execute("select count(*) from task where done=2").fetchone()[0]
                 self.assertEqual(dropped, 0, "the bot closed a task without an answer")
                 self.assertTrue(self.crm.files)
-                self.assertEqual(self.crm.get("opportunities", "project1")["sntNumber"], "Значение")
+                self.assertEqual(self.crm.get("opportunities", "project1")["sntNumber"], "СНТ-1")
                 self.assertEqual(self.crm.get("opportunities", "project1")["order1c"], "Значение")
                 self.assertNotIn("7/4", visited)
                 for first, second in [("5/5", "5/8"), ("5/9", "5/10"), ("5/18", "5/19"), ("11/9", "11/4")]:

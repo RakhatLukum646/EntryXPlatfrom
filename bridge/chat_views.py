@@ -229,7 +229,8 @@ class ChatViews:
     def apply(self, agent: str, row: tuple, idx: int, reason: str | None = None) -> str:
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
-        if opt.get("upload") or opt.get("save") or opt.get("all_checks"):
+        # `append_reason`: поле необязательное, из чата достаточно причины.
+        if opt.get("upload") or (opt.get("save") and not opt.get("append_reason")) or opt.get("all_checks"):
             # Карточка нового вида ждёт файл, поля или отметки: из чата агента их не передать.
             need = "файл" if opt.get("upload") else "заполнить поля карточки" if opt.get("save") else "отметить пункты"
             return (f"Эту задачу закрывают в приложении: нужен {need}. "
@@ -240,6 +241,8 @@ class ChatViews:
                 self.engine.on_task_done(row[0])
         except TaskUnavailableError as exc:
             return f"Не могу подтвердить: {exc}\n\nОбновите список дел кнопкой «Что на мне сегодня».\n\n{self.menu(agent)}"
+        except ValueError as exc:  # отказ с понятной причиной («участок не готов») — человеку, а не ошибкой сервера
+            return f"{exc}\n\n{self.menu(agent)}"
         opt, title = res["option"], clean_title(res["title"])
         if res.get("kept"):
             who = PROCESS["roles"][opt["notify"]]["person"] if opt.get("notify") in PROCESS["roles"] else ""

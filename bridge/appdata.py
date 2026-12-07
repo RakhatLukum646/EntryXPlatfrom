@@ -11,7 +11,8 @@ import re
 from datetime import datetime, timezone
 
 from chat_views import CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, ChatViews, clean_title
-from engine import BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_value, upload_kinds, fill, options_of, step_of
+from engine import (BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_value, upload_kinds, fill, money,
+                    options_of, step_of)
 from pto import card_service, launch_link
 
 COLORS = ["#2457D6", "#7C3AED", "#0E7490", "#15803D", "#B45309", "#BE185D", "#4338CA", "#16181D"]
@@ -154,12 +155,42 @@ def pto_info(pto, step: dict, deal_id: str) -> list[dict]:
     return [{"label": "СмартПТО", "value": url, "link": True}] if url else []
 
 
+def unload_summary(store, deal_id: str, deal: dict) -> list[dict]:
+    """«Участок · Грузчики · Водитель»: то, что уже ответили на соседних карточках шага 10."""
+    done, site = store.step_state(deal_id, "10/2")
+    site_text = {"Всё готово": "готов", "Не готово": "не готов", "Не отвечает": "не отвечает"}.get(
+        site, "отмечено" if done else "ждём ответа")
+    done, loaders = store.step_state(deal_id, "10/6")
+    cost = f"{money(deal['loadersCost'])} ₸" if deal.get("loadersCost") else ""
+    loaders_text = ("просят дороже" if loaders == "Просят дороже" else
+                    ", ".join(x for x in (cost, "подтвердили") if x) if loaders == "Подтвердили" or done else
+                    "ещё не договорились")
+    return [{"label": label, "value": value, "link": False} for label, value in (
+        ("Участок", site_text), ("Грузчики", loaders_text),
+        ("Водитель", str(deal.get("arrivalTime") or "время не записано")))]
+
+
+def loaders_before(deal_id: str, deals: list[dict]) -> list[dict]:
+    """Сколько платили грузчикам на другой сделке: чтобы цену называть заранее и не торговаться."""
+    past = [d for d in deals if d.get("id") != deal_id and str(d.get("loadersCost") or "").strip()]
+    if not past:
+        return []
+    d = max(past, key=lambda x: str(x.get("updatedAt") or x.get("createdAt") or ""))
+    volume = f" за {d['doorsCount']} дверей" if d.get("doorsCount") else ""
+    return [{"label": "Платили на другой сделке", "link": False,
+             "value": f"{money(d['loadersCost'])} ₸{volume} · {fill('{deal}', d)}"}]
+
+
 def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     """Карточка нового вида (как в прототипе): шапка шага, короткий текст, чек-лист, поля, документы, подписи."""
     store = views.engine.store
     opts = options_of(step)
     docs = []
+    reviewer = views.engine.document_reviewer
     for kind in step.get("docs") or []:
+        if kind == "factory_scans" and reviewer:  # комплект из нескольких файлов показываем целиком
+            docs.extend(map(doc_out, reviewer.batch(deal.get("id") or row[1])))
+            continue
         have = store.docs(deal.get("id") or row[1], kind)
         if have:
             docs.append(doc_out(have[-1]))  # последняя версия документа этого вида
@@ -169,6 +200,11 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
             signed |= store.signed(row[1], o["sign"])
     suggested = views.engine.suggested(step, deal)
     shown = {**deal, **suggested}  # в справке карточки — и то, что бот подставил
+    mode, positions = step.get("positions"), []
+    if mode and reviewer:
+        positions = reviewer.positions(deal.get("id") or row[1])
+        if positions and not shown.get("positionsCount"):
+            shown["positionsCount"] = str(len(positions))
     return {
         "v5": True,
         "service": card_service(views.pto, row[0], step, deal),
@@ -183,14 +219,19 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                     or suggested.get(f["key"], "")}
                    for f in step.get("fields") or []],
         "docs": docs,
+        "positions": {"mode": mode, "rows": positions} if mode in ("mark", "list") else None,
+        "attach": [{"kind": k, "label": DOC_TYPES.get(k, k)} for k in step.get("optional_docs") or []],
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
         # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
         "info": [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
-                 if (v := fill(i["value"], shown))] + pto_info(views.pto, step, deal.get("id") or row[1]),
+                 if (v := fill(i["value"], shown))] + pto_info(views.pto, step, deal.get("id") or row[1])
+        + (unload_summary(store, row[1], shown) if step.get("summary") == "unload" else [])
+        + (loaders_before(row[1], views.crm.list("opportunities")) if step.get("loaders_history") else []),
         "mail": mail_preview(store, step, deal, row),
         # Готовый текст, который человек копирует и отправляет сам (водителю).
         "message": fill(step.get("message") or "", shown) or "",
+        "message_label": step.get("message_label") or "",
         "document_review": {"result": views.engine.document_reviewer.task_report(row[0], row[1])
                             if views.engine.document_reviewer else None} if step.get("document_review") else None,
         "draft": "Скачать черновик договора (Word)" if step.get("draft") == "carrier" else "",
