@@ -67,7 +67,7 @@ window.serviceRequestUI = {
     } catch(e){this.reportState(e.message+' Уже загруженные файлы сохранены.',true);}
     finally{busy=false;this.disableReport(false);}
   },
-  disableReport(value) { document.querySelectorAll('#work-report button,#work-report input,#work-report textarea,#work-report select,#new-task,#refresh,[data-status],[data-back]').forEach(el=>el.disabled=value); },
+  disableReport(value) { document.querySelectorAll('#work-report button,#work-report input,#work-report textarea,#work-report select,#new-task,[data-status],[data-back]').forEach(el=>el.disabled=value); },
   async submitReport(event) {
     event.preventDefault();if(busy)return;
     const d=this.draft();if(!d.media_ids.length){this.reportState('Приложите или выберите хотя бы одно фото или видео.',true);return;}

@@ -1,5 +1,5 @@
 /* Service has document scrolling; CRM's fixed viewport never applies here. */
-html{height:auto;min-height:100%;overflow-x:clip}
+html{height:auto;min-height:100%;overflow-x:clip;overscroll-behavior-y:none}
 body{display:block;height:auto;min-height:100vh;overflow:visible;background:#f7f7f5}
 [hidden]{display:none!important}
 .service-shell{width:100%;max-width:1160px;min-height:100vh;min-height:100dvh;margin:auto;padding-bottom:calc(88px + env(safe-area-inset-bottom));background:#fff}
@@ -7,6 +7,11 @@ body{display:block;height:auto;min-height:100vh;overflow:visible;background:#f7f
 .service-head>div{min-width:0}.service-head small{color:var(--mut);font-size:12px}
 .service-head-actions{display:flex;gap:8px;flex:none}
 .service-main{padding:28px 28px 12px;min-width:0;overflow-wrap:anywhere}
+.service-pull{height:0;overflow:hidden;display:flex;justify-content:center;align-items:center;gap:8px;color:var(--mut);font-size:12px;transition:height .18s ease}
+.service-pull.dragging{transition:none}.service-pull.ready{color:var(--blue)}
+.service-pull.loading>span:first-child{animation:service-spin .8s linear infinite}
+@keyframes service-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.service-pull{transition:none}.service-pull.loading>span:first-child{animation:none}}
 .service-main h1{font-size:32px;letter-spacing:-.04em;line-height:1.15}
 .service-eyebrow{color:var(--mut);font-size:13px;margin-bottom:6px}
 .service-sub{color:var(--mut);margin:8px 0 20px;font-size:13px}

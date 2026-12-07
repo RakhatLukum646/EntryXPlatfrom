@@ -27,8 +27,8 @@ function renderList(){
 async function loadList(append=false){
   const g=++generation;current=null;main.setAttribute('aria-busy','true');message.textContent='';
   if(!append)content.innerHTML='<div class="service-empty">Загружаю заявки…</div>';
-  try{const data=await api((view==='tasks'?'tasks':'requests')+'?status='+encodeURIComponent(filter)+'&offset='+(append?items.length:0));if(g!==generation)return;items=append?[...items,...data.items]:data.items;hasMore=data.has_more;renderList();}
-  catch(e){if(g!==generation)return;message.textContent=e.message;if(!append)content.innerHTML='<div class="service-empty"><b>Не удалось загрузить список</b>Нажмите «Обновить», чтобы попробовать ещё раз.</div>';}
+  try{const data=await api((view==='tasks'?'tasks':'requests')+'?status='+encodeURIComponent(filter)+'&offset='+(append?items.length:0));if(g!==generation)return;items=append?[...items,...data.items]:data.items;hasMore=data.has_more;renderList();return true;}
+  catch(e){if(g!==generation)return;message.textContent=e.message;if(!append)content.innerHTML='<div class="service-empty"><b>Не удалось загрузить список</b><button class="service-button" data-retry>Повторить</button></div>';return false;}
   finally{if(g===generation)main.setAttribute('aria-busy','false');}
 }
 function renderDetail(data){serviceRequestUI.renderDetail(data);}
@@ -40,10 +40,10 @@ async function loadDetail(id){
 }
 async function changeStatus(next){
   if(busy||!current)return;busy=true;const id=current.id;message.textContent='';
-  content.querySelectorAll('button').forEach(b=>b.disabled=true);document.getElementById('refresh').disabled=true;
+  content.querySelectorAll('button').forEach(b=>b.disabled=true);
   try{await api('requests/'+encodeURIComponent(id)+'/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:next,expected_updated_at:current.updated_at})});await loadDetail(id);}
   catch(e){message.textContent=e.message;}
-  finally{busy=false;content.querySelectorAll('button').forEach(b=>b.disabled=false);document.getElementById('refresh').disabled=false;}
+  finally{busy=false;content.querySelectorAll('button').forEach(b=>b.disabled=false);}
 }
 function selectedId(){const h=location.hash.slice(1);return /^[0-9a-f-]{36}$/i.test(h)?h:null;}
 function refresh(){
@@ -51,10 +51,10 @@ function refresh(){
   const hash=location.hash.slice(1);
   if(hash==='new-task'){if(!document.getElementById('create-task-form'))renderTaskForm();return;}
   const match=/^task\/([0-9a-f-]{36})$/i.exec(hash);
-  if(match){view='tasks';loadTask(match[1]);return;}
+  if(match){view='tasks';return loadTask(match[1]);}
   const nextView=hash==='tasks'?'tasks':'requests';
   if(nextView!==view){view=nextView;filter='active';}
-  const id=selectedId();id?loadDetail(id):loadList();
+  const id=selectedId();return id?loadDetail(id):loadList();
 }
 content.addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b||busy)return;
@@ -64,6 +64,7 @@ content.addEventListener('click',e=>{
   else if(b.dataset.request){location.hash=b.dataset.request;}
   else if(b.hasAttribute('data-back')){location.hash='';}
   else if(b.dataset.filter){filter=b.dataset.filter;loadList();}
+  else if(b.hasAttribute('data-retry')){refresh();}
   else if(b.id==='more'){b.disabled=true;loadList(true);}
   else if(b.dataset.status==='closed'){document.getElementById('confirm-close').hidden=false;document.getElementById('close-yes').focus();}
   else if(b.dataset.status){changeStatus(b.dataset.status);}
@@ -71,7 +72,7 @@ content.addEventListener('click',e=>{
   else if(b.id==='close-no'){document.getElementById('confirm-close').hidden=true;}
 });
 window.addEventListener('hashchange',()=>{refresh();window.scrollTo(0,0);});
-document.getElementById('refresh').addEventListener('click',refresh);
+installServiceRefresh({canRefresh:()=>!busy&&main.getAttribute('aria-busy')!=='true'&&['','tasks'].includes(location.hash.slice(1))&&!document.querySelector('dialog[open]'),refresh});
 document.getElementById('new-task').addEventListener('click',()=>{if(!busy){newTaskId=crypto.randomUUID();location.hash='new-task';}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('#service-chat textarea')?.value.trim()&&!document.getElementById('work-report'))refresh();});
 async function start(){try{const c=await api('config');configured=c.configured;readOnly=!!c.read_only;if(readOnly)document.querySelector('.service-head small').textContent='Сервис · заявки только для просмотра';refresh();}catch(e){message.textContent=e.message;content.innerHTML='';main.setAttribute('aria-busy','false');}}

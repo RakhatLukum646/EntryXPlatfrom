@@ -9,8 +9,9 @@
 </head>
 <body>
 <div class="service-shell">
-  <header class="service-head"><div><b>Entryx</b><br><small>Сервис</small></div><div class="service-head-actions"><button class="service-button primary" id="new-task">Создать задачу</button><button class="service-button" id="refresh">Обновить</button></div></header>
+  <header class="service-head"><div><b>Entryx</b><br><small>Сервис</small></div><div class="service-head-actions"><button class="service-button primary" id="new-task">Создать задачу</button></div></header>
   <main class="service-main" id="main" aria-busy="true">
+    <div id="service-pull" class="service-pull" role="status" aria-live="polite"><span aria-hidden="true">↓</span><span data-pull-label>Потяните вниз, чтобы обновить</span></div>
     <div id="message" role="alert"></div>
     <div id="content"><div class="service-empty">Загружаю заявки…</div></div>
   </main>
@@ -22,6 +23,7 @@
 </div>
 <script src="/service-chat.js"></script>
 <script src="/service-request-ui.js"></script>
+<script src="/service-refresh.js"></script>
 <script src="/service-ui.js"></script>
 </body>
 </html>

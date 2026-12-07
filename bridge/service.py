@@ -146,6 +146,7 @@ def configure_service(app):
 
     @router.get("/service-ui.js", include_in_schema=False)
     @router.get("/service-request-ui.js", include_in_schema=False)
+    @router.get("/service-refresh.js", include_in_schema=False)
     @router.get("/service.css", include_in_schema=False)
     def service_asset(request: Request):
         admin(request)
