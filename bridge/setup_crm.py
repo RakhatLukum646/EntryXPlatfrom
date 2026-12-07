@@ -20,17 +20,19 @@ COLORS = ["gray", "blue", "sky", "turquoise", "green", "yellow", "orange", "red"
 
 
 def sync_kanban_columns(crm: Twenty, stage_field_id: str, values: list[str]) -> None:
-    """Колонки канбана «по этапам» — отдельные viewGroups; после смены этапов их надо пересоздать."""
+    """Синхронизировать отдельный порядок viewGroups, сохранив их ID и видимость."""
     views = crm.list("metadata/views")
     groups = crm.list("metadata/viewGroups")
     for view in views:
         if view.get("type") != "KANBAN" or view.get("mainGroupByFieldMetadataId") != stage_field_id:
             continue
-        have = {g["fieldValue"] for g in groups if g["viewId"] == view["id"]}
+        have = {g["fieldValue"]: g for g in groups if g["viewId"] == view["id"]}
         for pos, value in enumerate(values):
             if value not in have:
                 crm._req("POST", "/rest/metadata/viewGroups",
                          json={"viewId": view["id"], "fieldValue": value, "isVisible": True, "position": pos})
+            elif have[value].get("position") != pos:
+                crm._req("PATCH", f"/rest/metadata/viewGroups/{have[value]['id']}", json={"position": pos})
         print(f"kanban '{view.get('name')}': columns synced")
 
 
