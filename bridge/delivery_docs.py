@@ -547,6 +547,14 @@ class Reviewer:
             prefill = {"shipmentCustomerInvoiceNumber": summary["number"]} if summary.get("number") else {}
             if value is not None and amount(value) > 0:
                 prefill["shipmentCustomerInvoiceSum"] = str(value)
+            billed = amount(value) if value is not None else entered
+            agreed = amount(deal.get("customerContractSum"))
+            if billed is not None and agreed is not None and billed != agreed:
+                # Частичная отгрузка — норма, поэтому не запрет: человек подтверждает галочками.
+                report = result([f"Сумма счёта {billed} не равна сумме договора {agreed}. "
+                                 "Если это частичная отгрузка, проверьте цены."], prefill=prefill)
+                report["soft"] = True
+                return report
             return result(unknown=[] if value is not None else ["Сумма счёта не распознана: впишите её в карточку."],
                           facts=[f"Счёт заказчику: {value}" if value is not None else "Счёт на оплату"], prefill=prefill)
         return result()

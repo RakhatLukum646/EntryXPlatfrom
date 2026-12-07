@@ -951,7 +951,7 @@ stages:
                   open: "Открыть"
                   pto_link: true
                   options:
-                    - {label: "Загрузить", upload: layout, reply: "Принято."}
+                    - {label: "Загрузить", upload: layout, clear: [layout_mismatch], reply: "Принято."}
                     - {label: "Проект не совпадает", reason: true, keep: true, then: layout_mismatch, reply: "Записал, Данил получил задачу решить с заказчиком. Ваша задача остаётся: когда проект сойдётся, загрузите раскладку. До этого ГПР монтажа не примется."}
                 - role: alex
                   id: "2.1/12"
@@ -1027,7 +1027,7 @@ stages:
                       ask: "{deal}: Саш, до поставки съезди на объект, проверь готовность и загрузи фото акта."
                       checks: ["Лифт или подъёмник работает", "Черновая отделка закончена", "Кафель в МОП уложен", "Акт подписан с объектом"]
                       options:
-                        - {label: "Загрузить", upload: site_act, all_checks: true, reply: "Принято."}
+                        - {label: "Загрузить", upload: site_act, clear: [site_not_ready], all_checks: true, reply: "Принято."}
                         - {label: "Объект не готов", reason: true, keep: true, then: site_not_ready, reply: "Записал и поставил задачу Жене. Ваша задача остаётся: когда объект будет готов, загрузите акт."}
                     - role: alex
                       id: "2.1/19"
@@ -1038,7 +1038,7 @@ stages:
                       info:
                         - {label: "Срок поставки на объект (план)", value: "{deliveryDate}"}
                         - {label: "Отгрузка с завода", value: "{productionDue:first}"}
-                      options: [{label: "Загрузить", upload: gpr, requires: [layout], reply: "Принято. Написал в группу «Монтаж: готов к монтажу».", group: "Монтаж: готов к монтажу"}]
+                      options: [{label: "Загрузить", upload: gpr, clear: [layout_mismatch, site_not_ready], requires: [layout], reply: "Принято. Написал в группу «Монтаж: готов к монтажу».", group: "Монтаж: готов к монтажу"}]
             - role: manager
               id: "2.1/8"
               title: "Выставить счёт 30% и отправить заказчику"
@@ -1471,6 +1471,7 @@ stages:
         due_today: true
         options:
         - label: Грузят
+          clear: [layout_mismatch]
           reply: Записал.
           group: Машина на погрузке
         - label: Не грузят / проблема
@@ -1523,7 +1524,6 @@ stages:
             reason: true
             keep: true
             then: invoice_fix
-          blocking: false
           docs:
           - factory_scans
           - spec_final
@@ -1800,6 +1800,7 @@ stages:
             save: true
             append_reason: siteReadyDate
             then: site_decide
+            reply: 'Записал. Женя получил задачу: перенести разгрузку или везти на склад. Когда участок будет готов, нажмите «Всё готово».'
           - label: Не отвечает
             reason: true
             keep: true
@@ -1949,6 +1950,7 @@ stages:
             save: true
             append_reason: siteReadyDate
             then: site_decide
+            reply: 'Записал. Женя получил задачу: перенести разгрузку или везти на склад. Когда всё будет готово, нажмите «На месте, всё готово».'
           fields:
           - {key: siteReadyDate, label: Участок будет готов, type: date, required: false, not_past: true}
     - []

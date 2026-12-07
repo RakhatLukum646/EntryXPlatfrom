@@ -1502,7 +1502,12 @@ class Engine:
                 title = (s.get("title") or s.get("task") or "").split(".")[0]
                 names.append(f"{title[:1].lower() + title[1:]} — {PROCESS['roles'][s['role']]['person']}")
             return "Следующий шаг: " + "; ".join(names) + "."
-        return forecast if step.get("blocking", True) and forecast.startswith(("Карточка", "На этом шаге", "Бот ")) else ""
+        if step.get("blocking", True) and forecast.startswith(("Карточка", "На этом шаге", "Бот ", "Сделка останется",
+                                                               "Шаг закрыт", "Это был")):
+            return forecast
+        # Голое «Принято.» оставляет человека гадать, ждут ли от него ещё что-то.
+        bare = opt.get("reply") in ("Принято.", "Записал.", "Отмечено.", "Готово.")
+        return "Эта задача закрыта, следующей по ней нет." if bare and not opt.get("then") else ""
 
     @staticmethod
     def weekly_answers() -> set[str]:

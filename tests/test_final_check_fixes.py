@@ -2,8 +2,9 @@
 import unittest
 
 import test_target_flow as flow
+from delivery_docs import Reviewer
 from doc_check import classify, contract_facts, contract_summary
-from engine import step_of
+from engine import STEP_CATALOG, step_of
 
 HEAD = ("ДОГОВОР ПОДРЯДА № 7 на монтаж дверей\n"
         "ТОО «Тест Строй», именуемое в дальнейшем «Заказчик», и ТОО «ENTRYX», именуемое в дальнейшем «Подрядчик».\n"
@@ -34,6 +35,17 @@ class ContractTests(unittest.TestCase):
         text = "СПЕЦИФИКАЦИЯ\nДоговор № 7\nПриложение к настоящему договору."
         self.assertEqual(classify(text, {}), "spec")
 
+    def test_works_contract_without_usual_phrases(self):
+        text = "ДОГОВОР СМР № 3\nБригада выполняет монтаж дверей.\nРасчётный счёт № KZ000000000000000000\n"
+        self.assertEqual(classify(text, {}), "contract")
+        self.assertEqual(classify("Счёт на оплату № 5\nДоговор на монтаж № 3\nИтого: 100 000\n", {}), "invoice")
+
+    def test_montage_price_is_the_sum_unless_it_is_per_door(self):
+        total = "2. Стоимость монтажа составляет 1 500 000 тенге.\n"
+        per_door = "2. Стоимость монтажа составляет 10 000 тенге за одну дверь.\n"
+        self.assertEqual(contract_summary(HEAD + total)["montSum"], "1 500 000")
+        self.assertNotIn("montSum", contract_summary(HEAD + per_door))
+
 
 class SiteDecisionTests(unittest.TestCase):
     def setUp(self):
@@ -51,6 +63,32 @@ class SiteDecisionTests(unittest.TestCase):
         self.case.engine.answer(row[0], 0)
         self.assertEqual(self.branches(), [])
         self.assertEqual(self.case.crm.get("tasks", branch[0])["status"], "DONE")
+
+    def blocked(self, task_id, **kw):
+        with self.assertRaisesRegex(ValueError, "должен решить"):
+            self.case.engine.answer(task_id, 0, **kw)
+
+    def test_truck_is_not_loaded_while_the_project_does_not_match(self):
+        layout = self.case.start("2.1/25", stage="POGRUZKA")
+        self.case.engine.answer(layout[0], 1, reason="проёмы не те")
+        row = self.case.start("5/8", stage="POGRUZKA")
+        self.blocked(row[0])
+
+    def test_departure_waits_for_the_waybill_check(self):
+        self.assertTrue(STEP_CATALOG["5/10"].get("blocking", True))
+
+
+class CustomerInvoiceTests(unittest.TestCase):
+    def review(self, deal):
+        read = {"text": "Счёт на оплату № 4\nИтого: 160 000", "summary": {"stated_sum": 160000}}
+        return Reviewer.file_review(None, "shipment_customer_invoice", read, deal)
+
+    def test_sum_unlike_the_contract_needs_a_manual_confirmation(self):
+        report = self.review({"customerContractSum": "1500000"})
+        self.assertTrue(report["soft"])
+        self.assertIn("не равна сумме договора", report["problems"][0])
+        self.assertEqual(self.review({"customerContractSum": "160000"})["problems"], [])
+        self.assertEqual(self.review({})["problems"], [])
 
 
 if __name__ == "__main__":

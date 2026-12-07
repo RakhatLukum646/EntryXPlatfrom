@@ -172,10 +172,15 @@ def classify(text: str, summary: dict) -> str:
     positions = (summary.get("totals") or {}).get("positions") or 0
     if re.search(r"плат[её]жн\w*\s+поручени", head):
         return "payment"
-    if re.search(r"сч[её]т\s+(?:на\s+оплату|на\s+аванс|№|n\s?\d)|сч[её]т\s+на\s+предоплату", head) \
-            and not re.search(r"сч[её]т-фактур", head):
-        return "invoice"
     contract_body = re.search(r"предмет\s+договора|именуем\w*\s+в\s+дальнейшем|настоящ\w+\s+договор", body)
+    # Договор подряда, монтажа или СМР виден по заголовку, даже без обычных договорных оборотов.
+    works = re.search(r"^\s*договор[^\n]{0,60}?(?:подряд|монтаж|\bсмр\b|строительно-монтаж)", head, re.M)
+    invoice = re.search(r"сч[её]т\s+(?:на\s+оплату|на\s+аванс|№|n\s?\d)|сч[её]т\s+на\s+предоплату", head)
+    # «Расчётный счёт №» внутри договора подряда не делает его счётом.
+    if invoice and not re.search(r"сч[её]т-фактур", head) and not (works and works.start() < invoice.start()):
+        return "invoice"
+    if works:
+        return "contract"
     spec_head = re.search(r"спецификаци", head)
     # Договор монтажа бывает на одну страницу: тогда его выдаёт заголовок «Договор …» отдельной строкой.
     titled = not spec_head and re.search(r"^\s*договор(?:-заявка)?\b", head, re.M)
@@ -391,7 +396,9 @@ def payment_problem(text: str, slot: str, deal: dict) -> str:
     return ""
 
 
-CONTRACT_SUM = re.compile(r"(?:стоимост\w*|цена|сумма)\s+(?:настоящего\s+)?(?:договора|работ|услуг)[^\d\n]{0,60}?"
+PER_UNIT = re.compile(r"(?<!\w)(?:одн(?:ой|у|ого)|за\s+(?:единицу|штуку|шт\b|1\s)|единицы)", re.I)
+CONTRACT_SUM = re.compile(r"(?:стоимост\w*|цена|сумма)\s+(?:настоящего\s+)?(?:договора|(?:[\w-]*монтажных\s+)?работ|услуг|монтажа|смр)"
+                          r"[^\d\n]{0,60}?"
                           r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{5,})", re.I)
 SUBJECT = re.compile(r"предмет\s+договора\s*[:.]?\s*(?:\d+(?:\.\d+)*\.?\s*)?(.{15,220}?)(?:\.(?=\s|$)|$)", re.I)
 
@@ -403,7 +410,8 @@ def contract_summary(text: str) -> dict:
     out = {}
     if sides := parties(text):
         out["montSides"] = ", ".join(sides)
-    found = [number(m.group(1)) for m in CONTRACT_SUM.finditer(text)]
+    found = [number(m.group(1)) for m in CONTRACT_SUM.finditer(text)
+             if not PER_UNIT.search(m.group(0) + text[m.end():m.end() + 30].split("\n")[0].split(".")[0])]
     found = found or [number(m.group(1)) for m in TOTAL.finditer(text) if not COUNT_UNIT.match(text, m.end())]
     if found := [n for n in found if n]:
         out["montSum"] = f"{fmt(max(found))}"
