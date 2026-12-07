@@ -328,7 +328,7 @@ class ChatViews:
         draft = {**self.engine.store.draft(row[0]), **found}
         from engine import validate_schedule
         try:
-            validate_schedule(deal, draft)
+            validate_schedule(deal, draft, self.engine.store.loaded_on(row[1]))
         except ValueError as exc:
             return f"Не записал даты: {exc}\n\n{self.card_link(agent, row)}"
         labels = {f["key"]: f for f in step["fields"]}

@@ -141,8 +141,9 @@ def haul_delivery_date(deal: dict) -> str:
     return day
 
 
-def validate_schedule(deal: dict, changes: dict) -> None:
-    """Проверяем связанные даты до записи в CRM, в том числе при вводе из чата."""
+def validate_schedule(deal: dict, changes: dict, loaded: str = "") -> None:
+    """Проверяем связанные даты до записи в CRM, в том числе при вводе из чата.
+    `loaded` — день, когда подтвердили погрузку: загрузились раньше срока завода — считаем от него."""
     keys = {"productionDue", "borderDate", "readyDate"}
     changed = keys.intersection(k for k, v in changes.items() if str(v or "").strip())
     if not changed:
@@ -156,6 +157,8 @@ def validate_schedule(deal: dict, changes: dict) -> None:
             except ValueError:
                 if key in changed:
                     raise
+    if loaded and loaded < dates.get("productionDue", ""):  # подтвердить могли и позже погрузки — срок не поднимаем
+        dates["productionDue"] = loaded
     for earlier, later, message in (
         ("productionDue", "borderDate", "Дата прохода границы не может быть раньше погрузки"),
         ("borderDate", "readyDate", "Дата доставки не может быть раньше прохода границы"),
@@ -304,6 +307,16 @@ class Store:
             if step.get("id") == step_id and not step.get("branch"):
                 state = (bool(done), label or "")
         return state
+
+    def loaded_on(self, deal_id: str) -> str:
+        """День (по Астане), когда подтвердили погрузку у завода: закрытая задача 5/8. Пусто — ещё не грузили."""
+        for spec, at in self.db.execute(
+                "select t.spec, a.at from task t join answer a on a.task_id=t.id"
+                " where t.deal_id=? and t.done=1 order by a.at", (deal_id,)).fetchall():
+            step = json.loads(spec or "{}")
+            if step.get("id") == "5/8" and not step.get("branch"):
+                return datetime.fromisoformat(at).astimezone(BUSINESS_TZ).date().isoformat()
+        return ""
 
     def answers(self, deal_id: str, roles: list[str]) -> list[dict]:
         marks = ",".join("?" * len(roles)) or "null"
@@ -1317,7 +1330,7 @@ class Engine:
             stored = sales_fields(step, opt, deal, stored, datetime.now(BUSINESS_TZ).date())
 
         if opt.get("save"):
-            validate_schedule(deal, stored)
+            validate_schedule(deal, stored, self.store.loaded_on(deal_id))
 
         review = self.document_reviewer.validate(step, opt, {**deal, **stored}, files, checks, task_id) if self.document_reviewer else {}
         extracted = {k: v for k, v in review.get("prefill", {}).items() if k in PROCESS["fields"] and k not in stored}

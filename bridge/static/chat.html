@@ -807,7 +807,11 @@ async function loadMe() {
     if (!r.ok) return;
     const d = await r.json(), sig = JSON.stringify(d);
     if (agent !== S.agent) return;
-    for (const t of d.tasks) S.seen[t.id] = t;
+    for (const t of d.tasks) {
+      // Карточка изменилась (участок стал готов, грузчики подтвердили) — прежний отказ под кнопкой уже не про неё.
+      if (S.err[t.id] && S.seen[t.id] && JSON.stringify(S.seen[t.id]) !== JSON.stringify(t)) delete S.err[t.id];
+      S.seen[t.id] = t;
+    }
     const open = new Set(d.tasks.map(t => t.id));
     for (const [id, label] of Object.entries(S.picked)) if (!open.has(id)) { S.done[id] = {label, at: Date.now()}; delete S.picked[id]; }
     S.me = d;
