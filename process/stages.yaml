@@ -1791,6 +1791,7 @@ stages:
           ask: '{deal}: Ерканат, что ответил начальник участка?'
           options:
           - label: Всё готово
+            close: site_decide
             reply: Записал.
           - label: Не готово
             reason: true
@@ -1939,6 +1940,7 @@ stages:
           ask: '{deal}: Ерканат, фура будет на объекте в {arrivalTime|назначенное время}. Приезжай раньше: проверь место, проезд, грузчиков.'
           options:
           - label: На месте, всё готово
+            close: site_decide
             reply: Отмечено.
           - label: Есть проблема
             reason: true
@@ -2306,7 +2308,7 @@ option_sets:
     - {label: "Дата прохода вписана"}
     - {label: "Очереди всё ещё нет", reason: true, then: queue_retry}
   site_check:
-    - {label: "Всё готово"}
+    - {label: "Всё готово", close: site_decide}
     - {label: "Проезд закрыт или место не готово", reason: true, then: site_decide}
   site_decide:
     - {label: "Перенести разгрузку", move: {readyDate: siteReadyDate}, reply: "Записал. Новая дата, если участок её назвал, — в ленте сделки."}

@@ -1581,6 +1581,20 @@ class Engine:
         except Exception as exc:  # файл уже сохранён у моста; заметка — только витрина в CRM
             log.warning("deal %s: note for %s not created: %s", deal_id, name, exc)
 
+    def close_branch(self, deal_id: str, name: str, why: str) -> None:
+        """Проблема снята ответом того, кто о ней сообщил: решать по ней больше нечего."""
+        rows = self.store.db.execute("select id, spec from task where deal_id=? and done=0", (deal_id,)).fetchall()
+        for task_id, spec in rows:
+            if json.loads(spec or "{}").get("branch") != name:
+                continue
+            task = self.crm.get("tasks", task_id) or {}
+            if task and task.get("status") != "DONE":
+                body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
+                self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {
+                    "markdown": f"{body}\n\n**Снята:** {why}"}})
+            self.store.drop(task_id)
+            self.store.log(deal_id, "info", f"Задача «{task.get('title') or name}» снята — {why}")
+
     def apply_option(self, task_id: str, idx: int, reason: str | None = None, note_md: str = "") -> dict:
         """Человек выбрал вариант ответа: флаги в сделку, задача ветки, итог в задачу, задача закрыта.
 
@@ -1607,6 +1621,8 @@ class Engine:
         for target, source in (opt.get("move") or {}).items():
             self.move_date(deal, target, source)
             deal = self.crm.get("opportunities", deal_id) or deal
+        if opt.get("close"):
+            self.close_branch(deal_id, opt["close"], f"{person}: «{opt['label']}»")
         note = f"{person}: «{opt['label']}»" + (f". Причина: {reason}" if reason else "")
         problem = bool(opt.get("then") or opt.get("stage") or reason)
         self.store.log(deal_id, "problem" if problem else "answer", note)
