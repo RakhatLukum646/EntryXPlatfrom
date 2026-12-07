@@ -54,7 +54,7 @@ f.addEventListener("submit", async e => {
   try {
     const r = await fetch("/api/login", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({login: f.login.value.trim(), password: f.password.value})});
-    if (r.ok) { location.replace(target); return; }
+    if (r.ok) { const session=await r.json(); location.replace(target==='/app'&&session.next?session.next:target); return; }
     const d = await r.json().catch(() => ({}));
     err.textContent = d.detail || "Не удалось войти";
   } catch (x) { err.textContent = "Сервер недоступен. Попробуйте ещё раз."; }

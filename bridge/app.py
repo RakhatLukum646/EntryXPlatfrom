@@ -80,6 +80,11 @@ async def require_login(request: Request, call_next):
             return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
         return JSONResponse({"detail": "Войдите в приложение"}, status_code=401)
     agents = auth.agents_of(login)
+    if auth.users[login].get('service_role'):
+        if path in ('/app', '/') and request.method == 'GET':
+            return RedirectResponse('/service', status_code=303)
+        if not (path.startswith('/api/service/') or path.startswith('/service') or path in {'/api/whoami', '/api/logout'}):
+            return JSONResponse({'detail': 'Доступен только кабинет сервиса'}, status_code=403)
     agent = request.query_params.get("agent")
     if agents is not None and agent and agent not in agents:
         return JSONResponse({"detail": "Эта роль вам недоступна"}, status_code=403)
@@ -113,7 +118,7 @@ async def login_api(request: Request) -> JSONResponse:
         raise HTTPException(429, str(exc)) from exc
     if not ok:
         raise HTTPException(401, "Неверный логин или пароль")
-    res = JSONResponse({"ok": True})
+    res = JSONResponse({"ok": True, "next": "/service" if auth.users[str(body['login']).strip()].get('service_role') else "/app"})
     res.set_cookie(COOKIE, auth.issue(str(body["login"]).strip()), max_age=SESSION_DAYS * 86400, httponly=True,
                    samesite="lax", secure=_secure(request), path="/")
     return res
@@ -135,7 +140,7 @@ from push import configure_push
 push_service = configure_push(app, crm, engine, DB_PATH, auth=auth)
 
 from service import configure_service
-service_desk = configure_service(app)
+service_desk = configure_service(app, auth=auth)
 
 from sales import configure_sales
 configure_sales(app, crm, engine, lock)

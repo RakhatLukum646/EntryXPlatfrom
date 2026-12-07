@@ -15,6 +15,9 @@ from service_tasks import NewServiceTask, ServiceTasks, TaskStatusChange
 from service_bot import ServiceBot, ServiceQuestion, card_context
 from service_reports import MAX_MEDIA, MEDIA_FIELDS, WorkReport, upload_media, save_report
 from urllib.parse import quote
+from service_access import identity, require_lead, require_request
+from service_workflow import ServiceWorkflow, VisitCommand
+from threading import RLock
 
 STATUSES = {"open", "in_progress", "closed", "cancelled", "deferred"}
 FIELDS = ("id,complex_id,type,status,urgency,work_type,work_detail,problem,note,"
@@ -114,42 +117,70 @@ class ServiceClient:
         return rows[0]
 
 
-def configure_service(app):
+def configure_service(app, auth=None):
     client = ServiceClient(os.getenv("SERVICE_SUPABASE_URL", ""), os.getenv("SERVICE_SUPABASE_KEY", ""))
     read_only = os.getenv("SERVICE_READ_ONLY", "").lower() in {"1", "true", "yes"}
     tasks = ServiceTasks(os.getenv("SERVICE_TASKS_DB") or
                          Path(os.getenv("BRIDGE_DB") or Path(__file__).with_name("data") / "bridge.db").with_name("service-tasks.db"))
     router = APIRouter()
     bot = ServiceBot()
+    workflow = ServiceWorkflow(tasks.path)
+    workflow_lock = RLock()
+
+    def access(request, request_id=None, lead=False):
+        person = identity(request, auth)
+        if lead:
+            require_lead(person)
+        if request_id is not None:
+            require_request(person, workflow, request_id)
+        return person
 
     def admin(request):
-        # Existing EntryX role accounts have no Supabase identity/complex grants.
-        # Keep this module admin-only until explicit service access rules are configured.
-        if not getattr(request.state, "user", None) or getattr(request.state, "agents", []) is not None:
-            raise HTTPException(403, "Раздел «Сервис» доступен администратору")
+        access(request, lead=True)
+
+    def decorate(row):
+        phase = {'open': 'new', 'in_progress': 'working'}.get(row['status'], row['status'])
+        return {**row, 'service': workflow.get(row['id']) or {'phase': phase, 'version': 0}}
+
+    def phase_of(row):
+        return row['status'] if row['status'] in {'closed', 'cancelled'} else row['service']['phase']
+
+    def own_rows(person):
+        ids = workflow.assigned_ids(person['profile_id'])
+        rows = []
+        for offset in range(0, len(ids), 100):
+            rows += client.call('GET', 'requests', params={'select': FIELDS, 'id': 'in.('+','.join(ids[offset:offset+100])+')',
+                                                           'limit': '100', 'order': 'created_at.desc,id.desc'})
+        return [decorate(row) for row in rows]
+
+    def writable():
+        if read_only:
+            raise HTTPException(403, 'Заявки доступны только для просмотра')
 
     @router.get("/service", include_in_schema=False)
     def page(request: Request):
-        admin(request)
+        access(request)
         return FileResponse(Path(__file__).with_name("static") / "service.html", headers={"Cache-Control": "no-store"})
 
     @router.get("/service-chat.js", include_in_schema=False)
     def chat_script(request: Request):
-        admin(request)
+        access(request)
         return FileResponse(Path(__file__).with_name("static") / "service-chat.js", media_type="text/javascript",
                             headers={"Cache-Control": "no-store"})
 
     @router.get("/api/service/config")
     def config(request: Request):
-        admin(request)
-        return {"configured": client.configured, "read_only": read_only, "bot_configured": bot.configured}
+        person = access(request)
+        return {"configured": client.configured, "read_only": read_only, "bot_configured": bot.configured,
+                'identity': person, 'technician_closes': False}
 
     @router.get("/service-ui.js", include_in_schema=False)
     @router.get("/service-request-ui.js", include_in_schema=False)
     @router.get("/service-refresh.js", include_in_schema=False)
+    @router.get("/service-workflow-ui.js", include_in_schema=False)
     @router.get("/service.css", include_in_schema=False)
     def service_asset(request: Request):
-        admin(request)
+        access(request)
         name = request.url.path.rsplit("/", 1)[-1]
         return FileResponse(Path(__file__).with_name("static") / name,
                             media_type="text/javascript" if name.endswith(".js") else "text/css",
@@ -157,30 +188,65 @@ def configure_service(app):
 
     @router.get("/api/service/summary")
     def summary(request: Request):
-        admin(request)
+        person = access(request)
         today = datetime.now(timezone(timedelta(hours=5))).date()
+        if person['role'] == 'technician':
+            rows = own_rows(person)
+            return {'active': sum(r['status'] not in {'closed', 'cancelled'} for r in rows),
+                    'new': sum(r['service']['phase'] == 'assigned' for r in rows),
+                    'closed_week': sum(r['status'] == 'closed' and (r.get('closed_at') or '') >= str(today-timedelta(days=6)) for r in rows)}
+        new_filter = {"status": "eq.open"}
+        managed = workflow.managed_ids()
+        if managed:
+            new_filter['id'] = 'not.in.('+','.join(managed)+')'
         return {"active": client.count({"status": "in.(open,in_progress,deferred)"}),
-                "new": client.count({"status": "eq.open"}),
+                "new": client.count(new_filter),
                 "closed_week": client.count({"status": "eq.closed", "closed_at": f"gte.{today - timedelta(days=6)}",
                                               "and": f"(closed_at.lte.{today})"})}
 
     @router.get("/api/service/requests")
-    def requests(request: Request, status: str = "active", offset: int = 0):
-        admin(request)
+    def requests(request: Request, status: str = "active", offset: int = 0, phase: str | None = None):
+        person = access(request)
+        if phase is not None and phase not in {'new', 'accepted', 'assigned', 'working', 'problem', 'completed', 'closed', 'deferred', 'cancelled'}:
+            raise HTTPException(422, "Неверный этап сервиса")
         if status not in STATUSES | {"active", "all"} or offset < 0 or offset > 1_000_000:
             raise HTTPException(422, "Неверный фильтр")
+        if person['role'] == 'technician':
+            rows = own_rows(person)
+            if phase:
+                rows = [r for r in rows if phase_of(r) == phase]
+            if status == 'active':
+                rows = [r for r in rows if r['status'] not in {'closed', 'cancelled'}]
+            elif status != 'all':
+                rows = [r for r in rows if r['status'] == status]
+            rows.sort(key=lambda r: (r['service'].get('visit_at') or '9999', r['id']))
+            return {'items': rows[offset:offset+50], 'has_more': len(rows) > offset+50}
         params = {"select": FIELDS, "order": "created_at.desc,id.desc", "limit": "51", "offset": str(offset)}
         if status == "active":
             params["status"] = "in.(open,in_progress,deferred)"
         elif status != "all":
             params["status"] = f"eq.{status}"
+        if phase:
+            # Apply the local visit stage before pagination, not to a native-status page.
+            params['limit'] = '500'
+            params['offset'] = '0'
+            matched = []
+            while len(matched) <= offset + 50:
+                batch = client.call('GET', 'requests', params=params)
+                matched.extend(r for r in map(decorate, batch) if phase_of(r) == phase)
+                if len(batch) < 500:
+                    break
+                params['offset'] = str(int(params['offset']) + len(batch))
+            return {'items': matched[offset:offset+50], 'has_more': len(matched) > offset+50}
         rows = client.call("GET", "requests", params=params)
-        return {"items": rows[:50], "has_more": len(rows) > 50}
+        return {"items": [decorate(r) for r in rows[:50]], "has_more": len(rows) > 50}
 
     @router.get("/api/service/requests/{request_id}")
     def detail(request_id: UUID, request: Request):
-        admin(request)
+        person = access(request, request_id)
         row = client.get(request_id)
+        if not read_only:
+            workflow.flush_history(client, request_id)
         history = client.call("GET", "request_history", params={"request_id": f"eq.{request_id}",
                               "select": "id,kind,body,actor_name,created_at,media_paths,media_kinds",
                               "order": "created_at.desc", "limit": "100"})
@@ -189,11 +255,15 @@ def configure_service(app):
         for item in media:
             item["url"] = f"/api/service/requests/{request_id}/media/{item['id']}"
             item.pop("storage_path", None)
-        return {"item": row, "history": history, "media": media}
+        if person['role'] == 'technician':
+            for key in ('price', 'amount_paid', 'payment_note', 'payment_status', 'paid_at', 'bitrix_task_id'):
+                row.pop(key, None)
+        return {"item": decorate(row), "history": history, "media": media,
+                'workflow_history': workflow.history(request_id)}
 
     @router.get("/api/service/requests/{request_id}/media/{media_id}")
     def open_media(request_id: UUID, media_id: UUID, request: Request):
-        admin(request)
+        access(request, request_id)
         records = client.call("GET", "media", params={"id": f"eq.{media_id}", "request_id": f"eq.{request_id}",
                                                        "select": MEDIA_FIELDS})
         if not records:
@@ -209,7 +279,9 @@ def configure_service(app):
 
     @router.post("/api/service/requests/{request_id}/media")
     async def add_media(request_id: UUID, request: Request):
-        admin(request)
+        person = access(request, request_id)
+        if person['role'] == 'technician' and workflow.get(request_id)['phase'] not in {'assigned', 'working', 'problem'}:
+            raise HTTPException(409, 'Заявка уже передана на проверку')
         if read_only:
             raise HTTPException(403, "Заявки доступны только для просмотра")
         if int(request.headers.get("content-length", "0")) > MAX_MEDIA + 1024 * 1024:
@@ -228,17 +300,84 @@ def configure_service(app):
 
     @router.post("/api/service/requests/{request_id}/report")
     def report(request_id: UUID, report: WorkReport, request: Request):
-        admin(request)
+        person = access(request, request_id)
         if read_only:
             raise HTTPException(403, "Заявки доступны только для просмотра")
-        return save_report(client, request_id, report, request.state.user)
+        with workflow_lock:
+            visit = workflow.get(request_id)
+            if visit:
+                if report.close:
+                    raise HTTPException(403, 'Сначала отправьте отчёт руководителю на проверку')
+                if visit['phase'] not in {'assigned', 'working', 'problem'} and visit.get('report_id') != str(report.id):
+                    raise HTTPException(409, 'Заявка уже передана на проверку')
+            result = save_report(client, request_id, report, request.state.user)
+            if visit:
+                result['service'] = workflow.complete(request_id, report.id, person,
+                                      person['profile_id'] if person['role'] == 'technician' else None)
+            return result
 
     @router.post("/api/service/requests/{request_id}/status")
     def status(request_id: UUID, change: StatusChange, request: Request):
         admin(request)
         if read_only:
             raise HTTPException(403, "Тестовое подключение: доступен только просмотр заявок")
+        if workflow.get(request_id):
+            raise HTTPException(409, 'Используйте действия назначенного выезда')
         return {"item": client.change_status(request_id, change, request.state.user)}
+
+    @router.get('/api/service/team')
+    def team(request: Request):
+        admin(request)
+        rows = client.call('GET', 'profiles', params={'select': 'id,full_name,work_types,products', 'role': 'eq.installer',
+                                                      'order': 'full_name.asc', 'limit': '100'})
+        names = {n.strip().casefold() for n in os.getenv('SERVICE_TECHNICIAN_NAMES', 'Дмитрий,Александр').split(',') if n.strip()}
+        if names:
+            rows = [r for r in rows if (r.get('full_name') or '').casefold() in names]
+        today = str(datetime.now(timezone(timedelta(hours=5))).date())
+        for row in rows:
+            visits = [workflow.get(rid) for rid in workflow.assigned_ids(row['id'])]
+            row['today_visits'] = sum(v.get('visit_at', '').startswith(today) and v['phase'] in {'assigned', 'working', 'problem'} for v in visits)
+        return {'items': rows}
+
+    @router.post('/api/service/requests/{request_id}/workflow')
+    def visit_action(request_id: UUID, command: VisitCommand, request: Request):
+        person = access(request, request_id)
+        writable()
+        if command.action not in {'start', 'problem'}:
+            require_lead(person)
+        with workflow_lock:
+            repeated = workflow.repeat(request_id, command, person)
+            if repeated:
+                return {'service': repeated, 'history_synced': workflow.flush_history(client, request_id)}
+            source = client.get(request_id)
+            if source['status'] in {'closed', 'cancelled'} and command.action != 'return':
+                raise HTTPException(409, 'Исходная заявка уже закрыта; верните её в работу')
+            assignee = None
+            if command.action == 'assign':
+                candidates = client.call('GET', 'profiles', params={'id': f'eq.{command.assignee_id}', 'role': 'eq.installer',
+                                                                 'select': 'id,full_name', 'limit': '1'})
+                if not candidates:
+                    raise HTTPException(422, 'Выберите действующего исполнителя DoorApp')
+                assignee = candidates[0]
+            if command.action == 'close':
+                visit = workflow.get(request_id)
+                if not visit or visit['phase'] != 'completed':
+                    raise HTTPException(409, 'Нет отчёта на проверке')
+                evidence = client.call('GET', 'request_history', params={'id': 'eq.'+visit['report_id'],
+                                          'request_id': f'eq.{request_id}', 'select': 'id,media_paths', 'limit': '1'})
+                if not evidence or not evidence[0].get('media_paths'):
+                    raise HTTPException(409, 'Отчёт с фото/видео не найден')
+            # Check before any source mutation. SQLite CAS still protects concurrent app workers.
+            visit = workflow.get(request_id) or {'version': 0}
+            if visit['version'] != command.version:
+                raise HTTPException(409, 'Назначение изменилось. Обновите карточку.')
+            def sync_status():
+                if command.action in {'close', 'return'}:
+                    client.change_status(request_id, StatusChange(status='closed' if command.action == 'close' else 'in_progress',
+                                                                 expected_updated_at=source['updated_at']), person['name'])
+            result = workflow.change(request_id, command, person, assignee, before_commit=sync_status)
+            synced = workflow.flush_history(client, request_id)
+        return {'service': result, 'history_synced': synced}
 
     @router.get("/api/service/tasks")
     def task_list(request: Request, status: str = "active", offset: int = 0):
@@ -273,12 +412,12 @@ def configure_service(app):
 
     @router.get("/api/service/{kind}/{card_id}/chat")
     def chat_history(kind: Literal["requests", "tasks"], card_id: UUID, request: Request):
-        admin(request)
+        access(request, card_id if kind == 'requests' else None, lead=kind == 'tasks')
         return {"turns": tasks.conversation(request.state.user, kind, card_id), "configured": bot.configured}
 
     @router.post("/api/service/{kind}/{card_id}/chat")
     def chat_send(kind: Literal["requests", "tasks"], card_id: UUID, question: ServiceQuestion, request: Request):
-        admin(request)
+        access(request, card_id if kind == 'requests' else None, lead=kind == 'tasks')
         if not question.query.strip():
             raise HTTPException(422, "Введите вопрос")
         if not bot.configured:

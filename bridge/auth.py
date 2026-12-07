@@ -19,6 +19,7 @@ import logging
 import os
 import secrets
 import time
+from service_accounts import load_accounts, check_password
 from pathlib import Path
 
 log = logging.getLogger("entryx.auth")
@@ -62,6 +63,10 @@ class Auth:
             self.users[login] = {"hash": _hash(password), "agents": None, "name": "Админ"}
         else:
             log.warning("APP_ADMIN_PASSWORD не задан в bridge/.env: войти в приложение нельзя")
+        service_users = load_accounts(os.getenv('SERVICE_ACCOUNTS_FILE') or data_dir / 'service-accounts.json')
+        if set(service_users) & set(self.users):
+            raise ValueError('Логин сервиса совпадает с логином администратора')
+        self.users.update(service_users)
 
     # --- пароль и блокировка перебора -------------------------------------------------
     def check(self, login: str, password: str, ip: str) -> bool:
@@ -71,7 +76,8 @@ class Auth:
             _fails[ip] = fails
             raise PermissionError("Слишком много попыток. Подождите 5 минут.")
         user = self.users.get(login.strip())
-        ok = bool(user) and hmac.compare_digest(user["hash"], _hash(password))
+        ok = bool(user) and (check_password(password, user['encoded_password']) if user.get('encoded_password')
+                             else hmac.compare_digest(user["hash"], _hash(password)))
         if not user:
             _hash(password)  # то же время ответа, что и для существующего логина
         if ok:

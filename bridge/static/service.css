@@ -32,6 +32,10 @@ body{display:block;height:auto;min-height:100vh;overflow:visible;background:#f7f
 .service-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-width:0;max-width:100%;overflow-wrap:anywhere;color:var(--mut);font-size:13px}
 .service-status,.service-tag{display:inline-block;padding:4px 8px;border-radius:6px;background:var(--blue-s);color:var(--blue);font-size:11px;line-height:1.3;font-weight:600}
 .service-status.closed{background:var(--green-s);color:var(--green)}.service-status.cancelled,.service-status.deferred{background:#efefec;color:var(--mut)}
+.service-status.completed{background:#fff4e7;color:var(--orange)}.service-status.problem{background:#fff0f0;color:#b42318}
+.workflow-assistant{margin-top:20px;background:#fafbff}.workflow-assistant>p{font-size:14px;line-height:1.6}
+.workflow-checkbox{display:flex!important;align-items:center;gap:10px}.workflow-checkbox input{width:18px;height:18px;accent-color:var(--ink)}
+.workflow-dialog{max-width:700px;margin:20px auto}.workflow-bubble{background:var(--card);border-radius:18px;padding:16px;margin:16px 0;line-height:1.6}.workflow-bubble.user{background:var(--green-s);margin-left:20px}.workflow-bubble small{font-size:11px;color:var(--mut)}.workflow-bubble p{white-space:pre-wrap;font-size:14px;margin-top:6px}.workflow-time{font-size:24px;font-weight:600;letter-spacing:-.03em}
 .service-tag{background:var(--card);color:var(--mut)}.service-tag.warranty{background:var(--green-s);color:var(--green)}.service-tag.paid{background:#fff4e7;color:var(--orange)}.service-urgent{color:var(--orange);font-size:12px;font-weight:600}
 .service-empty{background:var(--card);padding:24px;border-radius:18px;color:var(--mut);line-height:1.6}.service-empty b{display:block;color:var(--ink);font-size:17px;margin-bottom:6px}
 .service-actions{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.service-button{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:10px 16px;border-radius:24px;border:1px solid var(--line);text-decoration:none;color:var(--ink);background:white;font-size:13px;line-height:1.4;text-align:center;cursor:pointer}
