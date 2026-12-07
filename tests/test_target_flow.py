@@ -971,6 +971,12 @@ class TargetFlowTests(unittest.TestCase):
         self.press("2.1/25", "Проект не совпадает", reason="два проёма уже")
         self.assertIsNotNone(self.find("2.1/25"))
         self.start("2.1/19")
+        for step, name in (("2.1/19", "gpr.pdf"), ("2.1/25", "layout.pdf")):  # проблема открыта — не принять ничего
+            with self.assertRaisesRegex(ValueError, "должен решить Данил"):
+                self.press(step, "Загрузить", files=[(name, b"x")])
+        [branch] = [r for r in self.open_rows() if step_of(r).get("branch") == "layout_mismatch"]
+        self.engine.answer(branch[0], 0)
+        self.engine.on_task_done(branch[0])
         with self.assertRaisesRegex(ValueError, "Раскладка по проёмам"):
             self.press("2.1/19", "Загрузить", files=[("gpr.pdf", b"g")])
         self.assertFalse(any("готов к монтажу" in text for _, _, text in self.store.events("project1")))

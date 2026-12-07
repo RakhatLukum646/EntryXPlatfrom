@@ -141,8 +141,9 @@ def haul_delivery_date(deal: dict) -> str:
     return day
 
 
-def validate_schedule(deal: dict, changes: dict) -> None:
-    """Проверяем связанные даты до записи в CRM, в том числе при вводе из чата."""
+def validate_schedule(deal: dict, changes: dict, loaded: str = "") -> None:
+    """Проверяем связанные даты до записи в CRM, в том числе при вводе из чата.
+    `loaded` — день, когда подтвердили погрузку: загрузились раньше срока завода — считаем от него."""
     keys = {"productionDue", "borderDate", "readyDate"}
     changed = keys.intersection(k for k, v in changes.items() if str(v or "").strip())
     if not changed:
@@ -156,6 +157,8 @@ def validate_schedule(deal: dict, changes: dict) -> None:
             except ValueError:
                 if key in changed:
                     raise
+    if loaded and loaded < dates.get("productionDue", ""):  # подтвердить могли и позже погрузки — срок не поднимаем
+        dates["productionDue"] = loaded
     for earlier, later, message in (
         ("productionDue", "borderDate", "Дата прохода границы не может быть раньше погрузки"),
         ("borderDate", "readyDate", "Дата доставки не может быть раньше прохода границы"),
@@ -304,6 +307,16 @@ class Store:
             if step.get("id") == step_id and not step.get("branch"):
                 state = (bool(done), label or "")
         return state
+
+    def loaded_on(self, deal_id: str) -> str:
+        """День (по Астане), когда подтвердили погрузку у завода: закрытая задача 5/8. Пусто — ещё не грузили."""
+        for spec, at in self.db.execute(
+                "select t.spec, a.at from task t join answer a on a.task_id=t.id"
+                " where t.deal_id=? and t.done=1 order by a.at", (deal_id,)).fetchall():
+            step = json.loads(spec or "{}")
+            if step.get("id") == "5/8" and not step.get("branch"):
+                return datetime.fromisoformat(at).astimezone(BUSINESS_TZ).date().isoformat()
+        return ""
 
     def answers(self, deal_id: str, roles: list[str]) -> list[dict]:
         marks = ",".join("?" * len(roles)) or "null"
@@ -1317,7 +1330,7 @@ class Engine:
             stored = sales_fields(step, opt, deal, stored, datetime.now(BUSINESS_TZ).date())
 
         if opt.get("save"):
-            validate_schedule(deal, stored)
+            validate_schedule(deal, stored, self.store.loaded_on(deal_id))
 
         review = self.document_reviewer.validate(step, opt, {**deal, **stored}, files, checks, task_id) if self.document_reviewer else {}
         extracted = {k: v for k, v in review.get("prefill", {}).items() if k in PROCESS["fields"] and k not in stored}
@@ -1489,7 +1502,12 @@ class Engine:
                 title = (s.get("title") or s.get("task") or "").split(".")[0]
                 names.append(f"{title[:1].lower() + title[1:]} — {PROCESS['roles'][s['role']]['person']}")
             return "Следующий шаг: " + "; ".join(names) + "."
-        return forecast if step.get("blocking", True) and forecast.startswith(("Карточка", "На этом шаге", "Бот ")) else ""
+        if step.get("blocking", True) and forecast.startswith(("Карточка", "На этом шаге", "Бот ", "Сделка останется",
+                                                               "Шаг закрыт", "Это был")):
+            return forecast
+        # Голое «Принято.» оставляет человека гадать, ждут ли от него ещё что-то.
+        bare = opt.get("reply") in ("Принято.", "Записал.", "Отмечено.", "Готово.")
+        return "Эта задача закрыта, следующей по ней нет." if bare and not opt.get("then") else ""
 
     @staticmethod
     def weekly_answers() -> set[str]:
@@ -1568,6 +1586,20 @@ class Engine:
         except Exception as exc:  # файл уже сохранён у моста; заметка — только витрина в CRM
             log.warning("deal %s: note for %s not created: %s", deal_id, name, exc)
 
+    def close_branch(self, deal_id: str, name: str, why: str) -> None:
+        """Проблема снята ответом того, кто о ней сообщил: решать по ней больше нечего."""
+        rows = self.store.db.execute("select id, spec from task where deal_id=? and done=0", (deal_id,)).fetchall()
+        for task_id, spec in rows:
+            if json.loads(spec or "{}").get("branch") != name:
+                continue
+            task = self.crm.get("tasks", task_id) or {}
+            if task and task.get("status") != "DONE":
+                body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
+                self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {
+                    "markdown": f"{body}\n\n**Снята:** {why}"}})
+            self.store.drop(task_id)
+            self.store.log(deal_id, "info", f"Задача «{task.get('title') or name}» снята — {why}")
+
     def apply_option(self, task_id: str, idx: int, reason: str | None = None, note_md: str = "") -> dict:
         """Человек выбрал вариант ответа: флаги в сделку, задача ветки, итог в задачу, задача закрыта.
 
@@ -1594,6 +1626,8 @@ class Engine:
         for target, source in (opt.get("move") or {}).items():
             self.move_date(deal, target, source)
             deal = self.crm.get("opportunities", deal_id) or deal
+        if opt.get("close"):
+            self.close_branch(deal_id, opt["close"], f"{person}: «{opt['label']}»")
         note = f"{person}: «{opt['label']}»" + (f". Причина: {reason}" if reason else "")
         problem = bool(opt.get("then") or opt.get("stage") or reason)
         self.store.log(deal_id, "problem" if problem else "answer", note)

@@ -1,7 +1,9 @@
 """Dates must be consistent before any card, chat draft or CRM state is changed."""
 import unittest
+from datetime import datetime, timedelta
+
 import test_target_flow as flow
-from engine import validate_schedule
+from engine import BUSINESS_TZ, validate_schedule
 
 
 class DeliveryDatesTests(unittest.TestCase):
@@ -38,6 +40,26 @@ class DeliveryDatesTests(unittest.TestCase):
     def test_missing_historical_dates_do_not_block_unrelated_work(self):
         validate_schedule({"productionDue": "позже", "borderDate": "2026-12-20"}, {"readyDate": "2026-12-21"})
         validate_schedule({"productionDue": "2026-12-25", "borderDate": "2026-12-20"}, {"driverName": "Иванов"})
+
+    def test_early_loading_allows_the_real_border_date(self):
+        self.case.crm.update("opportunities", "project1", {"productionDue": "2099-12-25"})
+        loading = self.case.start("5/8", stage="POGRUZKA")
+        self.assertEqual(self.case.store.loaded_on("project1"), "")
+        self.case.engine.answer(loading[0], 0)
+        self.case.engine.on_task_done(loading[0])
+        today = datetime.now(BUSINESS_TZ).date()
+        self.assertEqual(self.case.store.loaded_on("project1"), today.isoformat())
+        row = self.case.start("8/1", stage="V_PUTI")
+        with self.assertRaisesRegex(ValueError, "раньше погрузки"):
+            self.case.engine.answer(row[0], 0, fields={
+                "borderDate": (today - timedelta(days=1)).isoformat(), "readyDate": today.isoformat(),
+                "borderPoint": "Кордай"})
+        border, ready = (today + timedelta(days=1)).isoformat(), (today + timedelta(days=2)).isoformat()
+        self.case.engine.answer(row[0], 0, fields={"borderDate": border, "readyDate": ready, "borderPoint": "Кордай"})
+        self.assertEqual(self.case.crm.get("opportunities", "project1")["borderDate"], border)
+
+    def test_late_confirmation_does_not_raise_the_loading_date(self):
+        validate_schedule({"productionDue": "2026-12-10"}, {"borderDate": "2026-12-11"}, "2026-12-15")
 
     def test_chat_rejects_inconsistent_partial_draft(self):
         row = self.case.start("8/1", stage="V_PUTI")

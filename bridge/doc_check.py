@@ -75,6 +75,11 @@ DAYS = re.compile(r"(?:в\s+течени[ие]|не\s+позднее|в\s+сро
                   r"(рабоч|банковск|календарн)?\w*\s*дн", re.I)
 AFTER_DELIVERY = re.compile(r"поставк|отгрузк|приемк|приёмк|накладн|получени\w*\s+(?:товар|продукц)|передач", re.I)
 PERCENT = re.compile(r"(\d{1,3}(?:[.,]\d+)?)\s*(?:\([^)]{0,30}\))?\s*%")
+# Процент пени, неустойки и штрафа — не предоплата («пеня 0,01% от суммы предоплаты»).
+PENALTY_PCT = re.compile(r"(?:пен(?:я|и|ю|ей|е)\b|неустойк\w*|штраф\w*)[^.;%]{0,80}?\d{1,3}(?:[.,]\d+)?\s*(?:\([^)]{0,30}\))?\s*%|"
+                         r"\d{1,3}(?:[.,]\d+)?\s*%\s*(?:пен(?:я|и|ю|ей|е)\b|неустойк|штраф)", re.I)
+# «Всего 150 дверей» — количество, а не сумма договора.
+COUNT_UNIT = re.compile(r"\s*(?:шт|ед\b|ед\.|двер|компл|позиц|издел|квартир|этаж|дн|дней|чел)", re.I)
 ABS_DATE = re.compile(r"\bдо\s+«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})", re.I)
 ADDRESS = re.compile(r"(?:адрес\w*\s+(?:объекта|поставки|доставки|строительства)|место\s+(?:поставки|доставки)|"
                      r"объект\s+строительства)\s*[:\-–—]?\s*([^\n;]{8,200})", re.I)
@@ -129,6 +134,18 @@ def sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.;])\s+(?=[А-ЯA-Z0-9«])|\n{2,}|\n(?=\d+\.\d*\s)", flat) if s.strip()]
 
 
+def advance_terms(text: str) -> list[str]:
+    """Предложения договора про аванс: без процентов пени, а чисто штрафные — пропускаем."""
+    out = []
+    for s in sentences(text):
+        clean = PENALTY_PCT.sub(" ", s)
+        if clean != s and not (PERCENT.search(clean) or DAYS.search(clean) or ABS_DATE.search(clean)):
+            continue
+        if ADVANCE.search(clean):
+            out.append(clean)
+    return out
+
+
 def parse_day(d: str, m: str, y: str) -> date | None:
     try:
         month = int(m) if m.isdigit() else next((v for k, v in MONTHS.items() if m.lower().startswith(k)), 0)
@@ -155,12 +172,19 @@ def classify(text: str, summary: dict) -> str:
     positions = (summary.get("totals") or {}).get("positions") or 0
     if re.search(r"плат[её]жн\w*\s+поручени", head):
         return "payment"
-    if re.search(r"сч[её]т\s+(?:на\s+оплату|на\s+аванс|№|n\s?\d)|сч[её]т\s+на\s+предоплату", head) \
-            and not re.search(r"сч[её]т-фактур", head):
-        return "invoice"
     contract_body = re.search(r"предмет\s+договора|именуем\w*\s+в\s+дальнейшем|настоящ\w+\s+договор", body)
+    # Договор подряда, монтажа или СМР виден по заголовку, даже без обычных договорных оборотов.
+    works = re.search(r"^\s*договор[^\n]{0,60}?(?:подряд|монтаж|\bсмр\b|строительно-монтаж)", head, re.M)
+    invoice = re.search(r"сч[её]т\s+(?:на\s+оплату|на\s+аванс|№|n\s?\d)|сч[её]т\s+на\s+предоплату", head)
+    # «Расчётный счёт №» внутри договора подряда не делает его счётом.
+    if invoice and not re.search(r"сч[её]т-фактур", head) and not (works and works.start() < invoice.start()):
+        return "invoice"
+    if works:
+        return "contract"
     spec_head = re.search(r"спецификаци", head)
-    if contract_body and len(body) > 2000 and not (spec_head and positions >= 2):
+    # Договор монтажа бывает на одну страницу: тогда его выдаёт заголовок «Договор …» отдельной строкой.
+    titled = not spec_head and re.search(r"^\s*договор(?:-заявка)?\b", head, re.M)
+    if contract_body and (len(body) > 2000 or titled) and not (spec_head and positions >= 2):
         return "contract"
     if spec_head or positions >= 1:
         return "spec"
@@ -189,7 +213,7 @@ def contract_facts(text: str, signed: date | None) -> dict:
         facts.append(f"Двери: {prefill['techDoors'].lower()}")
     else:
         ask.append("Это что за двери? Технические или квартирные — в договоре прямо не сказано.")
-    adv = [s for s in sentences(text) if ADVANCE.search(s)]
+    adv = advance_terms(text)
     if any(NO_ADVANCE.search(s) for s in adv) or not adv:
         prefill["needCustomerAdvance"] = "Не нужен"
         facts.append("Аванс по договору не вижу")
@@ -372,7 +396,9 @@ def payment_problem(text: str, slot: str, deal: dict) -> str:
     return ""
 
 
-CONTRACT_SUM = re.compile(r"(?:стоимост\w*|цена|сумма)\s+(?:настоящего\s+)?(?:договора|работ|услуг)[^\d\n]{0,60}?"
+PER_UNIT = re.compile(r"(?<!\w)(?:одн(?:ой|у|ого)|за\s+(?:единицу|штуку|шт\b|1\s)|единицы)", re.I)
+CONTRACT_SUM = re.compile(r"(?:стоимост\w*|цена|сумма)\s+(?:настоящего\s+)?(?:договора|(?:[\w-]*монтажных\s+)?работ|услуг|монтажа|смр)"
+                          r"[^\d\n]{0,60}?"
                           r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{5,})", re.I)
 SUBJECT = re.compile(r"предмет\s+договора\s*[:.]?\s*(?:\d+(?:\.\d+)*\.?\s*)?(.{15,220}?)(?:\.(?=\s|$)|$)", re.I)
 
@@ -384,12 +410,13 @@ def contract_summary(text: str) -> dict:
     out = {}
     if sides := parties(text):
         out["montSides"] = ", ".join(sides)
-    found = [number(m.group(1)) for m in CONTRACT_SUM.finditer(text)]
-    found = found or [number(m.group(1)) for m in TOTAL.finditer(text)]
+    found = [number(m.group(1)) for m in CONTRACT_SUM.finditer(text)
+             if not PER_UNIT.search(m.group(0) + text[m.end():m.end() + 30].split("\n")[0].split(".")[0])]
+    found = found or [number(m.group(1)) for m in TOTAL.finditer(text) if not COUNT_UNIT.match(text, m.end())]
     if found := [n for n in found if n]:
         out["montSum"] = f"{fmt(max(found))}"
-    for s in sentences(text):
-        if ADVANCE.search(s) and (pct := PERCENT.search(s)):
+    for s in advance_terms(text):
+        if pct := PERCENT.search(s):
             money = ADVANCE_SUM.search(s)
             out["montPrepay"] = f"{pct.group(1)}%" + (f" — {fmt(number(money.group(2)))}" if money else "")
             break
