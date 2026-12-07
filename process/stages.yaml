@@ -129,6 +129,7 @@ fields:
   loadersCost: "Цена грузчиков, ₸"
   order1c: "Номер заказа 1С"
   arrivalTime: "Время прибытия"
+  siteReadyDate: "Участок будет готов"
 
 # Документы сделки: какой файл загрузили в задаче (`upload: <ключ>`) и что открывает кнопка «Открыть» (`docs`).
 doc_types:
@@ -170,6 +171,7 @@ doc_types:
   customer_poa: "Загрузить доверенность заказчика"
   border_queue: "Загрузить скрин очереди на границу"
   sales_invoices: "Загрузить накладные"
+  snt_file: "Файл СНТ"
   storage_video: "Снять видео хранения"
   acceptance_act: "Загрузить акт приёма-передачи"
   signed_invoices: "Подписать накладные у заказчика"
@@ -1580,12 +1582,14 @@ stages:
           id: 7/1
           head: Шаг 7 · СНТ
           title: Проверить позиции в Нацкаталоге
-          ask: '{deal}: Анар, проверь {positionsCount|все} позиции накладной в Нацкаталоге.'
+          ask: '{deal}: Анар, проверь в Нацкаталоге позиции накладной ({positionsCount|все}).'
+          positions: mark
           options:
           - label: Все есть
             reply: Записал.
           - label: Какой-то нет
             reason: true
+            reason_label: Каких позиций нет в Нацкаталоге
             keep: true
             then: snt_fix
           blocking: false
@@ -1601,16 +1605,18 @@ stages:
           options:
           - label: Подписала СНТ — записать номер
             sign: snt
+            no_stamp: true
             save: true
             set: {sntIssued: true}
             reply: Записал.
             group: 'СНТ выставлена: {sntNumber}'
           blocking: false
           fields:
-          - {key: sntNumber, label: Номер СНТ, type: text}
+          - {key: sntNumber, label: Номер СНТ, type: text, hint: впишите номер из ИС ЭСФ,
+             pattern: '(?=.*\d)[\w ./№-]{3,60}', pattern_hint: 'нужен номер с цифрами, например из ИС ЭСФ'}
           docs: [factory_scans]
-          signers:
-          - anara
+          optional_docs: [snt_file]
+          positions: count
           info:
           - label: Позиций
             value: '{positionsCount}'
@@ -1730,6 +1736,9 @@ stages:
         - key: readyDate
           label: Ожидаемая дата доставки на объект
           type: date
+        optional_docs: [border_queue]
+        info:
+        - {label: СНТ, value: '{sntNumber|ещё не выставлена}'}
         chain:
         - role: ruslan
           card: '8'
@@ -1754,9 +1763,14 @@ stages:
         head: Шаг 10 · Подготовка к разгрузке
         title: Отправить чек-лист начальнику участка
         ask: '{deal}: Ерканат, машина в пути. Спроси начальника участка: есть ли место, проезд, поддоны, кран.'
+        message_label: Текст начальнику участка — скопируйте и отправьте
+        message: '{deal}: к нам едет фура{doorsCount?, дверей — :}{doorsCount|}. Доставка: {readyDate|дату уточним}{arrivalTime?, время :, время сообщим накануне}{arrivalTime|}. Нужны место для разгрузки, проезд для фуры, поддоны, кран или техника. Подтвердите, пожалуйста.'
         info:
         - label: Начальник участка
           value: '{siteChief}'
+        - {label: Доставка на объект, value: '{readyDate|дата не записана}'}
+        - {label: Время прибытия, value: '{arrivalTime|водителя спросим накануне}'}
+        - {label: Дверей, value: '{doorsCount}'}
         checks:
         - Место для разгрузки
         - Проезд для фуры
@@ -1764,6 +1778,7 @@ stages:
         - Кран или техника
         options:
         - label: Отправлено
+          all_checks: true
           reply: Отмечено.
         type: letter
         blocking: false
@@ -1779,11 +1794,16 @@ stages:
             reply: Записал.
           - label: Не готово
             reason: true
+            reason_label: Что не готово
             keep: true
+            save: true
+            append_reason: siteReadyDate
             then: site_decide
           - label: Не отвечает
             reason: true
             keep: true
+          fields:
+          - {key: siteReadyDate, label: Участок будет готов, type: date, required: false, not_past: true}
           blocking: false
         - role: erkanat
           card: '10'
@@ -1794,7 +1814,7 @@ stages:
           options:
           - label: Подтвердили
             save: true
-            reply: Записал.
+            reply: 'Записал: грузчики — {loadersCost} ₸. Накануне разгрузки появится задача спросить водителя о времени.'
           - label: Просят дороже
             reason: true
             keep: true
@@ -1805,6 +1825,11 @@ stages:
             label: Цена грузчиков, ₸
             type: number
             min: 0
+          loaders_history: true
+          info:
+          - {label: Разгрузка, value: '{readyDate|дата не записана}'}
+          - {label: Время прибытия, value: '{arrivalTime|водителя спросим накануне}'}
+          - {label: Дверей, value: '{doorsCount}'}
     gate:
       flag: sntIssued
       message: Перед прохождением границы нужен номер СНТ
@@ -1826,6 +1851,8 @@ stages:
         - key: order1c
           label: Номер заказа 1С
           type: text
+          hint: впишите номер из 1С
+        positions: list
         info:
         - label: Позиций
           value: '{positionsCount}'
@@ -1835,27 +1862,15 @@ stages:
           value: '{sntNumber}'
         docs:
         - customer_poa
+        - factory_scans
+        - snt_file
         chain:
         - role: buh
           card: '9'
           id: 9/2
           head: Шаг 9 · Заказ в 1С
-          title: Провести реализацию и накладные
-          ask: '{deal}: Сделай реализацию по заказу 1С и доверенности и проведи накладные. У каждой позиции должно быть основание.'
-          options:
-          - label: Проведено
-            reply: Отмечено.
-          docs:
-          - customer_poa
-          info:
-          - label: Заказ 1С
-            value: '{order1c}'
-        - role: buh
-          card: '9'
-          id: 9/3
-          head: Шаг 9 · Заказ в 1С
-          title: Загрузить накладные
-          ask: '{deal}: Загрузи проведённые накладные.'
+          title: Провести реализацию и загрузить накладные
+          ask: '{deal}: Сделай реализацию по заказу 1С и доверенности, проведи накладные и загрузи их. У каждой позиции должно быть основание.'
           options:
           - label: Загрузить
             upload: sales_invoices
@@ -1863,6 +1878,12 @@ stages:
             group: Накладные готовы
           checks:
           - Позиции и количество по заказу
+          docs:
+          - customer_poa
+          - factory_scans
+          info:
+          - label: Заказ 1С
+            value: '{order1c}'
       - role: erkanat
         card: '10'
         id: 10/8
@@ -1877,6 +1898,10 @@ stages:
         - label: Записать время
           save: true
           reply: Записал.
+          group: Фура будет на объекте в {arrivalTime}
+        info:
+        - {label: Водитель, value: '{driverName}'}
+        - {label: Телефон водителя, value: '{driverPhone}'}
         fields:
         - key: arrivalTime
           label: Время прибытия
@@ -1887,15 +1912,17 @@ stages:
           id: 10/10
           head: Шаг 10 · Подготовка к разгрузке
           title: Подтвердить готовность приёмки
-          ask: '{deal}: Ерканат, отправь водителю ссылку 2ГИС и отметь, что всё подтверждено.'
+          ask: '{deal}: Ерканат, отправь водителю ссылку 2ГИС. Проверь сводку: участок, грузчики, водитель.'
+          summary: unload
+          message_label: Текст начальнику участка и грузчикам — скопируйте и отправьте
+          message: '{deal}: фура будет на объекте {readyDate|в назначенный день}{arrivalTime? в :}{arrivalTime|}. Будьте готовы к разгрузке.'
           options:
-          - label: Приёмка готова
+          - label: Отправил водителю ссылку
             reply: Готово.
-          checks:
-          - Грузчики подтвердили
-          - 'Начальник участка: место и техника'
-          - Проезд для фуры открыт
-          - Водителю отправлена ссылка 2ГИС
+            blocked_by:
+              step: 10/2
+              answer: Не готово
+              message: Участок не готов. Сначала в «Ответ начальника участка» отметьте «Всё готово».
           info:
           - label: Ссылка 2ГИС
             value: '{gisLink}'
@@ -1913,6 +1940,15 @@ stages:
           options:
           - label: На месте, всё готово
             reply: Отмечено.
+          - label: Есть проблема
+            reason: true
+            reason_label: Что не готово на объекте
+            keep: true
+            save: true
+            append_reason: siteReadyDate
+            then: site_decide
+          fields:
+          - {key: siteReadyDate, label: Участок будет готов, type: date, required: false, not_past: true}
     - []
   - key: RAZGRUZKA
     label: Разгрузка
@@ -2263,7 +2299,7 @@ option_sets:
     - {label: "Прислал доверенность"}
     - {label: "Снова не прислал", reason: true, then: poa_decide}
   snt:
-    - {label: "Все позиции есть, СНТ выставлена"}
+    - {label: "Позиция добавлена"}
     - {label: "Позиции нет в Нацкаталоге", reason: true, then: snt_fix}
   queue:
     - {label: "Дата прохода вписана"}
@@ -2272,7 +2308,7 @@ option_sets:
     - {label: "Всё готово"}
     - {label: "Проезд закрыт или место не готово", reason: true, then: site_decide}
   site_decide:
-    - {label: "Перенести разгрузку на день"}
+    - {label: "Перенести разгрузку", move: {readyDate: siteReadyDate}, reply: "Записал. Новая дата, если участок её назвал, — в ленте сделки."}
     - {label: "Везём на склад ENTRYX"}
   loaders:
     - {label: "Приёмка готова"}
@@ -2329,7 +2365,7 @@ branches:
   poa_fix:        {role: manager, card: "6.1", due_days: 1, opts: poa, task: "Доверенность с ошибкой. Запросить у снабженца исправленную."}
   poa_remind:     {role: manager, card: "6.1", due_days: 1, opts: poa_remind, task: "Доверенности нет. Напомнить снабженцу (со 2-го дня — начальнику участка)."}
   poa_decide:     {role: zhenya, card: "6.1", due_days: 1, opts: decided, task: "Доверенности нет, машина близко к границе. Решить."}
-  snt_fix:        {role: anara, card: "7", due_days: 1, opts: snt, task: "Позиции нет в Нацкаталоге. Добавить позицию, затем выставить СНТ."}
+  snt_fix:        {role: anara, card: "7", due_days: 1, opts: snt, task: "Позиции нет в Нацкаталоге. Добавить позицию, затем записать номер СНТ в карточке «Оформить и подписать СНТ»."}
   queue_retry:    {role: ruslan, card: "8", due_days: 1, opts: queue, task: "Водитель ещё не купил очередь на границу. Узнать у него дату прохода и вписать её в карточку границы."}
   site_decide:    {role: zhenya, card: "10", blocking: false, due_days: 1, opts: site_decide, task: "На объекте не готово место или проезд. Решить: переносим разгрузку или везём на склад."}
   loaders_price:  {role: zhenya, card: "10", due_days: 1, opts: loaders_price, task: "Грузчики подняли цену. Правило: цену фиксируем заранее. Согласовать или искать других."}

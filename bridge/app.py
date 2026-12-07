@@ -638,7 +638,7 @@ async def check_api(request: Request) -> dict:
         deal = await run_in_threadpool(crm.get, "opportunities", row[1])
         def review():
             reads = [reviewer.read(name, data) for name, data in files]
-            read = reviewer.bundle(reads) if body["kind"] == "factory_scans" else reads[0]
+            read = reviewer.bundle(reads) if body["kind"] in delivery_docs.BUNDLED else reads[0]
             return reviewer.file_review(body["kind"], read, deal or {})
         return await run_in_threadpool(review)
     try:

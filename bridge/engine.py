@@ -114,6 +114,8 @@ def field_value(f: dict, value) -> str:
     """Значение поля для показа: у «да/нет» — подпись варианта, а не True/False."""
     if f.get("type") == "bool":
         return f["choices"][0] if value is True else ""  # «нет» в CRM не отличить от «не выбрано»: пусть выберут
+    if f.get("not_past") and str(value or "") < datetime.now(BUSINESS_TZ).date().isoformat():
+        return ""  # прошедшую «дату готовности» не подставляем заново
     return "" if value in (None, False) else str(value)
 
 
@@ -291,6 +293,17 @@ class Store:
                  json.dumps(data, ensure_ascii=False)),
             )
             self.db.commit()
+
+    def step_state(self, deal_id: str, step_id: str) -> tuple[bool | None, str]:
+        """Задача шага по сделке: (закрыта, последняя нажатая кнопка). (None, "") — задачи ещё не было."""
+        state: tuple[bool | None, str] = (None, "")
+        for done, spec, label in self.db.execute(
+                "select t.done, t.spec, a.label from task t left join answer a on a.task_id=t.id"
+                " where t.deal_id=? and t.done<2 order by t.rowid", (deal_id,)).fetchall():
+            step = json.loads(spec or "{}")
+            if step.get("id") == step_id and not step.get("branch"):
+                state = (bool(done), label or "")
+        return state
 
     def answers(self, deal_id: str, roles: list[str]) -> list[dict]:
         marks = ",".join("?" * len(roles)) or "null"
@@ -1004,17 +1017,20 @@ class Engine:
                 step = {**STEP_CATALOG["П7/аванс" if stage_key == "SALES_SIGN" else "1/1б"], "blocking": False}
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(step, ensure_ascii=False), task_id))
                 refreshed += 1
-            if step.get("id") == "7/4" and not step.get("branch"):
-                # Старый отдельный ввод номера заменён объединённой карточкой. При двух открытых оставляем одну.
+            merged = {"7/4": ("7/3", "Ввод номера СНТ перенесён в открытую карточку подписи СНТ"),
+                      "9/3": ("9/2", "Загрузка накладных перенесена в открытую карточку реализации")}
+            if step.get("id") in merged and not step.get("branch"):
+                # Две карточки объединены в одну. При двух открытых оставляем одну.
+                target, note = merged[step["id"]]
                 sibling = any(other[1] == deal_id and other[0] != task_id and
-                              json.loads(other[7] or "{}").get("id") == "7/3" for other in rows)
+                              json.loads(other[7] or "{}").get("id") == target for other in rows)
                 if sibling:
                     self.crm.update("tasks", task_id, {"status": "DONE"})
                     self.store.mark_done(task_id)
-                    self.store.log(deal_id, "info", "Ввод номера СНТ перенесён в открытую карточку подписи СНТ")
+                    self.store.log(deal_id, "info", note)
                     refreshed += 1
                     continue
-            alias = {"5/3": "5/2", "7/4": "7/3"}
+            alias = {"5/3": "5/2", "7/4": "7/3", "9/3": "9/2"}
             current = STEP_CATALOG.get(alias.get(step.get("id"), step.get("id")))
             if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
                 current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due', '_remind') if step.get(k)}}
@@ -1222,8 +1238,13 @@ class Engine:
         # Пункты проверки — подсказка, а не замок (замечание босса): отмеченные записываем в ответ, пустые не мешают.
         # Исключение — кнопка с `all_checks`: она объявляет группе, что всё проверено.
         if opt.get("all_checks") and (left := [c for c in checks_of(step, deal) if c not in checks]):
-            raise ValueError("Отметьте все пункты: " + "; ".join(f"«{c}»" for c in left)
-                             + ". Если чего-то нет, нажмите другую кнопку и напишите причину.")
+            raise ValueError("Отметьте все пункты: " + "; ".join(f"«{c}»" for c in left) + "."
+                             + (" Если чего-то нет, нажмите другую кнопку и напишите причину."
+                                if any(o.get("reason") for o in opts) else ""))
+        if rule := opt.get("blocked_by"):  # соседний шаг сказал «нет» — объявлять готовность рано
+            done, last = self.store.step_state(deal_id, rule["step"])
+            if done is False and last == rule["answer"]:
+                raise ValueError(rule["message"])
         if opt.get("once") and (open_one := self.open_branch(deal_id, opt["then"])):  # второе нажатие — не второе событие
             who = PROCESS["roles"][open_one["role"]]["person"]
             raise ValueError(f"Уже передано, повторять не нужно: задача по этой проблеме ещё открыта ({who}).")
@@ -1235,6 +1256,10 @@ class Engine:
             if not self.store.docs(deal_id, kind):
                 raise ValueError(f"Пока не принять: в сделке нет документа «{DOC_TYPES.get(kind, kind)}». "
                                  "Задача остаётся у вас, вернитесь к ней после загрузки.")
+        # Файлы «по желанию» (СНТ, скрин очереди) не заменяют обязательные и не требуются.
+        optional = step.get("optional_docs") or []
+        extra = [f for f in files if len(f) > 2 and f[2] in optional]
+        files = [f for f in files if not (len(f) > 2 and f[2] in optional)]
         kinds = upload_kinds(opt)
         had = self.store.docs(deal_id) if kinds else []
         if len(kinds) == 1 and not files and not any(d["task_id"] == task_id for d in had):
@@ -1261,8 +1286,12 @@ class Engine:
             value = values.get(f["key"])
             if not value or not opt.get("save"):
                 continue
+            if f.get("pattern") and not re.fullmatch(f["pattern"], value):
+                raise ValueError(f"«{f['label']}»: {f.get('pattern_hint') or 'проверьте формат'}.")
             if f.get("type") == "date":
                 values[f["key"]] = calendar_date(value)
+                if f.get("not_past") and values[f["key"]] < datetime.now(BUSINESS_TZ).date().isoformat():
+                    raise ValueError(f"«{f['label']}»: эта дата уже прошла.")
             if f.get("type") == "time":
                 try:
                     datetime.strptime(value, "%H:%M")
@@ -1304,6 +1333,10 @@ class Engine:
         else:
             saved = self.save_files(deal_id, task_id, kinds[0] if kinds else "other", [f[:2] for f in files],
                                     role, files_dir, public_url)
+        if opt.get("save"):
+            for kind in optional:
+                saved += self.save_files(deal_id, task_id, kind, [f[:2] for f in extra if f[2] == kind],
+                                         role, files_dir, public_url)
         if "truck_passport" in kinds:  # Светлане — всё прочитанное из документов одним текстовым файлом
             read = self.carrier_facts(deal_id)
             if any(k in carrier.LABELS for k in read):
@@ -1354,7 +1387,7 @@ class Engine:
             if link:
                 self.crm.update("opportunities", deal_id, {"registryLink": link})
                 deal = {**deal, "registryLink": link}
-        if opt.get("sign"):
+        if opt.get("sign") and not opt.get("no_stamp"):  # СНТ подписывают в ИС ЭСФ: сканы завода не штампуем
             saved += self.stamp_signed(deal_id, task_id, step, role, files_dir, public_url)
         groups = opt.get("group") or []
         posted = [fill(g, deal) or g for g in ([groups] if isinstance(groups, str) else groups)]
@@ -1374,6 +1407,8 @@ class Engine:
         if conflict := self.date_conflict(step, deal_id, values):
             lines.append(f"**{conflict}**")
             self.store.log(deal_id, "problem", conflict)
+        if reason and (key := opt.get("append_reason")) and values.get(key):  # дата — прямо в задачу следующему
+            reason = f"{reason.rstrip('. ')}. {field_defs[key]['label']}: {fill('{' + key + '}', deal)}"
         res = self.apply_option(task_id, idx, reason, "\n\n".join(lines))
         reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
         if registry_link:
@@ -1556,6 +1591,9 @@ class Engine:
         if opt.get("set"):
             self.crm.update("opportunities", deal_id, opt["set"])
             deal = {**deal, **opt["set"]}
+        for target, source in (opt.get("move") or {}).items():
+            self.move_date(deal, target, source)
+            deal = self.crm.get("opportunities", deal_id) or deal
         note = f"{person}: «{opt['label']}»" + (f". Причина: {reason}" if reason else "")
         problem = bool(opt.get("then") or opt.get("stage") or reason)
         self.store.log(deal_id, "problem" if problem else "answer", note)
@@ -1612,6 +1650,22 @@ class Engine:
                 self.open_wave({**deal, "stage": opt["stage"]}, opt["stage"], 0)
         return {"option": opt, "person": person, "title": task.get("title"), "branch": branch,
                 "deal": deal, "stage": stage_key, "wave": wave, "card": card, "forecast": forecast}
+
+    def move_date(self, deal: dict, target: str, source: str) -> None:
+        """Переносим дату сделки на дату из другого поля — только вперёд; сроки задач едут следом."""
+        def day(key):
+            try:
+                return calendar_date(str(deal.get(key) or ""))
+            except ValueError:
+                return ""
+        new, old = day(source), day(target)
+        label = PROCESS["fields"].get(target, target)
+        if not new or (old and new <= old):
+            self.store.log(deal["id"], "info", f"{label}: дата не изменена, более поздней даты готовности нет")
+            return
+        self.crm.update("opportunities", deal["id"], {target: new})
+        self.refresh_due({**deal, target: new})
+        self.store.log(deal["id"], "group", f"В группу: Разгрузка перенесена на {fill('{' + target + '}', {target: new})}")
 
     def snooze(self, task_id: str, step: dict, deal: dict, days: int) -> None:
         """«Напомнить завтра»: карточка остаётся открытой. Дальний срок не сокращаем, а только напоминаем;
