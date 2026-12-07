@@ -547,7 +547,7 @@ async def answer_api(request: Request) -> dict:
 
 
 # Здесь не тот файл закрывает шаг и двигает деньги: проверяем не только при выборе, но и при ответе.
-VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice", *doc_check.OWN, *doc_check.SIGNS)
+VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice", "customer_payment", *doc_check.OWN, *doc_check.SIGNS)
 
 
 def verify_files(row: tuple, idx: int, files: list[tuple]) -> None:

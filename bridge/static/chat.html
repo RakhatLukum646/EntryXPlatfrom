@@ -476,6 +476,7 @@ const posName = r => r.name + (r.qty ? ` — ${r.qty} шт` : "");
 function posHTML(t, wait) {
   const {mode, rows} = t.positions, mark = mode === "mark";
   if (!rows.length) return '<span class="hint">Позиции из накладной не распознаны — откройте файл.</span>';
+  if (mode === "fact") return `<div class="pos"><b>Позиции накладной: ${rows.length}</b>${rows.map((r, i) => `<label class="fld-r"><span class="fld-l">${esc(r.name)} · по накладной ${esc(r.qty || "—")}</span><input type="number" min="0" inputmode="numeric" placeholder="по факту" data-k="fact:${t.id}:${i}" value="${esc(S.draft[`fact:${t.id}:${i}`] || "")}"${wait ? " disabled" : ""}></label>`).join("")}</div>`;
   return `<div class="pos"><b>Позиции накладной: ${rows.length}</b>${mark ? '<span class="hint">Проверьте каждую и отметьте те, которых нет в Нацкаталоге.</span>' : ""}<ol>${rows.map((r, i) => `<li>${mark ? `<label class="ck"><input type="checkbox" data-pos="${t.id}:${i}"${S.draft[`pos:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${i + 1}. ${esc(posName(r))}</span></label>` : `${i + 1}. ${esc(posName(r))}`}</li>`).join("")}</ol></div>`;
 }
 const missing = t => t.positions && t.positions.mode === "mark" ? t.positions.rows.filter((r, i) => S.draft[`pos:${t.id}:${i}`]) : [];
@@ -561,6 +562,7 @@ async function answer(t, i, files) {
   if (!o || S.picked[t.id]) return;
   const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: o.reason ? S.draft[`rsn:${t.id}:txt`] || "" : ""};
   for (const f of t.fields) body.fields[f.key] = f.type === "date" ? isoOf(fieldVal(t, f)) : fieldVal(t, f);
+  if (t.positions && t.positions.mode === "fact") t.positions.rows.forEach((r, i) => body.fields["fact:" + i] = S.draft[`fact:${t.id}:${i}`] || "");
   S.picked[t.id] = o.label; delete S.err[t.id]; renderPhone();
   try {
     if (files) body.files = await Promise.all([...files].map(f => readB64(f).then(x => ({...x, kind: f.kind || ""}))));

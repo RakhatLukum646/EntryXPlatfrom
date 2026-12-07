@@ -29,7 +29,7 @@ from doc_table import MONTHS, meta, number
 # Какой документ ждёт слот карточки (ключ из doc_types процесса).
 EXPECT = {"contract": "contract", "spec": "spec", "spec_final": "spec", "factory_bill": "invoice",
           "factory_invoice": "invoice", "factory_payment": "payment", "customer_invoice": "invoice",
-          "customer_advance_payment": "payment"}
+          "customer_advance_payment": "payment", "customer_payment": "payment"}
 # Документы монтажа: только «то ли это». Поля сделки из них не берём — это не договор и счёт с заказчиком.
 OWN = {"mont_contract": "contract", "mont_contract_signed": "contract", "smr_contract": "contract",
        "mont_invoice": "invoice", "mont_prepay": "payment"}
@@ -37,6 +37,8 @@ SIGNS = {"biot_docs": ("журнал допуска или инструктаж�
          "site_act": ("акт готовности объекта", r"\bакт(?:а|у|ом|е)?\b"),
          "layout": ("раскладку по проёмам", r"раскладк|про[её]м"),
          "gpr": ("график работ", r"график|\bГПР\b"),
+         "acceptance_act": ("акт приёма-передачи", r"\bакт\w*[\s\S]{0,120}?при[её]м|при[её]м\w*\s*[-–—]\s*передач"),
+         "signed_invoices": ("накладную", r"накладн"),
          # Договор перевозки бывает коротким (договор-заявка): общий разбор договоров его не узнаёт.
          "carrier_contract": ("договор перевозки", r"договор[\s\S]{0,300}?(?:перевоз|экспедиц|груз)|"
                                                    r"(?:перевоз|экспедиц)\w*[\s\S]{0,300}?договор")}
@@ -377,8 +379,18 @@ def has_amount(text: str, amount) -> bool:
     return bool(re.search(rf"(?<!\d){sep.join(groups)}(?!\d)(?![ \u00a0\u202f']\d{{3}})", text))
 
 
+def paid_to_us(text: str) -> bool:
+    """Получатель — мы, а не плательщик: наша платёжка заводу тоже называет нашу компанию."""
+    blocks = [re.split(r"отправител|плательщик", m.group(1), flags=re.I)[0]
+              for m in re.finditer(r"(?:бенефициар|получател)([\s\S]{0,160})", text, re.I)]
+    return any(pattern.search(block) for block in blocks or [text] for _, pattern in OURS)
+
+
 def payment_problem(text: str, slot: str, deal: dict) -> str:
     """Платёжка не про этот аванс: другая сумма или другой получатель. Пусто — расхождений не нашли."""
+    if slot == "customer_payment" and (text or "").strip():
+        return "" if paid_to_us(text) else ("Это не оплата нам: получатель в платёжке — не наша компания. "
+                                            "Выберите платёжку заказчика.")
     if slot not in PAYMENTS or not (text or "").strip():
         return ""
     expected = number(str(deal.get(PAYMENTS[slot]) or ""))
@@ -734,6 +746,7 @@ class Checker:
             out = self._check_truck(name, data, slot, out)
         # Договор (и скан, и фото): подпись и печать смотрит модель по самому файлу.
         haul = slot == "carrier_contract"
-        if (expect == "contract" or haul) and out["ok"] and ext in SEAL_EXT and self.seal_client:
+        sealed = expect == "contract" or haul or slot == "signed_invoices"
+        if sealed and out["ok"] and ext in SEAL_EXT and self.seal_client:
             out["seal"] = self.start_seal(name, data, haul)
         return out

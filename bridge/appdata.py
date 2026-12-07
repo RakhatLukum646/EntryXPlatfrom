@@ -219,7 +219,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                     or suggested.get(f["key"], "")}
                    for f in step.get("fields") or []],
         "docs": docs,
-        "positions": {"mode": mode, "rows": positions} if mode in ("mark", "list") else None,
+        "positions": {"mode": mode, "rows": positions} if mode in ("mark", "list", "fact") else None,
         "attach": [{"kind": k, "label": DOC_TYPES.get(k, k)} for k in step.get("optional_docs") or []],
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],

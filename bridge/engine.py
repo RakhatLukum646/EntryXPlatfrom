@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal, InvalidOperation
 import logging
 import math
 import os
@@ -14,7 +15,7 @@ import re
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -173,6 +174,34 @@ def next_weekday(weekday: int, after):
     return after + timedelta(days=(weekday - after.weekday() - 1) % 7 + 1)
 
 
+def as_list(value) -> list:
+    return value if isinstance(value, list) else [value] if value else []
+
+
+def add_bank_days(start: date, days: int) -> date:
+    """Банковские дни: выходные не считаем. Праздники РК не учитываются — дату можно поправить в карточке 13/1."""
+    day = start
+    while days > 0:
+        day += timedelta(days=1)
+        days -= day.weekday() < 5
+    return day
+
+
+def payment_rest(deal: dict) -> str:
+    """Сколько заказчик должен за поставку: счёт после отгрузки минус оплаченный аванс и частичные оплаты."""
+    def num(key):
+        try:
+            return Decimal(str(deal.get(key) or "0").replace(" ", "").replace("\u00a0", "").replace(",", "."))
+        except InvalidOperation:
+            return Decimal(0)
+    if not num("shipmentCustomerInvoiceSum"):
+        return ""
+    rest = num("shipmentCustomerInvoiceSum") - num("customerPaidSum")
+    if deal.get("customerAdvancePaid"):
+        rest -= num("customerAdvanceSum")
+    return str(int(rest) if rest == rest.to_integral_value() else rest) if rest > 0 else ""
+
+
 def fill(text: str, deal: dict) -> str | None:
     """«{deal}: Данил, …» → «ЖК Атлант: Данил, …». Поля сделки — по имени. Нет значения — None.
 
@@ -181,6 +210,7 @@ def fill(text: str, deal: dict) -> str | None:
     """
     ours = str(deal.get("ourCompany") or "").strip()
     values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal),
+              "paymentRest": payment_rest(deal),
               "haulDeliveryDate": haul_delivery_date(deal),
               "ourCompanyName": f"ТОО «{ours.upper()}»" if ours else ""}  # в сделке «Entryx», на бумаге — одно написание
     missing = False
@@ -1031,6 +1061,8 @@ class Engine:
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(step, ensure_ascii=False), task_id))
                 refreshed += 1
             merged = {"7/4": ("7/3", "Ввод номера СНТ перенесён в открытую карточку подписи СНТ"),
+                      "11/8": ("11/2", "Инструктаж грузчикам перенесён в карточку подсчёта фурнитуры"),
+                      "11/3": ("11/9", "Раскладка дверей перенесена в карточку сверки с накладной"),
                       "9/3": ("9/2", "Загрузка накладных перенесена в открытую карточку реализации")}
             if step.get("id") in merged and not step.get("branch"):
                 # Две карточки объединены в одну. При двух открытых оставляем одну.
@@ -1043,7 +1075,7 @@ class Engine:
                     self.store.log(deal_id, "info", note)
                     refreshed += 1
                     continue
-            alias = {"5/3": "5/2", "7/4": "7/3", "9/3": "9/2"}
+            alias = {"5/3": "5/2", "7/4": "7/3", "9/3": "9/2", "11/8": "11/2", "11/3": "11/9"}
             current = STEP_CATALOG.get(alias.get(step.get("id"), step.get("id")))
             if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
                 current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due', '_remind') if step.get(k)}}
@@ -1265,6 +1297,25 @@ class Engine:
             if open_one := self.open_branch(deal_id, name):
                 who = PROCESS["roles"][open_one["role"]]["person"]
                 raise ValueError(f"Пока не принять: сначала задачу по этой проблеме должен решить {who}.")
+        if allowed := opt.get("file_types"):
+            if any(str(f[0]).rsplit(".", 1)[-1].lower() not in allowed for f in files):
+                raise ValueError(opt.get("file_message") or "Такой файл здесь не подходит.")
+        if opt.get("facts_match") or opt.get("facts_report"):
+            differ, blank = self.counted(deal_id, fields)
+            if opt.get("facts_match"):
+                if blank:
+                    raise ValueError("Впишите, сколько приехало по факту, в каждой строке.")
+                if differ:
+                    raise ValueError("Не сходится: " + "; ".join(differ) + ". Исправьте или нажмите «Расхождение».")
+                if not self.document_positions(deal_id) and (left := [c for c in checks_of(step, deal) if c not in checks]):
+                    raise ValueError("Позиции накладной не распознаны: проверьте по файлу и отметьте все пункты.")
+            elif differ:
+                reason = f"{(reason or '').strip()}. По строкам: {'; '.join(differ)}".lstrip(". ")
+        if opt.get("no_open_problems"):
+            mine = set(as_list(opt.get("close")))
+            if left := [s for s in self.open_problems(deal_id) if s["branch"] not in mine]:
+                names = "; ".join(f"{PROCESS['roles'][s['role']]['person']}: {s['task'].split('.')[0]}" for s in left)
+                raise ValueError(f"Сделку не закрыть, открыты проблемы — {names}.")
         for kind in opt.get("requires") or []:  # без чужого документа объявлять нечего (раскладка для ГПР)
             if not self.store.docs(deal_id, kind):
                 raise ValueError(f"Пока не принять: в сделке нет документа «{DOC_TYPES.get(kind, kind)}». "
@@ -1364,7 +1415,11 @@ class Engine:
             days = str(deal.get(opt.get("stamp_days")) or "").strip() if opt.get("stamp_days") else \
                 str(opt.get("stamp_in", 0))
             if days.isdigit():  # срок в договоре не указан — дату вписывает человек
-                day = (datetime.now(BUSINESS_TZ).date() + timedelta(days=int(days))).isoformat()
+                start = datetime.now(BUSINESS_TZ).date()
+                if base := str(deal.get(opt.get("stamp_from")) or "")[:10]:
+                    start = date.fromisoformat(base)
+                day = (add_bank_days(start, int(days)) if opt.get("bank_days")
+                       else start + timedelta(days=int(days))).isoformat()
                 self.crm.update("opportunities", deal_id, {opt["stamp"]: day})
                 deal = {**deal, opt["stamp"]: day}
         person = PROCESS["roles"][role]["person"]
@@ -1456,6 +1511,30 @@ class Engine:
             if step.get("branch") == name:
                 return step
         return None
+
+    def open_problems(self, deal_id: str) -> list[dict]:
+        """Все незакрытые задачи проблемных веток сделки (возвраты на доработку — тоже)."""
+        rows = self.store.db.execute("select spec from task where deal_id=? and done=0", (deal_id,)).fetchall()
+        return [s for s in (json.loads(spec or "{}") for (spec,) in rows) if s.get("branch")]
+
+    def document_positions(self, deal_id: str) -> list[dict]:
+        return self.document_reviewer.positions(deal_id) if self.document_reviewer else []
+
+    def counted(self, deal_id: str, fields: dict) -> tuple[list[str], bool]:
+        """«По факту» из карточки против накладной завода: расхождения и есть ли пустые строки."""
+        differ, blank = [], False
+        for i, row in enumerate(self.document_positions(deal_id)):
+            fact = str(fields.get(f"fact:{i}") or "").replace(",", ".").replace(" ", "")
+            if not fact:
+                blank = True
+                continue
+            try:
+                same = Decimal(fact) == Decimal(str(row["qty"] or "0").replace(" ", ""))
+            except InvalidOperation:
+                same = False
+            if not same:
+                differ.append(f"{row['name']}: по накладной {row['qty']}, по факту {fact}")
+        return differ, blank
 
     def date_conflict(self, step: dict, deal_id: str, values: dict) -> str:
         """Вписанная руками дата расходится с той, что в загруженном документе (`date_check`), — говорим об этом."""
@@ -1626,8 +1705,8 @@ class Engine:
         for target, source in (opt.get("move") or {}).items():
             self.move_date(deal, target, source)
             deal = self.crm.get("opportunities", deal_id) or deal
-        if opt.get("close"):
-            self.close_branch(deal_id, opt["close"], f"{person}: «{opt['label']}»")
+        for name in as_list(opt.get("close")):
+            self.close_branch(deal_id, name, f"{person}: «{opt['label']}»")
         note = f"{person}: «{opt['label']}»" + (f". Причина: {reason}" if reason else "")
         problem = bool(opt.get("then") or opt.get("stage") or reason)
         self.store.log(deal_id, "problem" if problem else "answer", note)

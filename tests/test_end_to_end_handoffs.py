@@ -68,6 +68,10 @@ def run_scenario(customer_advance=False, factory_advance=False):
             }
             files = [(kind + ".docx", docx_bytes(payloads.get(kind, "Документ " + kind)), kind)
                      for kind in upload_kinds(option)]
+            if screen == "11/5":
+                files = [("storage.mp4", b"video", "storage_video")]
+            if step.get("positions") == "fact":  # «по факту» = сколько в накладной
+                values = {**values, **{f"fact:{i}": r["qty"] for i, r in enumerate(reviewer.positions(row[1]))}}
             if step.get("document_review"):
                 report = reviewer.review_task(row[0], row[1])
                 if report["status"] != "verified":

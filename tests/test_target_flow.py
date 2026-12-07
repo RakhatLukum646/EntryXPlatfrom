@@ -11,7 +11,7 @@ from pathlib import Path
 from docx import Document
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from engine import Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG, checks_of, fill
+from engine import add_bank_days, Agents, BUSINESS_TZ, Engine, PROCESS, STEP_CATALOG, STAGES, Store, calendar_date, options_of, step_of, STEP_CATALOG, checks_of, fill
 import carrier
 from pto import Pto
 from appdata import NOISE, card_of, crew_options, feed_of, group_text
@@ -283,7 +283,7 @@ class TargetFlowTests(unittest.TestCase):
         fields.update(overrides or {})
         kinds = options_of(step)[opt].get("upload") or []
         kinds = [kinds] if isinstance(kinds, str) else kinds
-        files = [(f"{k}.pdf", b"%PDF-test", k) for k in kinds]
+        files = [(f"{k}.mp4" if k == "storage_video" else f"{k}.pdf", b"%PDF-test", k) for k in kinds]
         checks = checks_of(step, self.crm.get("opportunities", row[1]) or {})  # человек отмечает все пункты
         result = self.engine.answer(row[0], opt, checks=checks, fields=fields, files=files,
                                     files_dir=Path(self.temp.name) / "files")
@@ -749,7 +749,7 @@ class TargetFlowTests(unittest.TestCase):
         self.crm.update("opportunities", "project1", {"paymentDays": "15", "paymentDue": ""})
         row = self.start("12/1", "NAKLADNYE")
         self.answer(row)
-        expected = (datetime.now(BUSINESS_TZ).date() + timedelta(days=15)).isoformat()
+        expected = add_bank_days(datetime.now(BUSINESS_TZ).date(), 15).isoformat()  # срок в договоре — банковские дни
         self.assertEqual(self.crm.get("opportunities", "project1")["paymentDue"], expected)
 
     def test_moved_date_moves_due_of_open_tasks(self):
@@ -1019,7 +1019,7 @@ class TargetFlowTests(unittest.TestCase):
                     self.answer(row, int(advance) if screen == "1/17" else 0,
                                 {"needCustomerAdvance": "Не нужен"} if screen == "1/1" else None)
                 self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "OPLACHENO")
-                self.assertEqual(len(visited), 79 if advance else 74)
+                self.assertEqual(len(visited), 80 if advance else 75)
                 self.assertEqual(len(self.open_rows()), 0)
                 dropped = self.store.db.execute("select count(*) from task where done=2").fetchone()[0]
                 self.assertEqual(dropped, 0, "the bot closed a task without an answer")
