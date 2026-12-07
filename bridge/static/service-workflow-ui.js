@@ -15,7 +15,7 @@ window.serviceWorkflowUI = {
       host.innerHTML=this.team.map(p=>`<label class="lead-person"><input type="radio" name="assignee_id" value="${esc(p.id)}" required ${selected===p.id?'checked':''}><span class="lead-avatar">${esc(p.full_name?.slice(0,1)||'С')}</span><span><b>${esc(p.full_name)}</b><small>${p.today_visits||0} выездов сегодня в Entryx</small></span><span class="lead-radio" aria-hidden="true"></span></label>`).join('')||'<p>Исполнителей пока нет. Проверьте настройки сервиса.</p>';
     }catch(e){const error=document.getElementById('workflow-error');if(error)error.textContent=e.message;}
   },
-  bubble(body,kind='assistant'){return `<div class="lead-message ${kind}">${kind==='assistant'?'<span class="lead-spark" aria-hidden="true">✦</span>':''}<div class="lead-message-body">${body}</div></div>`;},
+  bubble(body,kind='assistant'){return `<div class="lead-message ${kind}"><div class="lead-message-body">${body}</div></div>`;},
   renderLead(data){
     const r=data.item;current=r;serviceRequestUI.media=data.media||[];
     const v=r.service||{},phase=this.phase(r);
