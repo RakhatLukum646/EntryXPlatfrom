@@ -471,6 +471,7 @@ function showDateWarn(el) {
 }
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
+  const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
   let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
   if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
@@ -480,6 +481,10 @@ function v5HTML(t) {
     : '<span class="hint">В завершённых сделках пока нет бригад с объёмами и ценами. Запишите выбранную бригаду ниже.</span>';
   if (t.docs.length) h += `<div class="doc-list">${t.docs.map(docLink).join("")}</div>`;
   if (t.service) h += ptoHTML(t, wait);
+  if (t.document_review) {
+    const r = t.document_review.result;
+    h += `<div class="fcard"><b>Сверка накладной со спецификацией</b>${r ? `<span class="hint${r.status === "verified" ? "" : " bad"}">${esc(r.status === "verified" ? "Позиции, количества и суммы совпадают. Проверьте результат и подтвердите." : r.message)}</span>${r.status === "verified" ? "" : '<span class="hint">Частичная отгрузка или другое написание — отметьте все пункты и нажмите «Совпадает». Ошибка завода — «Есть ошибка».</span>'}` : '<span class="hint">Нажмите, чтобы проверить позиции, количества и суммы перед подтверждением.</span>'}<button class="btn" data-review="${t.id}"${wait ? " disabled" : ""}>Проверить документы</button></div>`;
+  }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
@@ -496,7 +501,7 @@ function v5HTML(t) {
     // Несколько документов одной кнопкой (договор и спецификация): сначала выбрать каждый, потом отправить.
     for (const o of t.opts.filter(o => o.slots.length)) h += `<div class="doc-list">${o.slots.map(s => {
       const f = (S.slots[t.id] || {})[s.kind], c = (S.chk[t.id] || {})[s.kind];
-      const btn = `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + f.name : s.label)}</button>`;
+      const btn = `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + (Array.isArray(f) ? f.map(x => x.name).join(", ") : f.name) : s.label)}</button>`;
       const sl = c && c.seal, slBad = sl && (sl.status === "failed" || (sl.status === "done" && !sl.ok));
       return btn + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
         + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
@@ -510,7 +515,7 @@ function v5HTML(t) {
     const ready = !onlySlots || t.opts.every(o => o.slots.every(s => (S.slots[t.id] || {})[s.kind] && !(chk[s.kind] || {}).busy));
     if (ready) h += `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить" && !o.slots.length
       ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
-      : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
+      : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait || (o.i === 0 && reviewBlocked) ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
     else if (t.docs.length && t.open) h += `<div class="btns"><a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a></div>`;
     if (up && !up.slots.length) h += '<span class="hint">или перетащите файл в чат</span>';
   }
@@ -568,15 +573,17 @@ async function checkSlot(tid, kind, file) {
   box[kind] = {busy: true}; renderPhone();
   let res;
   try {
-    const x = await readB64(file);
+    const files = await Promise.all((Array.isArray(file) ? file : [file]).map(readB64));
+    const x = files[0];
     const r = await fetch("/api/check", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({agent: S.agent, task_id: tid, kind, name: x.name, data: x.data})});
+      body: JSON.stringify({agent: S.agent, task_id: tid, kind, name: x.name, data: x.data, files})});
     res = await r.json().catch(() => ({}));
-    if (!r.ok) res = {ok: true, message: res.detail || "Не успел проверить файл: проверьте его сами."};
+    if (!r.ok) res = {ok: r.status >= 500, status: "unverified", message: res.detail || "Не успел проверить файл: проверьте его сами."};
   } catch (e) { res = {ok: true, message: "Не успел проверить файл: проверьте его сами."}; }
   if ((S.slots[tid] || {})[kind] !== file) return; // пока проверяли, выбрали другой файл
   box[kind] = res;
   if (res.seal && res.seal.status === "running") pollSeal(tid, kind, file, res.seal.sha, 0);
+  if (res.status === "unverified") res.message += " Проверьте все пункты карточки вручную перед отправкой.";
   if (res.ok === false) delete S.slots[tid][kind];
   const t = S.me && S.me.tasks.find(x => x.id === tid);
   for (const [k, v] of Object.entries(res.prefill || {})) {
@@ -609,7 +616,7 @@ function clickAnswer(t, i) {
     const got = S.slots[t.id] || {}, miss = o.slots.filter(s => !got[s.kind]);
     if (miss.length) { S.err[t.id] = "Выберите файл: " + miss.map(s => "«" + s.label + "»").join(", "); renderPhone(); return; }
     if (o.slots.some(s => ((S.chk[t.id] || {})[s.kind] || {}).busy)) { S.err[t.id] = "Подождите: проверяю файл."; renderPhone(); return; }
-    answer(t, i, o.slots.map(s => Object.assign(got[s.kind], {kind: s.kind}))); return;
+    answer(t, i, o.slots.flatMap(s => (Array.isArray(got[s.kind]) ? got[s.kind] : [got[s.kind]]).map(f => Object.assign(f, {kind: s.kind})))); return;
   }
   if (o.upload) { docTarget = {deal: t.deal_id, task: t.id, opt: i}; const f = $("file"); f.value = ""; f.click(); return; }
   answer(t, i);
@@ -932,6 +939,19 @@ document.addEventListener("click", e => {
   const t = e.target.closest("button, a");
   if (!t) { if (S.pop) { S.pop = false; renderTop(); } return; }
   const ds = t.dataset;
+  if (ds.review) {
+    t.disabled = true; t.textContent = "Проверяю…";
+    (async () => {
+      try {
+        const r = await fetch('/api/document-review', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({agent: S.agent, task_id: ds.review})});
+        const result = await r.json();
+        if (!r.ok) throw Error(result.detail || 'Не удалось проверить документы.');
+        await loadMe();
+      } catch (error) { toast(esc(error.message)); }
+      finally { if (t.isConnected) { t.disabled = false; t.textContent = "Проверить документы"; } }
+    })();
+    return;
+  }
   if (ds.openToday) {
     t.disabled = true;
     (async () => {
@@ -975,7 +995,8 @@ document.addEventListener("click", e => {
   if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
   if (ds.slot) {
     const f = document.createElement("input"); f.type = "file";
-    f.addEventListener("change", () => { if (f.files.length) { (S.slots[ds.slot] = S.slots[ds.slot] || {})[ds.kind] = f.files[0]; delete S.err[ds.slot]; renderPhone(); checkSlot(ds.slot, ds.kind, f.files[0]); } });
+    f.multiple = ds.multiple === "1";
+    f.addEventListener("change", () => { if (f.files.length) { const picked = f.multiple ? Array.from(f.files) : f.files[0]; (S.slots[ds.slot] = S.slots[ds.slot] || {})[ds.kind] = picked; delete S.err[ds.slot]; renderPhone(); checkSlot(ds.slot, ds.kind, picked); } });
 
     f.click(); return;
   }

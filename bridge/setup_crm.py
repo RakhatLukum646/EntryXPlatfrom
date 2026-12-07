@@ -36,6 +36,8 @@ def sync_kanban_columns(crm: Twenty, stage_field_id: str, values: list[str]) -> 
 
 def main() -> None:
     crm = Twenty(os.getenv("TWENTY_URL", "http://localhost:3000"), os.environ["TWENTY_API_KEY"])
+    # Изменение метаданных запускает DDL и обновление кэша Twenty; обычных 30 секунд иногда недостаточно.
+    crm.http.timeout = float(os.getenv("CRM_SETUP_TIMEOUT", "180"))
     opp = next(o for o in crm.objects() if o["nameSingular"] == "opportunity")
     fields = {f["name"]: f for f in opp["fields"]}
 

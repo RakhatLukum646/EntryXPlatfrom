@@ -191,6 +191,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "mail": mail_preview(store, step, deal, row),
         # Готовый текст, который человек копирует и отправляет сам (водителю).
         "message": fill(step.get("message") or "", shown) or "",
+        "document_review": {"result": views.engine.document_reviewer.task_report(row[0], row[1])
+                            if views.engine.document_reviewer else None} if step.get("document_review") else None,
         "draft": "Скачать черновик договора (Word)" if step.get("draft") == "carrier" else "",
         "crew_history": bool(step.get("crew_history")),
         "crews": crew_options(shown, views.crm.list("opportunities")) if step.get("crew_history") else [],
@@ -198,7 +200,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
                   # Несколько документов одной кнопкой: у каждого своя кнопка выбора файла в карточке.
                   # `slot: true` — один документ тоже своей кнопкой выбора («Счёт на аванс» рядом с ответом завода).
-                  "slots": [{"kind": k, "label": DOC_TYPES.get(k, k)} for k in upload_kinds(o)]
+                  "slots": [{"kind": k, "label": DOC_TYPES.get(k, k), "multiple": bool(o.get("multi_files"))} for k in upload_kinds(o)]
                   if len(upload_kinds(o)) > 1 or o.get("slot") else [],
                   "mail": bool(o.get("mail")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),

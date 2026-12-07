@@ -138,7 +138,7 @@ def main() -> None:
     workflows = {a["name"]: a["id"] for a in apps if a["mode"] == "workflow"}
     # Воркфлоу моста: разбор документа (код) и «подпись и печать» (модель смотрит на файл).
     for key, file in (("doc_reader", "doc-reader.yml"), ("doc_seal", "doc-seal.yml"),
-                      ("doc_truck", "doc-truck.yml")):
+                      ("doc_truck", "doc-truck.yml"), ("doc_delivery", "doc-delivery.yml")):
         if (ROOT / "dify-apps" / file).exists():
             _, tokens[key] = ensure_app(c, ROOT / "dify-apps" / file, workflows, overwrite)
     write_bridge_keys(tokens)

@@ -323,6 +323,11 @@ class ChatViews:
             title = f"**{step.get('title') or clean_title(item[4].get('title'))}** ({deal.get('name') or 'сделка'})"
             return f"{retry}\nКарточка {title} не изменилась.\n\n{self.card_link(agent, row)}"
         draft = {**self.engine.store.draft(row[0]), **found}
+        from engine import validate_schedule
+        try:
+            validate_schedule(deal, draft)
+        except ValueError as exc:
+            return f"Не записал даты: {exc}\n\n{self.card_link(agent, row)}"
         labels = {f["key"]: f for f in step["fields"]}
         got = "; ".join(f"{labels[k]['label']} — {show(labels[k], v)}" for k, v in found.items())
         title = f"**{step.get('title') or clean_title(item[4].get('title'))}** ({deal.get('name') or 'сделка'})"

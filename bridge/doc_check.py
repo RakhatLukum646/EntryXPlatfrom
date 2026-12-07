@@ -571,6 +571,12 @@ class TruckClient(SealClient):
     ENV, OUTPUT = "DIFY_KEY_DOC_TRUCK", "truck"
 
 
+class DeliveryClient(SealClient):
+    """Сам файл доверенности/погрузочных документов; отдельный сценарий Dify."""
+
+    ENV, OUTPUT = "DIFY_KEY_DOC_DELIVERY", "delivery"
+
+
 class Checker:
     """Проверка через doc-reader с кэшем по содержимому файла (таблица doc_check в базе моста).
     Подпись и печать договора — фоном через doc-seal (модель отвечает десятки секунд): таблица doc_seal."""

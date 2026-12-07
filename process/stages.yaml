@@ -96,6 +96,12 @@ fields:
   fadvDays: "Утверждение аванса: напомнить через, дней"
   factoryAdvanceRemindOn: "Напомнить об утверждении аванса"
   customerAdvanceSum: "Аванс заказчика, сумма"
+  customerContractSum: "Сумма договора с заказчиком"
+  customerContractPrice: "Цена двери по договору"
+  shipmentCustomerInvoiceNumber: "Счёт заказчику после отгрузки: номер"
+  shipmentCustomerInvoiceSum: "Счёт заказчику после отгрузки: сумма"
+  waybillNumber: "Номер накладной завода"
+  waybillSum: "Сумма накладной завода"
   factoryEmail: "Почта завода"
   launchRemindDays: "Напомнить заводу через, дней"
   launchRemindOn: "Напомнить заводу о запуске"
@@ -139,6 +145,7 @@ doc_types:
   factory_invoice: "Счёт завода на аванс"
   factory_payment: "Платёжка: аванс заводу"
   customer_invoice: "Счёт на аванс заказчику"
+  shipment_customer_invoice: "Счёт заказчику после отгрузки"
   customer_advance_payment: "Платёжка: аванс заказчика"
   mont_contract: "Договор на монтаж"
   mont_contract_signed: "Договор на монтаж, подписанный заказчиком"
@@ -190,7 +197,7 @@ phases:
   - {name: "Закрытие", stages: [NAKLADNYE, OZHIDAET_OPLATU, OPLACHENO]}
 
 # Суммы: в текстах бота и карточках — «2 400 000», в сделке хранится число.
-money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum]
+money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum, customerContractSum, customerContractPrice, shipmentCustomerInvoiceSum, waybillSum]
 
 # Дорога от завода до объекта, дней (эталон ЖК «Атлант»: отгрузка 16-го, приёмка 23-го). Пока дату доставки
 # не вписали на границе, срок поставки на объект бот считает от готовности.
@@ -597,10 +604,20 @@ stages:
             salesSigned: true
           group: 'Продажи завершены: подписанные документы переданы Юлии'
         spawn:
-        - role: manager
+        - id: П7/аванс
+          role: manager
           card: 1б
           when: needCustomerAdvance
-          task: Выставить счёт на аванс по договору, отправить снабженцу, вписать срок оплаты.
+          blocking: false
+          head: Шаг 1 · Запуск
+          title: Выставить счёт на аванс заказчику
+          ask: '{deal}: Данил, выставь заказчику счёт на аванс по договору, отправь снабженцу и загрузи счёт сюда.'
+          docs: [contract]
+          fields:
+          - {key: customerAdvanceSum, label: Сумма аванса, type: number, min: 1, required: false}
+          - {key: customerAdvanceDue, label: Аванс оплатить до, type: date, required: false}
+          options:
+          - {label: Загрузить счёт, upload: customer_invoice, slot: true, save: true, reply: Счёт на аванс в сделке.}
           rules:
           - 'Сверка аванс не ждёт: аванс держит только переход в «Подпись и запуск»'
   - key: DOGOVOR
@@ -1277,6 +1294,7 @@ stages:
           options:
           - label: Загрузить
             upload: driver_poa
+            slot: true
             reply: Принято.
           checks:
           - Печать и подпись
@@ -1470,6 +1488,8 @@ stages:
           options:
           - label: Полный комплект
             upload: factory_scans
+            slot: true
+            multi_files: true
             reply: Принято.
             group: Выехала машина
           - label: Без счёт-фактуры
@@ -1490,6 +1510,7 @@ stages:
         - role: yulia
           card: '5'
           id: 5/10
+          document_review: invoice_spec
           head: Шаг 5 · Погрузка
           title: Сверить накладную со спецификацией
           ask: '{deal}: Юль, сверь накладную завода со спецификацией: позиции, количество, сумма.'
@@ -1504,6 +1525,10 @@ stages:
           docs:
           - factory_scans
           - spec_final
+          checks:
+          - Позиции накладной сверены со спецификацией
+          - Количество по каждой позиции проверено
+          - Суммы по позициям и итог проверены
         - role: yulia
           card: '5'
           id: 5/18
@@ -1571,12 +1596,19 @@ stages:
           id: 7/3
           head: Шаг 7 · СНТ
           title: Оформить и подписать СНТ
-          ask: '{deal}: Анар, заполни СНТ по накладной завода и подпиши ЭЦП до прохода границы.'
+          autofill: shipment_facts
+          ask: '{deal}: Анар, оформи СНТ до прохода границы, подпиши вне приложения и впиши номер. Здесь фиксируется подтверждение подписи.'
           options:
-          - label: Подписано
+          - label: Подписала СНТ — записать номер
             sign: snt
+            save: true
+            set: {sntIssued: true}
             reply: Записал.
+            group: 'СНТ выставлена: {sntNumber}'
           blocking: false
+          fields:
+          - {key: sntNumber, label: Номер СНТ, type: text}
+          docs: [factory_scans]
           signers:
           - anara
           info:
@@ -1586,24 +1618,11 @@ stages:
             value: '{truckNumber}'
           - label: Получатель
             value: '{ourCompanyName}'
-        - role: anara
-          card: '7'
-          id: 7/4
-          head: Шаг 7 · СНТ
-          title: Внести номер СНТ
-          ask: '{deal}: Анар, впиши номер выставленной СНТ.'
-          options:
-          - label: СНТ выставлена
-            save: true
-            set:
-              sntIssued: true
-            reply: Записал.
-            group: 'СНТ выставлена: {sntNumber}'
-          blocking: false
-          fields:
-          - key: sntNumber
-            label: Номер СНТ
-            type: text
+          - {label: Водитель, value: '{driverName}'}
+          - {label: Телефон водителя, value: '{driverPhone}'}
+          - {label: Пункт пропуска, value: '{borderPoint|Уточните у Руслана до оформления СНТ}'}
+          - {label: Номер накладной, value: '{waybillNumber|Проверьте в накладной завода}'}
+          - {label: Сумма накладной, value: '{waybillSum|Проверьте в накладной завода}'}
     - []
   - key: V_PUTI
     label: В пути
@@ -1626,35 +1645,61 @@ stages:
       - role: manager
         card: '6.1'
         id: 6.1/1
+        autofill: customer_contract
         head: Шаг 6.1 · Счёт и доверенность заказчика
         title: Выставить счёт заказчику и запросить доверенность
         ask: '{deal}: Данил, машина выехала. Выставь в 1С счёт по накладной завода и цене договора, отправь заказчику и попроси доверенность на
           получение.'
         options:
         - label: Отправлено
+          upload: shipment_customer_invoice
+          slot: true
+          save: true
           reply: Отмечено.
+        fields:
+        - {key: shipmentCustomerInvoiceNumber, label: Номер счёта заказчику, type: text}
+        - {key: shipmentCustomerInvoiceSum, label: Сумма счёта заказчику, type: number, min: 0.01}
+        checks: [Это счёт заказчику после отгрузки, Сумма и получатель проверены]
+        info:
+        - {label: Сумма договора, value: '{customerContractSum|Не распознана — откройте договор}'}
+        - {label: Цена двери по договору, value: '{customerContractPrice|Проверьте цены позиций в договоре/спецификации}'}
+        - {label: Накладная завода, value: '{waybillNumber|Проверьте в файле}'}
+        - {label: Сумма накладной, value: '{waybillSum|Проверьте в файле}'}
         type: letter
         docs:
         - factory_scans
+        - contract
+        - spec
         chain:
         - role: manager
           card: '6.1'
           id: 6.1/2
+          due_field: readyDate
+          due_offset: 0
+          remind_before: readyDate
           head: Шаг 6.1 · Счёт и доверенность заказчика
           title: Загрузить доверенность заказчика
           ask: '{deal}: Данил, когда заказчик пришлёт доверенность — проверь и загрузи.'
           options:
           - label: Загрузить
             upload: customer_poa
+            slot: true
             reply: Принято.
+            group: Доверенность заказчика получена
           - label: С ошибкой
             reason: true
             keep: true
             then: poa_fix
           - label: Не прислал
-            reason: true
             keep: true
-            then: poa_remind
+            snooze: 1
+            reply: Напомню завтра. Доверенность нужна до разгрузки.
+            group: Доверенность заказчика ещё не получена — напомним завтра
+          info:
+          - {label: Счёт заказчику, value: '{shipmentCustomerInvoiceNumber}'}
+          - {label: Сумма счёта, value: '{shipmentCustomerInvoiceSum}'}
+          - {label: Доставка на объект, value: '{readyDate}'}
+          docs: [shipment_customer_invoice]
           checks:
           - Сумма не меньше счёта
           - На наше юрлицо
@@ -2062,6 +2107,10 @@ stages:
           save: true
           reply: Отмечено.
         type: letter
+        docs: [shipment_customer_invoice, contract]
+        info:
+        - {label: Счёт заказчику, value: '{shipmentCustomerInvoiceNumber}'}
+        - {label: Сумма счёта, value: '{shipmentCustomerInvoiceSum}'}
         fields:
         - key: paymentDue
           label: Оплата до

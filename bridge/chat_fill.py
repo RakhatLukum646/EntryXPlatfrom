@@ -42,6 +42,9 @@ def clauses(text: str) -> list[str]:
 
 def about(clause: str, f: dict) -> bool:
     low = clause.lower()
+    date_words = {"borderDate": r"границ", "readyDate": r"достав|прибыт", "productionDue": r"погруз|готовност|изготовлен"}
+    if f.get("key") in date_words and re.search(date_words[f["key"]], low):
+        return True
     return any(s in low for s in stems(f["label"])[:1]) or any(
         c.lower()[:5] in low for c in f.get("choices") or [] if not NEG.match(c))
 

@@ -139,6 +139,30 @@ def haul_delivery_date(deal: dict) -> str:
     return day
 
 
+def validate_schedule(deal: dict, changes: dict) -> None:
+    """Проверяем связанные даты до записи в CRM, в том числе при вводе из чата."""
+    keys = {"productionDue", "borderDate", "readyDate"}
+    changed = keys.intersection(k for k, v in changes.items() if str(v or "").strip())
+    if not changed:
+        return
+    values = {**deal, **changes}
+    dates = {}
+    for key in keys:
+        if values.get(key):
+            try:
+                dates[key] = calendar_date(str(values[key]).split(",")[0].strip())
+            except ValueError:
+                if key in changed:
+                    raise
+    for earlier, later, message in (
+        ("productionDue", "borderDate", "Дата прохода границы не может быть раньше погрузки"),
+        ("borderDate", "readyDate", "Дата доставки не может быть раньше прохода границы"),
+        ("productionDue", "readyDate", "Дата доставки не может быть раньше погрузки"),
+    ):
+        if changed.intersection((earlier, later)) and earlier in dates and later in dates and dates[later] < dates[earlier]:
+            raise ValueError(f"{message}: {dates[earlier]} → {dates[later]}. Проверьте обе даты.")
+
+
 def next_weekday(weekday: int, after):
     """Ближайший такой день недели строго после `after`: в день запуска статус не спрашиваем."""
     return after + timedelta(days=(weekday - after.weekday() - 1) % 7 + 1)
@@ -526,6 +550,7 @@ class Engine:
     registry = None  # реестр платежей (registry.Registry), кнопка с `registry: true`
     doc_text = None  # (сделка, вид документа) → прочитанный текст (подключает приложение)
     doc_model = None  # (сделка, вид документа) → что модель прочитала на фото или в pdf (подключает приложение)
+    document_reviewer = None  # документы поставки: извлечение, сверка и проверка перед сохранением
 
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
@@ -968,18 +993,29 @@ class Engine:
                 # Запрос статуса раньше держал этап сам; теперь этап держит дата (`leave_on`).
                 self.store.db.execute("update task set blocking=0 where id=?", (task_id,))
                 refreshed += 1
-            if (role, card, stage_key) == ("manager", "1б", "DOGOVOR") and not step.get("branch") and step.get("blocking", True):
+            if role == "manager" and card == "1б" and stage_key in ("DOGOVOR", "SALES_SIGN") and not step.get("branch") and step.get("blocking", True):
                 # Счёт на аванс раньше держал договор, и «Сверка» ждала его: открытые задачи делаем параллельными.
                 step = {**step, "blocking": False}
                 self.store.db.execute("update task set blocking=0, spec=? where id=?",
                                       (json.dumps(step, ensure_ascii=False), task_id))
                 refreshed += 1
-            if (role, card, stage_key) == ("manager", "1б", "DOGOVOR") and not step.get("branch") and not step.get("id"):
+            if role == "manager" and card == "1б" and stage_key in ("DOGOVOR", "SALES_SIGN") and not step.get("branch") and not step.get("id"):
                 # Счёт на аванс заказчику был карточкой без файла: открытые задачи — на новую, с обязательным счётом.
-                step = {**STEP_CATALOG["1/1б"], "blocking": False}
+                step = {**STEP_CATALOG["П7/аванс" if stage_key == "SALES_SIGN" else "1/1б"], "blocking": False}
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(step, ensure_ascii=False), task_id))
                 refreshed += 1
-            current = STEP_CATALOG.get("5/2" if step.get("id") == "5/3" else step.get("id"))
+            if step.get("id") == "7/4" and not step.get("branch"):
+                # Старый отдельный ввод номера заменён объединённой карточкой. При двух открытых оставляем одну.
+                sibling = any(other[1] == deal_id and other[0] != task_id and
+                              json.loads(other[7] or "{}").get("id") == "7/3" for other in rows)
+                if sibling:
+                    self.crm.update("tasks", task_id, {"status": "DONE"})
+                    self.store.mark_done(task_id)
+                    self.store.log(deal_id, "info", "Ввод номера СНТ перенесён в открытую карточку подписи СНТ")
+                    refreshed += 1
+                    continue
+            alias = {"5/3": "5/2", "7/4": "7/3"}
+            current = STEP_CATALOG.get(alias.get(step.get("id"), step.get("id")))
             if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
                 current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due', '_remind') if step.get(k)}}
             if current and current != step and not step.get("branch"):
@@ -1112,6 +1148,19 @@ class Engine:
             return {"productionDue": ready} if ready and not deal.get("productionDue") else {}
         if step.get("autofill") == "mont_summary":
             return doc_check.contract_summary(self.doc_text(deal.get("id"), "mont_contract") if self.doc_text else "")
+        if step.get("autofill") in ("customer_contract", "shipment_facts"):
+            import delivery_docs
+            text = self.doc_text(deal.get("id"), "contract") if self.doc_text else ""
+            out = delivery_docs.contract_values(text)
+            loaded = self.doc_text(deal.get("id"), "factory_scans") if self.doc_text else ""
+            bill = delivery_docs.Reviewer.waybill({"text": loaded})
+            if bill:
+                if bill.get("number"):
+                    out["waybillNumber"] = bill["number"]
+                value = delivery_docs.total("", bill)
+                if value is not None:
+                    out["waybillSum"] = str(value)
+            return {k: v for k, v in out.items() if v and not deal.get(k)}
         if step.get("autofill") == "doors":
             doors = deal.get("doorsCount") or self.found(deal).get("doorsCount")
             return {k: str(doors) for k in ("brigadeVolume", "doorsCount") if doors and not deal.get(k)}
@@ -1238,6 +1287,15 @@ class Engine:
             from sales import sales_fields
             stored = sales_fields(step, opt, deal, stored, datetime.now(BUSINESS_TZ).date())
 
+        if opt.get("save"):
+            validate_schedule(deal, stored)
+
+        review = self.document_reviewer.validate(step, opt, {**deal, **stored}, files, checks, task_id) if self.document_reviewer else {}
+        extracted = {k: v for k, v in review.get("prefill", {}).items() if k in PROCESS["fields"] and k not in stored}
+        # Повторная загрузка счёта обновляет его реквизиты; старый авансовый счёт остаётся отдельным видом.
+        stored.update(extracted)
+        shown.update(extracted)
+
         if len(kinds) > 1:
             saved = []
             for kind in kinds:
@@ -1252,7 +1310,7 @@ class Engine:
                 saved += self.save_files(deal_id, task_id, "truck_data",
                                          [("Данные из документов перевозчика.txt", carrier.data_file(read))],
                                          role, files_dir, public_url)
-        if values and opt.get("save"):
+        if (values and opt.get("save")) or extracted:
             self.crm.update("opportunities", deal_id, stored)
             deal = {**deal, **stored}
         self.store.set_draft(task_id, None)
@@ -1333,6 +1391,8 @@ class Engine:
             reply = f"Записал. Задача — {PROCESS['roles'][br['role']]['person']}: {br['task'].split('.')[0]}."
         data = {"checks": checks, "fields": {k: v for k, v in shown.items() if opt.get("save")},
                 "files": saved, "sign": opt.get("sign"), "reason": reason or "", "pri": idx == 0}
+        if review.get("reports"):
+            data["document_review"] = review["reports"]
         if posted:  # лента группы берёт файлы и поля из этого ответа, а не из сегодняшней сделки
             data["posted"] = posted
             data["snapshot"] = {k: deal[k] for k in ["name", *PROCESS["fields"]] if deal.get(k)}
@@ -1557,6 +1617,12 @@ class Engine:
         """«Напомнить завтра»: карточка остаётся открытой. Дальний срок не сокращаем, а только напоминаем;
         если срок раньше напоминания, переносим его на день напоминания."""
         day = (datetime.now(BUSINESS_TZ).date() + timedelta(days=days)).isoformat()
+        if step.get("remind_before") and deal.get(step["remind_before"]):
+            try:
+                deadline = calendar_date(str(deal[step["remind_before"]]))
+                day = max(datetime.now(BUSINESS_TZ).date().isoformat(), min(day, deadline))
+            except ValueError:
+                pass
         current = self.store.db.execute("select due from task where id=?", (task_id,)).fetchone()[0]
         if current and current[:10] > day:
             with self.store.lock:

@@ -366,7 +366,7 @@ class TargetFlowTests(unittest.TestCase):
 
     def test_logistics_request_is_filled_from_the_deal(self):
         self.crm.update("opportunities", "project1", {"doorsCount": "200", "techDoors": True,
-                                                      "objectAddress": "Астана, Туран 55"})
+                                                      "objectAddress": "Астана, Туран 55", "borderDate": "", "readyDate": ""})
         texts = {"factory_invoice": "Счёт на оплату № 1656 от 01.12.2026", "spec_final": "Заказ № ENX-300"}
         self.engine.doc_text = lambda deal_id, kind: texts.get(kind, "")
         row = self.start("3/1", stage="PODGOTOVKA", wave=1)
@@ -876,6 +876,7 @@ class TargetFlowTests(unittest.TestCase):
         self.assertIsNotNone(self.find("2.1/9"))
 
     def test_shifted_term_takes_the_new_date_from_the_status_card(self):
+        self.crm.update("opportunities", "project1", {"borderDate": "", "readyDate": ""})
         self.start("2/2")
         self.press("2/2", "Срок сдвигается", reason="нет металла", fields={"productionDue": "2099-05-20"})
         self.assertEqual(self.crm.get("opportunities", "project1")["productionDue"], "2099-05-20")
@@ -1011,14 +1012,15 @@ class TargetFlowTests(unittest.TestCase):
                     self.answer(row, int(advance) if screen == "1/17" else 0,
                                 {"needCustomerAdvance": "Не нужен"} if screen == "1/1" else None)
                 self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "OPLACHENO")
-                self.assertEqual(len(visited), 81 if advance else 76)
+                self.assertEqual(len(visited), 80 if advance else 75)
                 self.assertEqual(len(self.open_rows()), 0)
                 dropped = self.store.db.execute("select count(*) from task where done=2").fetchone()[0]
                 self.assertEqual(dropped, 0, "the bot closed a task without an answer")
                 self.assertTrue(self.crm.files)
                 self.assertEqual(self.crm.get("opportunities", "project1")["sntNumber"], "Значение")
                 self.assertEqual(self.crm.get("opportunities", "project1")["order1c"], "Значение")
-                for first, second in [("5/5", "5/8"), ("5/9", "5/10"), ("5/18", "5/19"), ("7/3", "7/4"), ("11/9", "11/4")]:
+                self.assertNotIn("7/4", visited)
+                for first, second in [("5/5", "5/8"), ("5/9", "5/10"), ("5/18", "5/19"), ("11/9", "11/4")]:
                     self.assertLess(visited.index(first), visited.index(second))
 
     def test_sverka_does_not_wait_for_customer_advance_invoice(self):

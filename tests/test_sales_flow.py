@@ -88,6 +88,24 @@ class SalesFlowTests(unittest.TestCase):
         self.assertFalse(self.crm.get('opportunities', 'sale')['salesMarginApproved'])
         self.assertIsNotNone(self.row('П4/2'))
 
+    def test_old_customer_invoice_after_sales_is_upgraded_without_blocking_purchasing(self):
+        self.to_sign()
+        for screen in ('П7/1', 'П7/2', 'П7/3', 'П7/4', 'П7/5'):
+            self.finish(screen)
+        self.finish('П7/6', {'needCustomerAdvance': 'Нужен'})
+        row = self.row('П7/аванс')
+        self.assertEqual(self.crm.get('opportunities', 'sale')['stage'], 'SVERKA')
+        import json
+        legacy = {'role': 'manager', 'card': '1б', 'when': 'needCustomerAdvance',
+                  'task': 'Выставить счёт на аванс', 'blocking': True}
+        self.store.db.execute('update task set spec=?, blocking=1 where id=?', (json.dumps(legacy), row[0]))
+        self.engine.upgrade()
+        refreshed = self.store.task_row(row[0])
+        self.assertEqual(step_of(refreshed)['id'], 'П7/аванс')
+        self.assertFalse(refreshed[6])
+        with self.assertRaisesRegex(ValueError, 'Загрузите файл'):
+            self.engine.answer(row[0], 0)
+
     def test_missing_tz_cannot_close_qualification(self):
         self.finish('П1/1')
         with self.assertRaises(ValueError):

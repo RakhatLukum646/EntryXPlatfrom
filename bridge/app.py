@@ -51,8 +51,10 @@ from mailer import Mailer  # noqa: E402
 from registry import Registry  # noqa: E402
 import webchat  # noqa: E402
 import chat_docs  # noqa: E402
+import delivery_docs  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # URL загрузки Twenty содержит временный токен доступа.
 log = logging.getLogger("entryx.bridge")
 
 crm = Twenty(os.getenv("TWENTY_URL", "http://localhost:3000"), os.environ["TWENTY_API_KEY"])
@@ -503,6 +505,8 @@ async def answer_api(request: Request) -> dict:
     if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
         raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
     files = []
+    if len(body.get("files") or []) > 20:
+        raise HTTPException(400, "Выберите не больше 20 файлов.")
     for f in body.get("files") or []:
         data = base64.b64decode(f.get("data") or "")
         if len(data) > MAX_FILE:
@@ -512,6 +516,13 @@ async def answer_api(request: Request) -> dict:
     def run() -> dict:
         verify_files(row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
         verify_seal(row, int(body.get("opt") or 0), files, body.get("checks") or [])
+        step = step_of(row) or {}
+        opts = options_of(step)
+        idx = int(body.get("opt") or 0)
+        if 0 <= idx < len(opts):
+            # Медленное распознавание до замка; engine.answer повторно сверяет факты с актуальной сделкой.
+            reviewer.validate(step, opts[idx], {**(crm.get("opportunities", row[1]) or {}), **(body.get("fields") or {})},
+                              files, body.get("checks") or [], task_id)
         with lock:
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
@@ -608,6 +619,28 @@ async def check_api(request: Request) -> dict:
     row = engine.store.task_row(task_id)
     if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
         raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    def supplied():
+        items = body.get("files") or [{"name": body.get("name"), "data": body.get("data")}]
+        if not isinstance(items, list) or not 1 <= len(items) <= 20:
+            raise HTTPException(400, "Выберите от 1 до 20 файлов.")
+        files = []
+        for item in items:
+            try:
+                raw = base64.b64decode(item.get("data") or "", validate=True)
+            except (ValueError, AttributeError) as exc:
+                raise HTTPException(400, "Файл передан с ошибкой.") from exc
+            if len(raw) > MAX_FILE:
+                raise HTTPException(413, "Файл больше 25 МБ.")
+            files.append((item.get("name") or "file", raw))
+        return files
+    files = supplied()
+    if body.get("kind") in delivery_docs.SLOTS:
+        deal = await run_in_threadpool(crm.get, "opportunities", row[1])
+        def review():
+            reads = [reviewer.read(name, data) for name, data in files]
+            read = reviewer.bundle(reads) if body["kind"] == "factory_scans" else reads[0]
+            return reviewer.file_review(body["kind"], read, deal or {})
+        return await run_in_threadpool(review)
     try:
         data = base64.b64decode(body.get("data") or "", validate=True)
     except ValueError as exc:
@@ -624,6 +657,22 @@ async def check_api(request: Request) -> dict:
         log.warning("doc check %s: %s", body.get("name"), exc)
         return {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [],
                 "message": "Не успел проверить файл: проверьте его сами."}
+
+
+@app.post("/api/document-review")
+async def document_review_api(request: Request) -> dict:
+    body = await request.json()
+    agent, task_id = body.get("agent") or "", body.get("task_id") or ""
+    check_agent(request, agent)
+    row = engine.store.task_row(task_id)
+    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    if (step_of(row) or {}).get("document_review") != "invoice_spec":
+        raise HTTPException(400, "На этом шаге сверка документов не предусмотрена.")
+    try:
+        return await run_in_threadpool(reviewer.review_task, task_id, row[1])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/carrier-draft")
@@ -759,6 +808,8 @@ pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
 reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())
 checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env(),
                             doc_check.TruckClient.from_env())
+reviewer = engine.document_reviewer = delivery_docs.Reviewer(engine.store, FILES_DIR, doc_reader.Vision.from_env(),
+                                                           doc_check.DeliveryClient.from_env())
 
 
 def doc_text(deal_id: str, kind: str) -> str:
@@ -768,6 +819,8 @@ def doc_text(deal_id: str, kind: str) -> str:
         path = next((FILES_DIR / deal_id).glob(f"{doc['id']}_*"), None)
         if path and (hit := checker.cached(path.read_bytes())):
             return hit.get("text") or ""
+        if (read := reader.result(doc["id"])) and read.get("status") == "done" and read.get("text"):
+            return read["text"]
     return ""
 
 
