@@ -13,7 +13,8 @@ import doc_table
 
 LABELS = {"waybill": "накладная", "vat_invoice": "счёт-фактура", "cmr": "CMR", "hardware": "ведомость"}
 HEADERS = {
-    "waybill": r"(?:товарн[а-я]*\s+накладн[а-я]*|накладная\s+(?:№|на\s+отпуск)|накладная\s*$)",
+    # «Товарная накладная, № 2126» с запятой — ссылка из счёта-фактуры, а не сама накладная.
+    "waybill": r"(?:товарн[а-я]*\s+накладн[а-я]*(?![а-я])(?!\s*,\s*№)|накладная\s+(?:№|на\s+отпуск)|накладная\s*$)",
     "vat_invoice": r"сч[её]т[ -]фактур[а-я]*",
     "cmr": r"\bCMR\b|международн[а-я]*\s+(?:товарно[ -])?транспортн[а-я]*\s+накладн[а-я]*",
     "hardware": r"ведомост[а-я]*\s*(?:фурнитур[а-я]*|комплект[а-я]*|№|$)",
@@ -40,26 +41,45 @@ def word_forms(word):
         return re.escape(word[:-1]) + r"(?:ь|я|ю|ем|е|и)"
     if len(word) > 2 and word.endswith(("а", "я")):
         return re.escape(word[:-1]) + r"(?:а|я|ы|и|е|у|ю|ой|ей)"
-    return re.escape(word) + r"(?:а|у|ом|ым|е|ой)?"
+    return re.escape(word) + r"(?:а|у|ом|ем|ым|е|ой)?"
+
+
+PATRONYMIC = r"\w{2,}(?:ич(?:а|у|ем|е)?|(?:в|ч)(?:на|ны|не|ну|ной))|\w+(?:улы|уулу|кызы|оглы)"
 
 
 def person_match(text, name):
     """«yes» — это тот человек, «maybe» — совпала только часть имени, «no» — его в тексте нет."""
     words, hay = norm(name).split(), norm(text)
 
-    def found(pattern):
-        return bool(re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", hay))
+    def mentions(pattern, where=None):
+        return list(re.finditer(r"(?<!\w)(?:" + pattern + r")(?!\w)", hay if where is None else where))
 
     if not words:
         return "no"
     surname = word_forms(words[0])
     if len(words) > 1:
         first, initial = word_forms(words[1]), re.escape(words[1][0])
-        if len(words[1]) > 1 and (found(surname + " " + first) or found(first + r"(?: \w+)? " + surname)):
+        given = []  # отчество или второй инициал при каждом упоминании человека
+        if len(words[1]) > 1:
+            for pattern in (surname + " " + first + r"(?: (" + PATRONYMIC + r"))?",
+                            first + r"(?: (" + PATRONYMIC + r"))? " + surname):
+                given += [m[1] for m in mentions(pattern)]
+        # Инициалы ищем в тексте с точками, иначе предлог после «Иванов И.» выглядит вторым инициалом.
+        raw = str(text).lower().replace("ё", "е")
+        # Второй инициал: слитно («И.П») или через пробел с точкой и с большой буквы («И. П.», но не «И. г.»).
+        second = r"(?:([а-яa-z])(?![а-яa-z])\.?|\s+([а-яa-z])\.)?"
+        given += [m[1] or (m[2] if m[2] and str(text)[m.start(2)].isupper() else None)
+                  for m in mentions(surname + r"\s+" + initial + r"(?![\w])\.?" + second, raw)]
+        given += [m[1] for m in mentions(initial + r"\.\s*(?:([а-яa-z])\.\s*)?" + surname, raw)]
+        patronymic = words[2] if len(words) > 2 else ""
+        said = [g for g in given if g and patronymic]
+        if any(g == patronymic[0] if len(g) == 1 else re.fullmatch(word_forms(patronymic), g) for g in said):
             return "yes"
-        if found(surname + " " + initial) or found(initial + r"(?: \w)? " + surname):
+        if said:
+            return "no"  # тёзка с другим отчеством — другой человек
+        if given:
             return "yes"
-    return "maybe" if found(surname) else "no"
+    return "maybe" if mentions(surname) else "no"
 
 
 def company_key(name):
@@ -91,17 +111,35 @@ def total(text, summary):
     return doc_table.number(matches[-1].strip()) if matches else None
 
 
-def sections(text):
+def split(text):
+    """Части файла по заголовкам, по порядку: [(вид документа, текст)]."""
     hits = sorted((m.start(), k) for k, p in HEADERS.items()
                   for m in re.finditer(r"^[ \t|]*(?:" + p + r")", text, re.I | re.M))
     # «Международная транспортная накладная CMR» — один документ.
     hits = [(pos, k) for pos, k in hits if not (k == "waybill" and any(
         other == "cmr" and abs(start - pos) < 100 for start, other in hits))]
+    return [(kind, text[pos:hits[i + 1][0] if i + 1 < len(hits) else len(text)]) for i, (pos, kind) in enumerate(hits)]
+
+
+def sections(text):
     out = {}
-    for i, (pos, kind) in enumerate(hits):
-        end = hits[i + 1][0] if i + 1 < len(hits) else len(text)
-        out.setdefault(kind, []).append(text[pos:end])
+    for kind, piece in split(text):
+        out.setdefault(kind, []).append(piece)
     return {k: "\n".join(v) for k, v in out.items()}
+
+
+def waybill_tables(text):
+    """Каждая таблица позиций из накладных файла: в одном PDF или Word накладных бывает несколько."""
+    out, number = [], None
+    for kind, piece in split(text):
+        if kind != "waybill":
+            continue
+        number = doc_table.meta(piece)["number"] or number
+        for rows in doc_table.tables(piece):
+            found = json.loads(doc_table.main("\n".join("| " + " | ".join(row) + " |" for row in rows))["summary"])
+            if found["items"]:
+                out.append({**found, "number": number, "date": None, "parties": []})
+    return out
 
 
 def poa(text, summary, deal, kind, model=None, today=None):
@@ -232,18 +270,20 @@ def compare(invoice, specification):
 def extract(name, data, vision=None):
     """Локальное чтение исходного файла; сканы — только через настроенный OCR."""
     ext = name.rsplit(".", 1)[-1].lower()
+    unread = 0  # страницы-картинки без текста внутри обычного PDF
     if ext == "pdf":
         import fitz
         with fitz.open(stream=data, filetype="pdf") as pdf:
             pages = []
             for page in pdf:
                 text = page.get_text()
+                unread += bool(len(text.strip()) < 20 and page.get_images())
                 for table in page.find_tables().tables:
                     text += "\n" + "\n".join("| " + " | ".join(str(c or "").replace("\n", " ") for c in row) + " |" for row in table.extract())
                 pages.append(text)
             text = "\n".join(pages)
         if len(text.strip()) < 200 and vision:
-            text = vision.ocr(name, data)
+            text, unread = vision.ocr(name, data), 0
     elif ext == "docx":
         from docx import Document
         from docx.table import Table
@@ -264,7 +304,7 @@ def extract(name, data, vision=None):
         text = data.decode("utf-8-sig")
     else:
         text = ""
-    return {"text": text, "summary": json.loads(doc_table.main(text, ext)["summary"])}
+    return {"text": text, "summary": json.loads(doc_table.main(text, ext)["summary"]), "unread": unread}
 
 
 class Reviewer:
@@ -309,6 +349,8 @@ class Reviewer:
         if not out["text"].strip() and docs:
             out = {"text": "\n".join(str(d.get("text") or "") for d in docs), "summary": {}}
         out.update(model=model, documents=docs)
+        if docs:
+            out["unread"] = 0  # модель смотрела на весь файл
         out["summary"] = out["summary"] or json.loads(doc_table.main(out["text"])["summary"])
         specs = [d for d in docs if d.get("type") == "specification"]
         if not out["summary"].get("items") and len(specs) == 1:
@@ -361,6 +403,11 @@ class Reviewer:
         return summary
 
     @staticmethod
+    def unreadable(read):
+        """Сколько файлов набора не прочитано хотя бы частично: там может быть что угодно, в том числе накладная."""
+        return sum(1 for p in read.get("parts") or [read] if not p["text"].strip() or p.get("unread"))
+
+    @staticmethod
     def merge(bills):
         """Одна машина — часто несколько накладных (2125 и 2126): сверяем их вместе, повтор файла не считаем."""
         bills = list({json.dumps(b, sort_keys=True, ensure_ascii=False): b for b in bills}.values())
@@ -389,6 +436,8 @@ class Reviewer:
                 candidates.append(Reviewer.model_table(doc))
         if candidates:
             return Reviewer.merge(candidates)
+        if len(tables := waybill_tables(read.get("text") or "")) > 1:
+            return Reviewer.merge(tables)
         pieces = sections(read.get("text") or "")
         piece = pieces.get("waybill")
         if piece and set(pieces) == {"waybill"} and (read.get("summary") or {}).get("items"):
@@ -418,8 +467,10 @@ class Reviewer:
                      & set(LABELS)]
             unsure = blind and (found & set(LABELS) or any(not p["text"].strip() for p in blind))
             lacking = ["В комплекте не найдены: " + ", ".join(missing)] if missing else []
-            return result([] if unsure else lacking,
-                          [f"Не распознано файлов: {len(blind)}. Не вижу: {', '.join(missing)}."] if unsure and missing else [],
+            doubts = [f"Не распознано файлов: {len(blind)}. Не вижу: {', '.join(missing)}."] if unsure and missing else []
+            if not doubts and (hidden := self.unreadable(read)):
+                doubts = [f"Не прочитано файлов: {hidden}. Откройте их: там может быть ещё один документ."]
+            return result([] if unsure else lacking, doubts,
                           ["Распознано: " + ", ".join(v for k, v in LABELS.items() if k in found)], prefill)
         if kind == "shipment_customer_invoice":
             if not text.strip():
@@ -442,7 +493,11 @@ class Reviewer:
     def comparison(self, deal_id):
         loaded = self.saved(deal_id, "factory_scans")
         spec = self.saved(deal_id, "spec_final")
-        return compare(self.waybill(loaded) if loaded else None, spec["summary"] if spec else None)
+        report = compare(self.waybill(loaded) if loaded else None, spec["summary"] if spec else None)
+        if loaded and (hidden := self.unreadable(loaded)):
+            note = f"Не прочитано файлов погрузки: {hidden}. В них может быть ещё одна накладная."
+            report = {**report, **result(report["problems"], [*report["unknown"], note], report["facts"])}
+        return report
 
     def sources(self, deal_id):
         return json.dumps([d["id"] for d in self.store.docs(deal_id) if d["kind"] in {"factory_scans", "spec_final"}])

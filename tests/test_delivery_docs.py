@@ -94,6 +94,31 @@ class DocumentRulesTests(unittest.TestCase):
         no_number = POA.replace(" по счёту №1656", "")
         self.assertEqual(docs.poa(no_number, {}, deal, "driver_poa", signed)["status"], "unverified")
 
+    def test_namesake_with_another_patronymic_is_not_the_driver(self):
+        deal = {"driverName": "Иванов Иван Иванович", "invoiceNumber": "1656", "readyDate": "2026-12-25"}
+        signed = {"signature": "yes", "stamp": "yes"}
+        status = lambda name: docs.poa(POA.replace("Иванов Иван Иванович", name), {}, deal, "driver_poa", signed)["status"]
+        for name in ("Иванов Иван Петрович", "Иванову Ивану Петровичу", "Иван Петрович Иванов", "Иванов И.П.",
+                     "Иванов И.П", "П.П. Петров и Иванов И. П.,", "И.П. Иванову"):
+            with self.subTest(name=name):
+                self.assertEqual(status(name), "mismatch")
+        for name in ("Иванов Иван", "Иванов И.", "Иванов И. в г. Астана", "Ивановым Иваном Ивановичем",
+                     "Иванов И.П. (директор), водитель Иванов Иван Иванович"):
+            with self.subTest(name=name):
+                self.assertEqual(status(name), "verified")
+
+    def test_unread_scan_next_to_a_full_set_is_not_ignored(self):
+        reviewer = object.__new__(docs.Reviewer)
+        read = lambda text, **extra: {"text": text, "summary": {}, "documents": [], **extra}
+        for parts in ([read(PACKET), read("")], [read(PACKET, unread=1)]):
+            report = reviewer.file_review("factory_scans", reviewer.bundle(parts), {})
+            self.assertEqual(report["status"], "unverified")
+            self.assertIn("Не прочитано файлов: 1", report["message"])
+
+    def test_invoice_reference_to_a_waybill_is_not_a_second_waybill(self):
+        text = "Товарная накладная №42\n" + TABLE + "\nСчёт-фактура №42\nДокумент об отгрузке\nТоварная накладная, № 42\n" + TABLE
+        self.assertEqual(docs.Reviewer.waybill({"text": text, "summary": {}})["totals"]["qty"], 10)
+
     def test_our_company_in_other_spelling_is_still_ours(self):
         deal = {"ourCompanyName": "ТОО «ENTRYX»", "shipmentCustomerInvoiceSum": "100000", "readyDate": "2026-12-25"}
         signed = {"signature": "yes", "stamp": "yes"}
@@ -211,6 +236,21 @@ class DeliveryIntegrationTests(unittest.TestCase):
         # Тот же файл дважды не удваивает отгрузку.
         self.assertEqual(docs.compare(self.reviewer.waybill(self.reviewer.bundle([reads[0], reads[0]])), summary(TABLE))["status"],
                          "verified")
+
+    def test_two_waybills_inside_one_word_file_are_added_up(self):
+        document = Document()
+        for number, qty in (("42", 5), ("43", 7), ("43", 7)):  # третья — копия второй
+            document.add_paragraph(f"Накладная №{number}")
+            table = document.add_table(rows=2, cols=4)
+            for r, row in enumerate((("Наименование", "Кол-во", "Цена", "Сумма"), ("Дверь Д-1", qty, 100, qty * 100))):
+                for c, value in enumerate(row):
+                    table.rows[r].cells[c].text = str(value)
+        stream = io.BytesIO()
+        document.save(stream)
+        bill = docs.Reviewer.waybill(self.reviewer.read("two.docx", stream.getvalue()))
+        self.assertEqual((bill["totals"]["qty"], bill["number"]), ("12", "42, 43"))
+        five = summary(TABLE.replace("Дверь ДП-01 левая", "Дверь Д-1").replace("| 10 |", "| 5 |").replace("| 1000 |", "| 500 |"))
+        self.assertEqual(docs.compare(bill, five)["status"], "mismatch")
 
     def test_separate_loading_files_are_reviewed_together(self):
         row = self.case.start("5/9", stage="POGRUZKA", wave=1)
