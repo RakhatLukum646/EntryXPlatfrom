@@ -4,6 +4,7 @@ window.serviceChat = {
     const host = document.getElementById('service-chat');
     if (!host) return;
     host.innerHTML = '<h2>Бот сервиса</h2><p class="service-sub">Вопросы по этой карточке и подготовка задач</p><div class="service-chat-messages" aria-live="polite"></div><p class="service-chat-error" role="alert"></p><form class="service-form"><label>Сообщение боту<textarea name="question" required maxlength="4000" rows="2" placeholder="Что осталось сделать по этой заявке?"></textarea></label><button class="service-button primary" type="submit">Отправить</button></form>';
+    if (typeof onDraft !== 'function') host.querySelector('.service-sub').textContent = 'Вопросы по выбранной заявке';
     const messages = host.querySelector('.service-chat-messages');
     const error = host.querySelector('.service-chat-error');
     const form = host.querySelector('form');
@@ -21,6 +22,7 @@ window.serviceChat = {
       if (task) {
         const preview = document.createElement('p');
         preview.textContent = 'Задача: ' + task.title + (task.assignee ? '\nИсполнитель: ' + task.assignee : '') + (task.due_date ? '\nСрок: ' + task.due_date : '');
+        if (typeof onDraft !== 'function') { bubble.append(preview); messages.append(bubble); return bubble; }
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'service-button';

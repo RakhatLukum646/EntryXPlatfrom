@@ -134,6 +134,13 @@ class ServiceRoleTests(unittest.TestCase):
         self.login = 'chief'
         self.assertEqual(self.act('close').status_code, 200)
         self.assertEqual(self.data.row['status'], 'closed')
+        self.data.row['closed_at'] = str(datetime.now(timezone(timedelta(hours=5))).date()-timedelta(days=1))
+        self.login = 'dmitry'
+        day = self.web.get('/api/service/requests?status=active&limit=1').json()
+        self.assertEqual(day['items'], [])
+        self.assertEqual(day['day']['yesterday_closed'], 1)
+        self.assertEqual(day['day']['yesterday_reports'], 1)
+        self.login = 'chief'
         self.assertEqual(self.act('return', reason='Нужно проверить притвор').status_code, 200)
         self.assertEqual(self.data.row['status'], 'in_progress')
         self.login = 'dmitry'

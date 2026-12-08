@@ -6,7 +6,7 @@ const date=s=>{if(!s)return 'Не указан';const d=new Date(s);return Numbe
 const place=r=>[r.complex?.name,r.apartment?.number?'кв. '+r.apartment.number:'',r.city||r.complex?.city,r.address||r.complex?.address].filter(Boolean).join(', ');
 const status=r=>{const phase=r.service?serviceWorkflowUI.phase(r):r.status;return `<span class="service-status ${esc(phase)}">${esc(serviceWorkflowUI.names[phase]||labels[phase]||phase)}</span>`;};
 const content=document.getElementById('content'), message=document.getElementById('message'), main=document.getElementById('main');
-let serviceIdentity={role:'lead',name:'Руководитель'};
+let serviceIdentity={role:'lead',name:'Руководитель'},serviceDay=null;
 let filter='active',items=[],hasMore=false,current=null,generation=0,busy=false,configured=false,readOnly=false,view='requests',newTaskId=null,taskDraft=null;
 const params=new URLSearchParams(location.search),agent=params.get('agent');
 document.querySelectorAll('[data-crm-link]').forEach(a=>{if(agent){const u=new URL(a.href);u.searchParams.set('agent',agent);a.href=u.pathname+u.search+u.hash;}});
@@ -30,7 +30,7 @@ async function loadList(append=false){
   if(!append)content.innerHTML='<div class="service-empty">Загружаю заявки…</div>';
   const stageFilter=view==='requests'&&serviceIdentity.role==='lead'&&filter.startsWith('phase:');
   try{if(view==='requests'&&serviceIdentity.role==='lead'&&filter==='active')return await serviceRequestUI.loadDashboard(g);
-    const data=await api((view==='tasks'?'tasks':'requests')+'?status='+encodeURIComponent(stageFilter?'all':filter)+(stageFilter?'&phase='+encodeURIComponent(filter.slice(6)):'')+'&offset='+(append?items.length:0));if(g!==generation)return;items=append?[...items,...data.items]:data.items;hasMore=data.has_more;renderList();return true;}
+    const data=await api((view==='tasks'?'tasks':'requests')+'?status='+encodeURIComponent(stageFilter?'all':filter)+(stageFilter?'&phase='+encodeURIComponent(filter.slice(6)):'')+'&offset='+(append?items.length:0));if(g!==generation)return;items=append?[...items,...data.items]:data.items;hasMore=data.has_more;serviceDay=data.day||null;renderList();return true;}
   catch(e){if(g!==generation)return;message.textContent=e.message;if(!append)content.innerHTML='<div class="service-empty"><b>Не удалось загрузить список</b><button class="service-button" data-retry>Повторить</button></div>';return false;}
   finally{if(g===generation)main.setAttribute('aria-busy','false');}
 }
@@ -79,7 +79,7 @@ window.addEventListener('hashchange',()=>{refresh();window.scrollTo(0,0);});
 installServiceRefresh({canRefresh:()=>!busy&&main.getAttribute('aria-busy')!=='true'&&['','tasks'].includes(location.hash.slice(1))&&!document.querySelector('dialog[open]'),refresh});
 document.getElementById('new-task').addEventListener('click',()=>{if(!busy){newTaskId=crypto.randomUUID();location.hash='new-task';}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('#service-chat textarea')?.value.trim()&&!document.getElementById('work-report'))refresh();});
-async function start(){try{const c=await api('config');configured=c.configured;readOnly=!!c.read_only;serviceIdentity=c.identity||serviceIdentity;document.querySelector('.service-head small').textContent=serviceIdentity.role==='technician'?'Сервисник · '+serviceIdentity.name:'Руководитель сервиса';if(serviceIdentity.role==='technician'){document.getElementById('new-task').hidden=true;document.querySelectorAll('[data-crm-link]').forEach((el,i)=>{if(i===0){el.href='/service';el.setAttribute('aria-current','page');}else el.hidden=true;});document.querySelector('.service-nav a:last-child').hidden=true;}if(readOnly)document.querySelector('.service-head small').textContent='Сервис · заявки только для просмотра';refresh();}catch(e){message.textContent=e.message;content.innerHTML='';main.setAttribute('aria-busy','false');}}
+async function start(){try{const c=await api('config');configured=c.configured;readOnly=!!c.read_only;serviceIdentity=c.identity||serviceIdentity;document.querySelector('.service-head small').textContent=serviceIdentity.role==='technician'?'Сервисник · '+serviceIdentity.name:'Руководитель сервиса';document.body.classList.toggle('service-technician',serviceIdentity.role==='technician');if(serviceIdentity.role==='technician'){document.getElementById('new-task').hidden=true;document.querySelectorAll('[data-crm-link]').forEach((el,i)=>{if(i===0){el.href='/service';el.setAttribute('aria-current','page');}else el.hidden=true;});document.querySelector('.service-nav a:last-child').hidden=true;}if(readOnly)document.querySelector('.service-head small').textContent='Сервис · заявки только для просмотра';refresh();}catch(e){message.textContent=e.message;content.innerHTML='';main.setAttribute('aria-busy','false');}}
 function openBotTaskDraft(draft){taskDraft={...draft};newTaskId=crypto.randomUUID();location.hash='new-task';}
 function renderTaskForm(){
   ++generation;current=null;message.textContent='';main.setAttribute('aria-busy','false');newTaskId=newTaskId||crypto.randomUUID();

@@ -215,6 +215,15 @@ def configure_service(app, auth=None):
             raise HTTPException(422, "Неверный фильтр")
         if person['role'] == 'technician':
             rows = own_rows(person)
+            zone = timezone(timedelta(hours=5))
+            today = datetime.now(zone).date()
+            yesterday = str(today-timedelta(days=1))
+            closed_yesterday = [r for r in rows if r['status'] == 'closed' and r.get('closed_at') == yesterday]
+            due = [r for r in rows if phase_of(r) not in {'completed', 'closed', 'cancelled'}
+                   and r['service'].get('visit_at')
+                   and datetime.fromisoformat(r['service']['visit_at']).astimezone(zone).date() <= today]
+            day = {'date': str(today), 'due_count': len(due), 'yesterday_closed': len(closed_yesterday),
+                   'yesterday_reports': sum(bool(r['service'].get('report_id')) for r in closed_yesterday)}
             if phase:
                 rows = [r for r in rows if phase_of(r) == phase]
             if status == 'active':
@@ -222,7 +231,7 @@ def configure_service(app, auth=None):
             elif status != 'all':
                 rows = [r for r in rows if r['status'] == status]
             rows.sort(key=lambda r: (r['service'].get('visit_at') or '9999', r['id']))
-            return {'items': rows[offset:offset+limit], 'has_more': len(rows) > offset+limit}
+            return {'items': rows[offset:offset+limit], 'has_more': len(rows) > offset+limit, 'day': day}
         params = {"select": FIELDS, "order": "created_at.desc,id.desc", "limit": str(limit+1), "offset": str(offset)}
         if status == "active":
             params["status"] = "in.(open,in_progress,deferred)"
