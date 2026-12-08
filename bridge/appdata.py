@@ -14,6 +14,7 @@ from chat_views import CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, ChatViews, clean_titl
 from engine import (BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_value, upload_kinds, fill, money,
                     options_of, step_of)
 from pto import card_service, launch_link
+from core_context import task_person
 
 COLORS = ["#2457D6", "#7C3AED", "#0E7490", "#15803D", "#B45309", "#BE185D", "#4338CA", "#16181D"]
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -166,8 +167,10 @@ def unload_summary(store, deal_id: str, deal: dict) -> list[dict]:
                     ", ".join(x for x in (cost, "подтвердили") if x) if loaders == "Подтвердили" or done else
                     "ещё не договорились")
     return [{"label": label, "value": value, "link": False} for label, value in (
-        ("Участок", site_text), ("Грузчики", loaders_text),
-        ("Водитель", str(deal.get("arrivalTime") or "время не записано")))]
+        ("Участок", site_text), ("Начальник участка", str(deal.get('siteChief') or 'не указан')),
+        ("Грузчики", loaders_text), ("Водитель", str(deal.get('driverName') or 'не указан')),
+        ("Телефон водителя", str(deal.get('driverPhone') or 'не указан')),
+        ("Время прибытия", str(deal.get("arrivalTime") or "время не записано")))]
 
 
 def loaders_before(deal_id: str, deals: list[dict]) -> list[dict]:
@@ -201,9 +204,10 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     suggested = views.engine.suggested(step, deal)
     shown = {**deal, **suggested}  # в справке карточки — и то, что бот подставил
     mode, positions = step.get("positions"), []
+    source = "hardware" if str(mode).startswith("hardware") else "waybill"
     if mode and reviewer:
-        positions = reviewer.positions(deal.get("id") or row[1])
-        if positions and not shown.get("positionsCount"):
+        positions = reviewer.positions(deal.get("id") or row[1], source)
+        if positions and source == "waybill" and not shown.get("positionsCount"):
             shown["positionsCount"] = str(len(positions))
     return {
         "v5": True,
@@ -219,7 +223,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                     or suggested.get(f["key"], "")}
                    for f in step.get("fields") or []],
         "docs": docs,
-        "positions": {"mode": mode, "rows": positions} if mode in ("mark", "list") else None,
+        "positions": {"mode": {"hardware": "fact", "hardware_list": "list"}.get(mode, mode), "rows": positions,
+                      **({"source": source} if source == "hardware" else {})}
+        if mode in ("mark", "list", "fact", "hardware", "hardware_list") else None,
         "attach": [{"kind": k, "label": DOC_TYPES.get(k, k)} for k in step.get("optional_docs") or []],
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
@@ -453,7 +459,7 @@ def me(views: ChatViews, agent: str) -> dict:
         tasks.append({
             "id": row[0], "deal_id": row[1], "deal": short_name(deal.get("name")), "deal_full": deal.get("name") or "",
             "color": color_of(row[1]), "letter": letter_of(deal.get("name")),
-            "title": title, "body": body[:2500], "card": row[5], "person": PROCESS["roles"][row[4]]["person"],
+            "title": title, "body": body[:2500], "card": row[5], "person": task_person(views.engine,row[0],row[4]),
             "stage": STAGES[row[2]]["label"] if row[2] in STAGES else row[2],
             "due": lab, "due_date": day_month(task.get("dueAt")), "hot": hot, "holds": holds,
             "branch": bool(step.get("branch")), "options": options(row, title), "by_bot": "Подготовил бот" in raw,
@@ -464,6 +470,9 @@ def me(views: ChatViews, agent: str) -> dict:
         f"select distinct deal_id from task where role in ({','.join('?' * len(roles)) or 'null'})", tuple(roles))} if roles else set()
     projects = []
     for deal in deals.values():
+        from core_context import can_see_deal
+        if not can_see_deal(views.engine,deal['id']):
+            continue
         key = deal.get("stage")
         if key not in STAGES or (agent != "rukovoditel" and deal["id"] not in mine):
             continue
@@ -474,7 +483,8 @@ def me(views: ChatViews, agent: str) -> dict:
         for row in views.open_rows(agent):
             step = step_of(row) or {}
             if row[1] == deal["id"] and not views.engine.available(step, deal):
-                scheduled.append({"id": row[0], "title": step_title(step), "date": views.engine.available_on(step, deal).strftime('%d.%m.%Y')})
+                when=views.engine.available_on(step,deal)
+                scheduled.append({"id": row[0], "title": step_title(step), "date": when.strftime('%d.%m.%Y') if when else 'После предыдущих шагов'})
         projects.append({
             "id": deal["id"], "name": short_name(deal.get("name")), "full": deal.get("name") or "",
             # «Завершённые» на главной: оплаченные и отменённые — отдельным разделом под «Моими проектами».

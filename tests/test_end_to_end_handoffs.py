@@ -29,7 +29,8 @@ def run_scenario(customer_advance=False, factory_advance=False):
             rows = case.open_rows()
             if not rows:
                 break
-            row = rows[0]
+            row=next((r for r in rows if case.engine.available(step_of(r),case.crm.get('opportunities','project1'))),None)
+            if row is None:raise AssertionError('No task is available to continue the handoff')
             step = step_of(row)
             screen = step["id"]
             agent = PROCESS["roles"][row[4]]["agent"]
@@ -68,6 +69,10 @@ def run_scenario(customer_advance=False, factory_advance=False):
             }
             files = [(kind + ".docx", docx_bytes(payloads.get(kind, "Документ " + kind)), kind)
                      for kind in upload_kinds(option)]
+            if screen == "11/5":
+                files = [("storage.mp4", b"video", "storage_video")]
+            if step.get("positions") == "fact":  # «по факту» = сколько в накладной
+                values = {**values, **{f"fact:{i}": r["qty"] for i, r in enumerate(reviewer.positions(row[1]))}}
             if step.get("document_review"):
                 report = reviewer.review_task(row[0], row[1])
                 if report["status"] != "verified":
@@ -111,6 +116,9 @@ class EndToEndHandoffTests(unittest.TestCase):
                     self.assertTrue(any(t["step"] == "5/10" for t in trace))
                     self.assertTrue(any(t["step"] == "6.1/2" for t in trace))
                     self.assertNotIn("7/4", {t["step"] for t in trace})
+                    order=[t['step'] for t in trace]
+                    self.assertLess(order.index('10/2'),order.index('10/6'))
+                    self.assertLess(order.index('10/6'),order.index('10/8'))
                     agents = {t["agent"] for t in trace}
                     self.assertEqual(agents, set(PROCESS["agents"]))
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal, InvalidOperation
 import logging
 import math
 import os
@@ -14,7 +15,7 @@ import re
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -173,6 +174,45 @@ def next_weekday(weekday: int, after):
     return after + timedelta(days=(weekday - after.weekday() - 1) % 7 + 1)
 
 
+def as_list(value) -> list:
+    return value if isinstance(value, list) else [value] if value else []
+
+
+def add_bank_days(start: date, days: int) -> date:
+    """Банковские дни: без выходных и праздников из `holidays` процесса."""
+    off = {str(d) for d in PROCESS.get("holidays") or []}
+    day = start
+    while days > 0:
+        day += timedelta(days=1)
+        days -= day.weekday() < 5 and day.isoformat() not in off
+    return day
+
+
+def overdue_days(deal: dict) -> str:
+    """Сколько дней прошло после срока по договору (перенос по обещанию заказчика его не сдвигает)."""
+    try:
+        due = date.fromisoformat(str(deal.get("contractPaymentDue") or deal.get("paymentDue") or "")[:10])
+    except ValueError:
+        return ""
+    late = (datetime.now(BUSINESS_TZ).date() - due).days
+    return f"{late} дн." if late > 0 else ""
+
+
+def payment_rest(deal: dict) -> str:
+    """Сколько заказчик должен за поставку: счёт после отгрузки минус оплаченный аванс и частичные оплаты."""
+    def num(key):
+        try:
+            return Decimal(str(deal.get(key) or "0").replace(" ", "").replace("\u00a0", "").replace(",", "."))
+        except InvalidOperation:
+            return Decimal(0)
+    if not num("shipmentCustomerInvoiceSum"):
+        return ""
+    rest = num("shipmentCustomerInvoiceSum") - num("customerPaidSum")
+    if deal.get("customerAdvancePaid"):
+        rest -= num("customerAdvanceSum")
+    return str(int(rest) if rest == rest.to_integral_value() else rest) if rest > 0 else ""
+
+
 def fill(text: str, deal: dict) -> str | None:
     """«{deal}: Данил, …» → «ЖК Атлант: Данил, …». Поля сделки — по имени. Нет значения — None.
 
@@ -181,6 +221,9 @@ def fill(text: str, deal: dict) -> str | None:
     """
     ours = str(deal.get("ourCompany") or "").strip()
     values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal),
+              "paymentRest": payment_rest(deal), "overdueDays": overdue_days(deal),
+              "contractPaymentDue": deal.get("contractPaymentDue") or deal.get("paymentDue"),
+              "ourRequisites": (PROCESS.get("requisites") or {}).get(ours) or "",
               "haulDeliveryDate": haul_delivery_date(deal),
               "ourCompanyName": f"ТОО «{ours.upper()}»" if ours else ""}  # в сделке «Entryx», на бумаге — одно написание
     missing = False
@@ -287,6 +330,25 @@ class Store:
             "create table if not exists doc(id text primary key, deal_id text, task_id text, kind text,"
             " name text, size integer, at text, role text)"
         )
+
+        self.db.execute('CREATE TABLE IF NOT EXISTS factory_contact(factory_key TEXT PRIMARY KEY,factory TEXT NOT NULL,address TEXT NOT NULL,contact TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS factory_contact_history(id INTEGER PRIMARY KEY,factory_key TEXT NOT NULL,body TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL)')
+
+    def factory_contact(self,factory):
+        from payments import company_key
+        row=self.db.execute('SELECT address,contact FROM factory_contact WHERE factory_key=?',(company_key(factory or ''),)).fetchone()
+        return {'pickupAddress':row[0],'factoryContact':row[1]} if row else {}
+
+    def save_factory_contact(self,factory,address,contact,actor):
+        from payments import company_key
+        key=company_key(factory or '')
+        if not key or not address or not contact:return
+        with self.lock:
+            if self.factory_contact(factory)=={'pickupAddress':address,'factoryContact':contact}:return
+            at=datetime.now(timezone.utc).isoformat()
+            self.db.execute('INSERT INTO factory_contact VALUES(?,?,?,?,?,?) ON CONFLICT(factory_key) DO UPDATE SET factory=excluded.factory,address=excluded.address,contact=excluded.contact,actor=excluded.actor,at=excluded.at',(key,factory,address,contact,actor,at))
+            self.db.execute('INSERT INTO factory_contact_history(factory_key,body,actor,at) VALUES(?,?,?,?)',(key,json.dumps({'address':address,'contact':contact},ensure_ascii=False),actor,at))
+            self.db.commit()
 
     def save_answer(self, task_id: str, deal_id: str, role: str, label: str, reply: str, data: dict) -> None:
         with self.lock:
@@ -418,6 +480,8 @@ class Store:
         ).fetchone()
 
     def set_pending(self, agent: str, task_id: str | None, opt: int = 0) -> None:
+        from core_context import identity
+        if identity.get():agent=agent+'|'+identity.get()
         with self.lock:
             if task_id:
                 self.db.execute("insert or replace into pending values (?,?,?)", (agent, task_id, opt))
@@ -426,6 +490,8 @@ class Store:
             self.db.commit()
 
     def pending(self, agent: str) -> tuple[str, int] | None:
+        from core_context import identity
+        if identity.get():agent=agent+'|'+identity.get()
         row = self.db.execute("select task_id, opt from pending where agent=?", (agent,)).fetchone()
         return (row[0], row[1]) if row else None
 
@@ -651,7 +717,12 @@ class Engine:
                     self.store.db.commit()
                 log.info("deal %s: due of task %s moved to %s", deal.get("name"), task_id, new)
 
+    def pending_before(self,step,deal):
+        # Missing history is allowed for legacy deals imported at a later stage.
+        return [key for key in step.get('after_steps',[]) if self.store.step_state(deal.get('id'),key)[0] is False]
+
     def available(self, step: dict, deal: dict) -> bool:
+        if self.pending_before(step,deal):return False
         day = self.available_on(step, deal)
         return day is None or day <= datetime.now(BUSINESS_TZ).date()
 
@@ -668,6 +739,8 @@ class Engine:
         if STAGES.get(deal.get('stage'), {}).get('service'):
             raise TaskUnavailableError('Сделка отложена или отменена.')
         step = step_of(row) or {}
+        if self.pending_before(step,deal):
+            raise TaskUnavailableError('Сначала подтвердите готовность участка и договорённость с грузчиками.')
         if self.available(step, deal):
             return {'available': True, 'changed': False}
         step = {**step, '_test_opened_on': datetime.now(BUSINESS_TZ).date().isoformat()}
@@ -869,6 +942,8 @@ class Engine:
         deal_id, stage_key, wave = row
         role, card = self.store.db.execute("select role, card from task where id=?", (task_id,)).fetchone()
         person = PROCESS["roles"][role]["person"]
+        if getattr(self,'accounts',None) and (assignee:=self.accounts.assignment(task_id)):
+            person=assignee['name']+' ('+assignee['login']+')'
         stage_label = STAGES.get(stage_key, {}).get("label", stage_key)
         self.store.log(deal_id, "done", f"{person} подтвердил(а) задачу, карточка {card} · «{stage_label}»")
         known_stage, current_wave, _ = self.store.deal(deal_id)
@@ -965,10 +1040,19 @@ class Engine:
         _, cur_wave, _ = self.store.deal(deal["id"])
         if self.store.wave_open_blocking(deal["id"], stage_key, cur_wave):
             return  # открыта задача проблемной ветки: переход держит она
+        required = set(stage.get('require_before_departure',[]))
+        pending = [json.loads(spec or '{}').get('id') for (spec,) in self.store.db.execute(
+            'SELECT spec FROM task WHERE deal_id=? AND done=0',(deal['id'],))]
+        if required.intersection(pending):
+            message='До выезда завершите проверки документов: '+', '.join(sorted(required.intersection(pending)))
+            if self.store.deal(deal['id'])[2] != message:
+                self.store.set_deal(deal['id'],stage_key,cur_wave,held=message)
+                self.store.log(deal['id'],'held','Стоит: '+message)
+            return
         gate = stage.get("gate")
         if gate and self.flag(deal, gate.get("when")) and not self.flag(deal, gate["flag"]):
             _, wave, held = self.store.deal(deal["id"])
-            if not held:
+            if held != gate['message']:
                 log.info("deal %s held at %s: %s", deal.get("name"), stage_key, gate["message"])
                 self.store.set_deal(deal["id"], stage_key, wave, held=gate["message"])
                 self.store.log(deal["id"], "held", f"Стоит: {gate['message']}")
@@ -980,6 +1064,8 @@ class Engine:
         log.info("deal %s: advance %s -> %s", deal.get("name"), stage_key, nxt)
         self.crm.update("opportunities", deal["id"], {"stage": nxt})
         self.store.log(deal["id"], "stage", f"Бот перевёл сделку: «{stage['label']}» → «{STAGES[nxt]['label']}»")
+        if text := STAGES[nxt].get('group_on_enter'):
+            self.store.log(deal['id'],'group','В группу: '+fill(text,deal))
         deal = {**deal, "stage": nxt}
         self.open_wave(deal, nxt, 0)
         self.repeat_weekly(deal)
@@ -994,6 +1080,9 @@ class Engine:
             if not deal or not deal.get("id"):
                 continue
             facts = logistics.doc_facts(lambda kind: self.doc_text(deal_id, kind))
+            if not deal.get('customerCompany'):
+                from doc_check import contract_facts
+                facts.update({k:v for k,v in contract_facts(self.doc_text(deal_id,'contract') or '',None).get('prefill',{}).items() if k=='customerCompany'})
             if update := {k: v for k, v in facts.items() if not deal.get(k)}:
                 self.crm.update("opportunities", deal_id, update)
                 self.store.log(deal_id, "info", "Из документов сделки записано: " + ", ".join(
@@ -1031,6 +1120,8 @@ class Engine:
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(step, ensure_ascii=False), task_id))
                 refreshed += 1
             merged = {"7/4": ("7/3", "Ввод номера СНТ перенесён в открытую карточку подписи СНТ"),
+                      "11/8": ("11/2", "Инструктаж грузчикам перенесён в карточку подсчёта фурнитуры"),
+                      "11/3": ("11/9", "Раскладка дверей перенесена в карточку сверки с накладной"),
                       "9/3": ("9/2", "Загрузка накладных перенесена в открытую карточку реализации")}
             if step.get("id") in merged and not step.get("branch"):
                 # Две карточки объединены в одну. При двух открытых оставляем одну.
@@ -1043,7 +1134,7 @@ class Engine:
                     self.store.log(deal_id, "info", note)
                     refreshed += 1
                     continue
-            alias = {"5/3": "5/2", "7/4": "7/3", "9/3": "9/2"}
+            alias = {"5/3": "5/2", "7/4": "7/3", "9/3": "9/2", "11/8": "11/2", "11/3": "11/9"}
             current = STEP_CATALOG.get(alias.get(step.get("id"), step.get("id")))
             if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
                 current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due', '_remind') if step.get(k)}}
@@ -1140,12 +1231,14 @@ class Engine:
                 f"{extra}Ответ — кнопкой варианта в чате агента («Что на мне сегодня») или отметкой задачи выполненной. "
                 f"{'Когда закрыты все задачи этапа, сделка перейдёт дальше.' if step.get('blocking', True) else 'Задача не держит переход этапа.'}"
             )
+        person = self.accounts.resolve(step['role'],deal) if getattr(self,'accounts',None) else None
+        person_name=(person or {}).get('name') or role['person']
         payload: dict = {
-            "title": f"[{role['person']}] {step['card']} · {draft['title']}"[:200],
+            "title": f"[{person_name}] {step['card']} · {draft['title']}"[:200],
             "bodyV2": {"markdown": body},
             "status": "TODO",
         }
-        member = os.getenv(f"TWENTY_MEMBER_{step['role'].upper()}") or self.default_member
+        member = (person or {}).get('twenty_member_id') or os.getenv(f"TWENTY_MEMBER_{step['role'].upper()}") or self.default_member
         if member:
             payload["assigneeId"] = member
         if step.get("due_days"):
@@ -1159,7 +1252,9 @@ class Engine:
         task = self.crm.create("tasks", payload)
         self.crm.create("taskTargets", {"taskId": task["id"], "targetOpportunityId": deal["id"]})
         self.store.add_task(task["id"], deal["id"], stage["key"], wave, step, payload.get("dueAt"))
-        self.store.log(deal["id"], "task", f"Задача для {role['person']}: {draft['title']}")
+        if person:
+            self.accounts.assign(task['id'],deal['id'],step['role'],person['login'],'system')
+        self.store.log(deal["id"], "task", f"Задача для {person_name}: {draft['title']}")
         log.info("task for %s: %s", role["person"], payload["title"])
         return task["id"]
 
@@ -1216,7 +1311,10 @@ class Engine:
         return carrier.facts(self.doc_text(deal_id, "carrier_requisites") if self.doc_text else "", models)
 
     def found(self, deal: dict) -> dict:
-        return logistics.defaults(deal, lambda kind: self.doc_text(deal.get("id"), kind) if self.doc_text else "")
+        out=logistics.defaults(deal, lambda kind: self.doc_text(deal.get("id"), kind) if self.doc_text else "")
+        contact=self.store.factory_contact(deal.get('factory') or out.get('factory'))
+        out.update({k:v for k,v in contact.items() if not deal.get(k)})
+        return out
 
     # --- ответы на задачу: варианты, проблемные ветки -------------------------
     def answer(self, task_id: str, idx: int, checks: list[str] | None = None, fields: dict | None = None,
@@ -1230,6 +1328,9 @@ class Engine:
         row = self.store.task_row(task_id)
         if not row or self.store.db.execute("select done from task where id=?", (task_id,)).fetchone()[0]:
             raise ValueError("На эту задачу уже ответили.")
+        from core_context import can_see_task
+        if not can_see_task(self,task_id):
+            raise ValueError('Эта задача назначена другому сотруднику.')
         _, deal_id, stage_key, wave, role, card, _, _ = row
         step = step_of(row) or {}
         opts = options_of(step)
@@ -1239,6 +1340,8 @@ class Engine:
         if not opt.get("reason"):  # текст причины от другой кнопки к этому ответу не относится
             reason = None
         deal = self.crm.get("opportunities", deal_id) or {}
+        if self.pending_before(step,deal):
+            raise ValueError('Сначала подтвердите готовность участка и договорённость с грузчиками: '+', '.join(self.pending_before(step,deal)))
         if not self.available(step, deal):
             raise ValueError(f"Эта задача запланирована на {self.available_on(step, deal).strftime('%d.%m.%Y')}.")
         problem = bool(opt.get("then") or opt.get("reason") or opt.get("stage"))
@@ -1265,6 +1368,26 @@ class Engine:
             if open_one := self.open_branch(deal_id, name):
                 who = PROCESS["roles"][open_one["role"]]["person"]
                 raise ValueError(f"Пока не принять: сначала задачу по этой проблеме должен решить {who}.")
+        if allowed := opt.get("file_types"):
+            if any(str(f[0]).rsplit(".", 1)[-1].lower() not in allowed for f in files):
+                raise ValueError(opt.get("file_message") or "Такой файл здесь не подходит.")
+        if opt.get("facts_match") or opt.get("facts_report"):
+            source = "hardware" if str(step.get("positions")).startswith("hardware") else "waybill"
+            differ, blank = self.counted(deal_id, fields, source)
+            if opt.get("facts_match"):
+                if blank:
+                    raise ValueError("Впишите, сколько приехало по факту, в каждой строке.")
+                if differ:
+                    raise ValueError("Не сходится: " + "; ".join(differ) + ". Исправьте или нажмите «Расхождение».")
+                if not self.document_positions(deal_id, source) and [c for c in checks_of(step, deal) if c not in checks]:
+                    raise ValueError("Позиции из файла не распознаны: проверьте по нему и отметьте все пункты.")
+            elif differ:
+                reason = f"{(reason or '').strip()}. По строкам: {'; '.join(differ)}".lstrip(". ")
+        if opt.get("no_open_problems"):
+            mine = set(as_list(opt.get("close")))
+            if left := [s for s in self.open_problems(deal_id) if s["branch"] not in mine]:
+                names = "; ".join(f"{PROCESS['roles'][s['role']]['person']}: {s['task'].split('.')[0]}" for s in left)
+                raise ValueError(f"Сделку не закрыть, открыты проблемы — {names}.")
         for kind in opt.get("requires") or []:  # без чужого документа объявлять нечего (раскладка для ГПР)
             if not self.store.docs(deal_id, kind):
                 raise ValueError(f"Пока не принять: в сделке нет документа «{DOC_TYPES.get(kind, kind)}». "
@@ -1359,15 +1482,23 @@ class Engine:
         if (values and opt.get("save")) or extracted:
             self.crm.update("opportunities", deal_id, stored)
             deal = {**deal, **stored}
+        if step.get('id')=='5/2' and opt.get('save'):
+            from core_context import identity
+            self.store.save_factory_contact(deal.get('factory'),deal.get('pickupAddress'),deal.get('factoryContact'),identity.get() or role)
         self.store.set_draft(task_id, None)
         if opt.get("stamp"):  # дата нажатия (плюс `stamp_days` дней из сделки) — в поле сделки
             days = str(deal.get(opt.get("stamp_days")) or "").strip() if opt.get("stamp_days") else \
                 str(opt.get("stamp_in", 0))
             if days.isdigit():  # срок в договоре не указан — дату вписывает человек
-                day = (datetime.now(BUSINESS_TZ).date() + timedelta(days=int(days))).isoformat()
+                start = datetime.now(BUSINESS_TZ).date()
+                if base := str(deal.get(opt.get("stamp_from")) or "")[:10]:
+                    start = date.fromisoformat(base)
+                day = (add_bank_days(start, int(days)) if opt.get("bank_days")
+                       else start + timedelta(days=int(days))).isoformat()
                 self.crm.update("opportunities", deal_id, {opt["stamp"]: day})
                 deal = {**deal, opt["stamp"]: day}
-        person = PROCESS["roles"][role]["person"]
+        from core_context import task_person
+        person = task_person(self,task_id,role)
         if opt.get("mail"):
             mail = step.get("mail") or {}
             values_ = {**deal, "person": person}
@@ -1457,6 +1588,31 @@ class Engine:
                 return step
         return None
 
+    def open_problems(self, deal_id: str) -> list[dict]:
+        """Все незакрытые задачи проблемных веток сделки (возвраты на доработку — тоже)."""
+        rows = self.store.db.execute("select spec from task where deal_id=? and done=0", (deal_id,)).fetchall()
+        return [s for s in (json.loads(spec or "{}") for (spec,) in rows) if s.get("branch")]
+
+    def document_positions(self, deal_id: str, source: str = "waybill") -> list[dict]:
+        return self.document_reviewer.positions(deal_id, source) if self.document_reviewer else []
+
+    def counted(self, deal_id: str, fields: dict, source: str) -> tuple[list[str], bool]:
+        """«По факту» из карточки против накладной или ведомости завода: расхождения и есть ли пустые строки."""
+        differ, blank = [], False
+        for i, row in enumerate(self.document_positions(deal_id, source)):
+            fact = str(fields.get(f"fact:{i}") or "").replace(",", ".").replace(" ", "")
+            if not fact:
+                blank = True
+                continue
+            try:
+                same = Decimal(fact) == Decimal(str(row["qty"] or "0").replace(" ", ""))
+            except InvalidOperation:
+                same = False
+            if not same:
+                paper = "ведомости" if source == "hardware" else "накладной"
+                differ.append(f"{row['name']}: по {paper} {row['qty']}, по факту {fact}")
+        return differ, blank
+
     def date_conflict(self, step: dict, deal_id: str, values: dict) -> str:
         """Вписанная руками дата расходится с той, что в загруженном документе (`date_check`), — говорим об этом."""
         rule = step.get("date_check")
@@ -1493,6 +1649,7 @@ class Engine:
         if step.get("id") in self.weekly_answers() and not opt.get("then"):
             return self.next_status(deal)
         if nxt and not self.available(nxt, deal):
+            if self.pending_before(nxt,deal):return 'Следующий шаг откроется после подтверждения готовности участка и грузчиков.'
             return (f"Следующий шаг: {nxt.get('title') or nxt.get('task')} — "
                     f"{self.available_on(nxt, deal).strftime('%d.%m.%Y')}. Задача появится на «Сегодня».")
         items = [s for s in ([nxt] if nxt else []) + spawned(step) if self.needed(deal, s)]
@@ -1541,7 +1698,9 @@ class Engine:
 
         r = PROCESS["roles"][role]
         now = datetime.now(BUSINESS_TZ)
-        text = f"Подписал {r.get('name', '').strip()} {r['person']}, {now:%d.%m.%Y} в {now.hour}:{now:%M}".replace("  ", " ")
+        from core_context import task_person
+        person=task_person(self,task_id,role)
+        text = f"Подписал {r.get('name', '').strip()} {person}, {now:%d.%m.%Y} в {now.hour}:{now:%M}".replace("  ", " ")
         out = []
         for kind in step.get("docs") or []:
             path = self.doc_path(deal_id, kind, files_dir)
@@ -1619,28 +1778,36 @@ class Engine:
             self.before_apply(row, idx)  # может отказать (ValueError): например, ПТО ещё не закончил
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
-        person = PROCESS["roles"][role]["person"]
+        from core_context import task_person
+        person = task_person(self,task_id,role)
         if opt.get("set"):
             self.crm.update("opportunities", deal_id, opt["set"])
             deal = {**deal, **opt["set"]}
         for target, source in (opt.get("move") or {}).items():
+            if target == "paymentDue" and deal.get(target) and not deal.get("contractPaymentDue"):
+                self.crm.update("opportunities", deal_id, {"contractPaymentDue": deal[target]})
+                deal = {**deal, "contractPaymentDue": deal[target]}
             self.move_date(deal, target, source)
             deal = self.crm.get("opportunities", deal_id) or deal
-        if opt.get("close"):
-            self.close_branch(deal_id, opt["close"], f"{person}: «{opt['label']}»")
+        for name in as_list(opt.get("close")):
+            self.close_branch(deal_id, name, f"{person}: «{opt['label']}»")
         note = f"{person}: «{opt['label']}»" + (f". Причина: {reason}" if reason else "")
         problem = bool(opt.get("then") or opt.get("stage") or reason)
         self.store.log(deal_id, "problem" if problem else "answer", note)
         branch = None
         cur_stage, cur_wave, _ = self.store.deal(deal_id)
-        waiting = opt.get("then") and any(  # повторное нажатие не плодит вторую такую же задачу
-            json.loads(s or "{}").get("branch") == opt["then"] for (s,) in self.store.db.execute(
-                "select spec from task where deal_id=? and done=0", (deal_id,)).fetchall())
-        if opt.get("then") and not waiting and cur_stage in STAGES:
-            branch = {**BRANCHES[opt["then"]], "branch": opt["then"]}
+        branches=([opt['then']] if opt.get('then') else [])+opt.get('also',[])
+        for key in branches:
+            waiting=any(json.loads(s or '{}').get('branch')==key for (s,) in self.store.db.execute('select spec from task where deal_id=? and done=0',(deal_id,)).fetchall())
+            if waiting or cur_stage not in STAGES:continue
+            created = {**BRANCHES[key], 'branch':key}
+            if key==opt.get('then'):branch=created
             # «Откуда задача» приложение прячет как служебную строку, поэтому причину пишем отдельно: она нужна в карточке.
             why = f"**Причина:** {reason}\n\n" if reason else ""
-            self._create_task(deal, STAGES[cur_stage], cur_wave, branch, Agents._template(branch),
+            # Справка ветки (долг и просрочка для Жени) — строками в самой задаче: цифры на момент передачи.
+            why += "".join(f"**{i['label']}:** {value}\n\n" for i in created.get("info") or []
+                           if (value := fill(i["value"], deal)))
+            self._create_task(deal, STAGES[cur_stage], cur_wave, created, Agents._template(created),
                               f"**Откуда задача:** {note}\n\n{why}")
         if opt.get("back") and stage_key in STAGES:
             branch = rework_step(step_of(row), opt["back"], person, reason or "")

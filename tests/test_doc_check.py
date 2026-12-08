@@ -156,8 +156,8 @@ class DocCheckTests(unittest.TestCase):
         self.assertIn("нет суммы", payment_problem(text.replace("3 600 000", "13 600 000"), "factory_payment", deal))
         self.assertIn("получателя", payment_problem(text.replace("Гладиум", "Стальдор"), "factory_payment", deal))
         self.assertIn("нашу компанию", payment_problem(text, "customer_advance_payment", {}))
-        self.assertEqual(payment_problem(text.replace("ООО «Завод Гладиум»", "ТОО «ENTRYX»"),
-                                         "customer_advance_payment", {"customerAdvanceSum": "3600000"}), "")
+        self.assertEqual(payment_problem("Плательщик: ТОО «Заказчик»\n" + text.replace("ООО «Завод Гладиум»", "ТОО «ENTRYX»"),
+                                         "customer_advance_payment", {"customerAdvanceSum": "3600000", "customerCompany": "Заказчик"}), "")
         self.assertFalse(check("Меню кафе. Суп 1200", {}, "payment", "customer_advance_payment")["ok"])
 
     def test_installation_documents_reject_a_cafe_menu(self):

@@ -99,7 +99,11 @@ def _key(agent: str) -> str:
 def _user(agent: str, scope: str = "") -> str:
     """Пользователь Dify веб-чата: свой на агента, а у чата сделки — ещё и на сделку (scope = первые 8 знаков id)."""
     scope = re.sub(r"[^0-9a-zA-Z-]", "", scope)[:12]
-    return f"web-{agent}" + (f"-{scope}" if scope else "")
+    from core_context import identity
+    import hashlib
+    login=identity.get()
+    owner='-'+hashlib.sha256(login.encode()).hexdigest()[:16] if login else ''
+    return f"web-{agent}" + owner + (f"-{scope}" if scope else "")
 
 
 def sse(payload: dict) -> str:
@@ -114,7 +118,7 @@ def agents() -> list[dict]:
     ]
 
 
-def stream(agent: str, query: str, conversation_id: str = "", scope: str = "") -> Iterator[str]:
+def stream(agent: str, query: str, conversation_id: str = "", scope: str = "", access: str = "") -> Iterator[str]:
     """Пересылает поток Dify как есть (строки data: {...}). Чужой или удалённый разговор — начинаем новый."""
     try:
         key = _key(agent)
@@ -122,7 +126,7 @@ def stream(agent: str, query: str, conversation_id: str = "", scope: str = "") -
         yield sse({"event": "error", "message": str(exc)})
         return
     for conv in ([conversation_id, ""] if conversation_id else [""]):
-        body = {"inputs": {}, "query": query, "response_mode": "streaming", "user": _user(agent, scope), "conversation_id": conv}
+        body = {"inputs": {'access':access} if access else {}, "query": query, "response_mode": "streaming", "user": _user(agent, scope), "conversation_id": conv}
         try:
             with httpx.stream("POST", f"{_api()}/chat-messages", headers={"Authorization": f"Bearer {key}"},
                               json=body, timeout=TIMEOUT) as r:

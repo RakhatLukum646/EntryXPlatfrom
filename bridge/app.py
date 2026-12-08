@@ -34,7 +34,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import (  # noqa: E402
     DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
-    checks_of, fill, step_of, upload_kinds,
+    checks_of, fill, payment_rest, step_of, upload_kinds,
 )
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
@@ -63,6 +63,10 @@ engine = Engine(crm, Agents(os.getenv("DIFY_API", "http://localhost/v1")), Store
 lock = threading.Lock()
 app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
 auth = Auth(DB_PATH.parent)
+engine.accounts = auth.accounts
+from core_context import identity as core_identity, can_see_task, can_see_deal
+from staff import configure_staff
+assign_staff_tasks = configure_staff(app,auth,engine,crm,PROCESS)
 
 
 @app.middleware("http")
@@ -72,6 +76,12 @@ async def require_login(request: Request, call_next):
     if path in PUBLIC:
         return await call_next(request)
     if path in INTERNAL and auth.internal(request.client.host if request.client else None, request.headers):
+        if access:=request.query_params.get('access'):
+            login=auth.context_user(access,request.query_params.get('agent',''))
+            if not login:return JSONResponse({'detail':'Контекст сотрудника недействителен'},status_code=403)
+            token=core_identity.set(login)
+            try:return await call_next(request)
+            finally:core_identity.reset(token)
         return await call_next(request)
     login = auth.user(request.cookies.get(COOKIE))
     if not login:
@@ -85,11 +95,28 @@ async def require_login(request: Request, call_next):
             return RedirectResponse('/service', status_code=303)
         if not (path.startswith('/api/service/') or path.startswith('/service') or path in {'/api/whoami', '/api/logout'}):
             return JSONResponse({'detail': 'Доступен только кабинет сервиса'}, status_code=403)
+    if agents is not None and not auth.users[login].get('service_role') and path in {'/status','/api/tracker','/api/tasks','/tasks'}:
+        return JSONResponse({'detail':'Откройте свои задачи в приложении'},status_code=403)
     agent = request.query_params.get("agent")
     if agents is not None and agent and agent not in agents:
         return JSONResponse({"detail": "Эта роль вам недоступна"}, status_code=403)
     request.state.user, request.state.agents = login, agents
-    return await call_next(request)
+    token=core_identity.set(login if auth.users[login].get('account_id') else None)
+    try:
+        if auth.users[login].get('account_id'):
+            identifiers=dict(request.query_params)
+            if request.method=='POST' and request.headers.get('content-type','').startswith('application/json'):
+                try:
+                    identifiers.update(await request.json())
+                except (ValueError,TypeError):
+                    return JSONResponse({'detail':'Некорректный запрос'},status_code=400)
+            if identifiers.get('task_id') and not can_see_task(engine,str(identifiers['task_id'])):
+                return JSONResponse({'detail':'Задача не найдена'},status_code=404)
+            if identifiers.get('deal_id') and not can_see_deal(engine,str(identifiers['deal_id'])):
+                return JSONResponse({'detail':'Проект не найден'},status_code=404)
+        return await call_next(request)
+    finally:
+        core_identity.reset(token)
 
 
 def check_agent(request: Request, agent: str) -> None:
@@ -134,13 +161,14 @@ def logout_api() -> JSONResponse:
 @app.get("/api/whoami")
 def whoami(request: Request) -> dict:
     login = request.state.user
-    return {"login": login, "name": auth.users[login]["name"]}
+    return {"login": login, "name": auth.users[login]["name"], 'admin':request.state.agents is None,
+            'roles':auth.users[login].get('roles',[])}
 
 from push import configure_push
 push_service = configure_push(app, crm, engine, DB_PATH, auth=auth)
 
 from service import configure_service
-service_desk = configure_service(app, auth=auth)
+service_desk = configure_service(app, auth=auth, crm=crm)
 
 from sales import configure_sales
 configure_sales(app, crm, engine, lock)
@@ -161,6 +189,8 @@ def sync_once() -> dict:
         except Exception:
             log.exception("upgrade of old tasks failed")
         deals = crm.list("opportunities")
+        assign_staff_tasks()
+        service_desk.business.sync_core(deals)
         for deal in deals:
             try:
                 engine.on_deal(deal)
@@ -305,6 +335,13 @@ def deal_facts(deal: dict) -> list[str]:
     if gate and engine.flag(deal, gate.get("when")):
         state = "выполнено" if engine.flag(deal, gate["flag"]) else f"НЕ выполнено. {gate['message']}"
         out.append(f"  шлюз на выходе из этапа, отметка «{PROCESS['flags'][gate['flag']]}»: {state}")
+    # Деньги считает код: модель не должна вычислять долг и срок сама (замечание к письму-требованию).
+    if rest := payment_rest(deal):
+        out.append("  расчёт оплаты от системы — в письмах и ответах бери только эти значения, ничего не пересчитывай: "
+                   + fill("к оплате {paymentRest} ₸; срок по договору {contractPaymentDue|не задан}; обещал оплатить {promisedPayDate|не называл};счёт № {shipmentCustomerInvoiceNumber|не указан}; "
+                          "договор № {customerContractNumber|не распознан}; получатель {ourCompanyName|не указан}; "
+                          "реквизиты: {ourRequisites|в счёте, не выдумывай их}",
+                          {**deal, **engine.suggested({"autofill": "customer_contract"}, deal), "paymentRest": rest}))
     docs = engine.store.docs(deal_id)
     latest = {d["kind"]: d["id"] for d in docs if d["kind"] in DOC_TYPES}
     from_pto = views.pto.result_ids(deal_id) if views.pto else set()
@@ -341,7 +378,7 @@ def context(agent: str = "") -> str:
     # Первая строка-метка: флоу Dify по ней отправит следующее сообщение в мост как причину ответа.
     lines = [PENDING_MARK] if engine.store.pending(agent) else []
     lines.append("Сделки:")
-    deals = crm.list("opportunities")
+    deals = [d for d in crm.list("opportunities") if can_see_deal(engine,d['id'])]
     for deal in deals:
         d = slim_deal(deal)
         lines.append("- " + "; ".join(f"{k}: {v}" for k, v in d.items()))
@@ -417,13 +454,21 @@ def app_css() -> FileResponse:
 @app.get("/api/me")
 def me_api(agent: str, request: Request) -> dict:
     """Экраны приложения: мои дела с вариантами ответа, мои проекты, на ком шаг, журнал сделки."""
-    return {**appdata.me(views, agent), 'can_open_today': request.state.agents is None}
+    data=appdata.me(views,agent)
+    person=auth.users[request.state.user]
+    if person.get('account_id'):data['people']=[person['name']]
+    data['alerts']=[a for a in service_desk.business.alerts() if request.state.agents is None or
+                    a.get('owner','').casefold() in {request.state.user.casefold(),person['name'].casefold()}]
+    return {**data, 'can_open_today': request.state.agents is None}
 
 
 @app.get("/api/agents")
 def agents_api(request: Request) -> list[dict]:
     allowed = request.state.agents  # админ видит все роли
-    return [a for a in webchat.agents() if allowed is None or a["key"] in allowed]
+    rows=[a for a in webchat.agents() if allowed is None or a["key"] in allowed]
+    if auth.users[request.state.user].get('account_id'):
+        for row in rows:row['people']=[auth.users[request.state.user]['name']]
+    return rows
 
 
 @app.get("/api/history")
@@ -457,7 +502,7 @@ async def chat_api(request: Request) -> StreamingResponse:
         # «Какие документы есть», «дай счёт завода» — мост отвечает сам, ссылками на файлы сделки.
         def documents() -> str | None:
             with lock:
-                return chat_docs.answer(query, body.get("scope") or "", crm.list("opportunities"),
+                return chat_docs.answer(query, body.get("scope") or "", [d for d in crm.list("opportunities") if can_see_deal(engine,d['id'])],
                                         engine.store.docs, PUBLIC_URL)
         try:
             listed = await run_in_threadpool(documents)
@@ -486,7 +531,8 @@ async def chat_api(request: Request) -> StreamingResponse:
             return StreamingResponse(once(), media_type="text/event-stream",
                                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     return StreamingResponse(
-        webchat.stream(agent, query, body.get("conversation_id") or "", body.get("scope") or ""),
+        webchat.stream(agent, query, body.get("conversation_id") or "", body.get("scope") or "",
+                       access=auth.context_token(request.state.user,agent) if auth.users[request.state.user].get('account_id') else ''),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -507,7 +553,7 @@ async def answer_api(request: Request) -> dict:
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
     check_agent(request, agent)
     row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+    if not row or not can_see_task(engine,task_id) or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
         raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
     files = []
     if len(body.get("files") or []) > 20:
@@ -532,6 +578,7 @@ async def answer_api(request: Request) -> dict:
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
                                 files, body.get("reason"), FILES_DIR, PUBLIC_URL)
+            engine.store.log(row[1],'actor',f"{auth.users[request.state.user]['name']} ({request.state.user}): {res['option']['label']}")
             if not res.get("kept"):  # «keep»: задача остаётся у человека, дальше ничего не открываем
                 engine.on_task_done(task_id)
             return res
@@ -547,7 +594,7 @@ async def answer_api(request: Request) -> dict:
 
 
 # Здесь не тот файл закрывает шаг и двигает деньги: проверяем не только при выборе, но и при ответе.
-VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice", *doc_check.OWN, *doc_check.SIGNS)
+VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice", "customer_payment", *doc_check.OWN, *doc_check.SIGNS)
 
 
 def verify_files(row: tuple, idx: int, files: list[tuple]) -> None:
@@ -760,6 +807,8 @@ async def pto_api(request: Request) -> dict:
 @app.get("/files/{doc_id}", include_in_schema=False)
 def file_api(doc_id: str) -> FileResponse:
     doc = engine.store.doc(doc_id)
+    if doc and not can_see_deal(engine,doc['deal_id']):
+        raise HTTPException(404,'Файл не найден')
     path = next((FILES_DIR / doc["deal_id"]).glob(f"{doc_id}_*"), None) if doc else None
     if not path:
         raise HTTPException(404, "Файл не найден")
@@ -815,6 +864,10 @@ checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_chec
                             doc_check.TruckClient.from_env())
 reviewer = engine.document_reviewer = delivery_docs.Reviewer(engine.store, FILES_DIR, doc_reader.Vision.from_env(),
                                                            doc_check.DeliveryClient.from_env())
+from document_aliases import configure_aliases
+configure_aliases(app,engine,reviewer,check_agent)
+from unloading import configure_unloading
+configure_unloading(app,engine,crm)
 
 
 def doc_text(deal_id: str, kind: str) -> str:

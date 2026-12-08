@@ -59,6 +59,9 @@ flags:
 
 # Текстовые поля сделки, которые заполняют люди и бот.
 fields:
+  customerCompany: "Заказчик по договору"
+  managerLogin: "Должностной логин менеджера"
+  serviceHandoverDate: "Дата сдачи объекта после монтажа для сервиса"
   salesContact: Контакт заказчика
   salesRequirements: Требования заказчика
   salesRequestedProductionDays: Требуемый срок изготовления, дней
@@ -130,6 +133,12 @@ fields:
   order1c: "Номер заказа 1С"
   arrivalTime: "Время прибытия"
   siteReadyDate: "Участок будет готов"
+  siteReadiness: "Готовность участка к разгрузке"
+  deliveredDate: "Поставка по акту"
+  contractPaymentDue: "Срок оплаты по договору"
+  customerContractNumber: "Номер договора с заказчиком"
+  promisedPayDate: "Заказчик обещал оплатить"
+  customerPaidSum: "Заказчик уже оплатил, ₸"
 
 # Документы сделки: какой файл загрузили в задаче (`upload: <ключ>`) и что открывает кнопка «Открыть» (`docs`).
 doc_types:
@@ -174,6 +183,9 @@ doc_types:
   snt_file: "Файл СНТ"
   storage_video: "Снять видео хранения"
   acceptance_act: "Загрузить акт приёма-передачи"
+  claim_photo: "Фото расхождения"
+  corrected_invoices: "Исправленные накладные"
+  claim_reply: "Ответ завода по рекламации"
   signed_invoices: "Подписать накладные у заказчика"
   customer_payment: "Загрузить платёжку заказчика"
 
@@ -199,11 +211,21 @@ phases:
   - {name: "Закрытие", stages: [NAKLADNYE, OZHIDAET_OPLATU, OPLACHENO]}
 
 # Суммы: в текстах бота и карточках — «2 400 000», в сделке хранится число.
-money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum, customerContractSum, customerContractPrice, shipmentCustomerInvoiceSum, waybillSum]
+money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum, customerContractSum, customerContractPrice, shipmentCustomerInvoiceSum, waybillSum, customerPaidSum, paymentRest]
 
 # Дорога от завода до объекта, дней (эталон ЖК «Атлант»: отгрузка 16-го, приёмка 23-го). Пока дату доставки
 # не вписали на границе, срок поставки на объект бот считает от готовности.
 transit_days: 7
+
+# Нерабочие будни РК — для сроков в банковских днях (производственный календарь 2027, tengrinews.kz).
+# Список на следующий год добавляйте сюда; Курбан айт 2027 выпадает на воскресенье.
+holidays: ['2026-12-16', '2027-01-01', '2027-01-04', '2027-01-07', '2027-03-08', '2027-03-15', '2027-03-22', '2027-03-23', '2027-03-24', '2027-05-03', '2027-05-07', '2027-05-10', '2027-07-06', '2027-10-25', '2027-12-16']
+
+# Реквизиты наших компаний для требования оплаты одной строкой (БИН, банк, ИИК, БИК).
+# Пока пусто, в тексте стоит «реквизиты в счёте».
+requisites:
+  Entryx: ''
+  MCPG: ''
 
 # Пояснения под статусами в группе проекта (тексты прототипа). Ключ — запись «group» из шага.
 # Каждый элемент списка — своя строка; строка с пустым полем сделки не показывается.
@@ -1382,6 +1404,8 @@ stages:
   - key: POGRUZKA
     label: Погрузка
     next: V_PUTI
+    require_before_departure: ['5/10', '5/18', '5/19']
+    gate: {flag: sntIssued, message: 'До выезда подпишите СНТ и запишите номер'}
     waves:
     - - role: yulia
         card: '5'
@@ -1494,7 +1518,6 @@ stages:
             slot: true
             multi_files: true
             reply: Принято.
-            group: Выехала машина
           - label: Без счёт-фактуры
             reason: true
             keep: true
@@ -1536,6 +1559,7 @@ stages:
           id: 5/18
           head: Шаг 5 · Погрузка
           title: Проверить ведомость фурнитуры
+          positions: hardware_list
           ask: '{deal}: Юль, сверь ведомость завода с заказом.'
           options:
           - label: Ведомость верна
@@ -1631,6 +1655,7 @@ stages:
           - {label: Сумма накладной, value: '{waybillSum|Проверьте в накладной завода}'}
     - []
   - key: V_PUTI
+    group_on_enter: Выехала машина
     label: В пути
     next: GRANICA
     waves:
@@ -1791,16 +1816,19 @@ stages:
           ask: '{deal}: Ерканат, что ответил начальник участка?'
           options:
           - label: Всё готово
-            close: site_decide
+            close: [site_decide, site_customer, site_transport]
+            set: {siteReadiness: Готов}
             reply: Записал.
           - label: Не готово
+            set: {siteReadiness: Не готов}
             reason: true
             reason_label: Что не готово
             keep: true
             save: true
             append_reason: siteReadyDate
             then: site_decide
-            reply: 'Записал. Женя получил задачу: перенести разгрузку или везти на склад. Когда участок будет готов, нажмите «Всё готово».'
+            also: [site_customer, site_transport]
+            reply: 'Записал. Менеджер решает вопрос с заказчиком, Руслан согласует машину, Женя выбирает перенос или склад. Когда участок будет готов, нажмите «Всё готово».'
           - label: Не отвечает
             reason: true
             keep: true
@@ -1889,6 +1917,7 @@ stages:
       - role: erkanat
         card: '10'
         id: 10/8
+        after_steps: ['10/2', '10/6']
         available_field: readyDate
         available_days: -1
         due_field: readyDate
@@ -1917,7 +1946,7 @@ stages:
           ask: '{deal}: Ерканат, отправь водителю ссылку 2ГИС. Проверь сводку: участок, грузчики, водитель.'
           summary: unload
           message_label: Текст начальнику участка и грузчикам — скопируйте и отправьте
-          message: '{deal}: фура будет на объекте {readyDate|в назначенный день}{arrivalTime? в :}{arrivalTime|}. Будьте готовы к разгрузке.'
+          message: '{deal}: фура будет на объекте {readyDate|в назначенный день}{arrivalTime? в :}{arrivalTime|}. Водитель: {driverName|не указан}, {driverPhone|телефон не указан}. Адрес: {objectAddress|уточните}. 2ГИС: {gisLink|уточните}. Будьте готовы к разгрузке.'
           options:
           - label: Отправил водителю ссылку
             reply: Готово.
@@ -1941,7 +1970,7 @@ stages:
           ask: '{deal}: Ерканат, фура будет на объекте в {arrivalTime|назначенное время}. Приезжай раньше: проверь место, проезд, грузчиков.'
           options:
           - label: На месте, всё готово
-            close: site_decide
+            close: [site_decide, site_customer, site_transport]
             reply: Отмечено.
           - label: Есть проблема
             reason: true
@@ -1950,7 +1979,9 @@ stages:
             save: true
             append_reason: siteReadyDate
             then: site_decide
-            reply: 'Записал. Женя получил задачу: перенести разгрузку или везти на склад. Когда всё будет готово, нажмите «На месте, всё готово».'
+            also: [site_customer, site_transport]
+            group: 'Приёмка: проблема на объекте. Менеджер и логист согласуют решение с заказчиком и перевозчиком.'
+            reply: 'Записал. Менеджер и логист получили задачи согласовать решение; Женя выбирает перенос или склад. Когда всё будет готово, нажмите «На месте, всё готово».'
           fields:
           - {key: siteReadyDate, label: Участок будет готов, type: date, required: false, not_past: true}
     - []
@@ -1969,35 +2000,29 @@ stages:
           reply: Отмечено.
         docs:
         - factory_scans
-        checks: []
+        checks: [Накладная, Счёт-фактура, CMR, Ведомость фурнитуры]
         chain:
-        - role: erkanat
-          card: '11'
-          id: 11/8
-          head: Шаг 11 · Разгрузка
-          title: Провести инструктаж грузчикам
-          ask: '{deal}: Ерканат, перед разгрузкой проведи инструктаж грузчикам:'
-          options:
-          - label: Проведён
-            reply: Отмечено.
-          checks:
-          - Сначала фурнитура, потом двери
-          - Большие к большим, левые к левым
-          - Дефект или недостача — сразу фото с этикеткой
         - role: erkanat
           card: '11'
           id: 11/2
           head: Шаг 11 · Разгрузка
           title: Посчитать фурнитуру
-          ask: '{deal}: Ерканат, посчитай фурнитуру по ведомости завода.'
+          ask: '{deal}: Ерканат, посчитай фурнитуру по ведомости завода. Грузчикам: сначала фурнитура, потом двери; большие к большим, левые к левым; дефект или недостачу сразу фотографировать с этикеткой.'
+          docs: [factory_scans]
+          optional_docs: [claim_photo]
+          positions: hardware
           options:
           - label: Сходится
+            facts_match: true
             reply: Записал.
           - label: Недостача
+            facts_report: true
             reason: true
-            keep: true
-            set:
-              hasDefect: true
+            reason_label: Чего не хватает и сколько
+            save: true
+            set: {hasDefect: true}
+            then: claim
+            reply: Записал недостачу и передал Юлии на рекламацию. Женя это видит. Подпись накладных откроется после решения по рекламации.
           checks:
           - Доводчики — по ведомости
           - Цилиндры — по ведомости
@@ -2005,34 +2030,28 @@ stages:
           - Фрамуги, если есть, — левые и правые по ведомости
         - role: erkanat
           card: '11'
-          id: 11/3
-          head: Шаг 11 · Разгрузка
-          title: Проверить раскладку дверей
-          ask: '{deal}: Ерканат, проверь раскладку дверей.'
-          options:
-          - label: Разложены, брака нет
-            reply: Записал.
-          - label: Есть брак
-            reason: true
-            keep: true
-            set:
-              hasDefect: true
-          checks:
-          - Левые — по ведомости
-          - Правые — по ведомости
-          - Большие и малые — отдельно
-        - role: erkanat
-          card: '11'
           id: 11/9
           head: Шаг 11 · Разгрузка
           title: Сверить подсчёт с накладной
-          ask: '{deal}: Ерканат, посчитай двери и погонаж и сверь с накладной {invoiceNumber|завода}.'
+          ask: '{deal}: Ерканат, посчитай двери и погонаж и сверь с накладной {waybillNumber|завода}. Впиши, сколько приехало по факту.'
+          docs: [factory_scans]
+          optional_docs: [claim_photo]
           options:
           - label: Сходится
+            facts_match: true
             reply: Записал.
-          positions: list
+          - label: Расхождение
+            reason: true
+            reason_label: Недостача, пересорт или брак — что именно
+            facts_report: true
+            save: true
+            set: {hasDefect: true}
+            then: claim
+            reply: Записал расхождение и передал Юлии на рекламацию. Женя это видит. Подпись накладных откроется после решения по рекламации.
+          positions: fact
           checks:
           - 'Дверей — по накладной{doorsCount? (в заказе :}{doorsCount|}{doorsCount?):}'
+          - Левые и правые, большие и малые — по накладной
           - Наличники и доборы — по накладной
           - Фрамуги, если есть, — по накладной
         - role: erkanat
@@ -2044,7 +2063,9 @@ stages:
           options:
           - label: Загрузить
             upload: storage_video
-            reply: Принято.
+            file_types: [mp4, mov, m4v, avi, mkv, 3gp, webm]
+            file_message: Нужно видео. Фото и документы здесь не подходят.
+            reply: Принято. Дата и время записаны в сделке.
           checks:
           - Видно двери и место хранения
         - role: erkanat
@@ -2056,12 +2077,16 @@ stages:
           options:
           - label: Загрузить
             upload: acceptance_act
+            slot: true
+            all_checks: true
+            stamp: deliveredDate
             reply: Принято.
             group: Двери приняты на объекте
           checks:
           - Подпись и печать объекта
-          - Двери приняты без замечаний
-          - Количество = накладная
+          - {t: Двери приняты без замечаний, unless: hasDefect}
+          - {t: Замечания по рекламации записаны в акт, when: hasDefect}
+          - Количество в акте = подсчёт
           spawn:
           - role: erkanat
             card: '11'
@@ -2073,18 +2098,51 @@ stages:
             - label: Сдано
               reply: Отмечено.
             blocking: false
+            checks: [Акт приёма-передачи, Накладная, Счёт-фактура, CMR, СНТ]
             docs:
             - acceptance_act
             - factory_scans
-    - - role: yulia
-        card: 11а
-        when: hasDefect
-        task: 'Оформить рекламацию заводу: позиции, количество, фото, номер накладной, акт. Решение завода — в реестр рекламаций.'
-        rules:
-        - Брак меняет количество — накладные корректируются до подписи
-        - Завод молчит 5 дней — повторное письмо и эскалация Опердиру
-        opts: claim
-        ask: ''
+            spawn:
+            - role: yulia
+              card: '11'
+              id: 11/10
+              head: Шаг 11 · Разгрузка
+              title: Принять акт приёма-передачи
+              ask: '{deal}: Юль, Ерканат сдал акт приёма-передачи. Отметь, что получила.'
+              blocking: false
+              docs: [acceptance_act]
+              options:
+              - label: Приняла акт
+                clear: [site_originals]
+                reply: Отмечено.
+              - label: Не всё
+                reason: true
+                reason_label: Чего не хватает
+                keep: true
+                once: true
+                then: site_originals
+                reply: Передал Ерканату. Когда оригинал будет у вас, нажмите «Приняла акт».
+            - role: buh
+              card: '11'
+              id: 11/11
+              head: Шаг 11 · Разгрузка
+              title: Принять документы завода
+              ask: '{deal}: Ерканат сдал документы завода. Отметь, что получили.'
+              blocking: false
+              docs: [factory_scans]
+              checks: [Накладная, Счёт-фактура, CMR, СНТ]
+              options:
+              - label: Приняли документы
+                clear: [site_originals]
+                reply: Отмечено.
+              - label: Не всё
+                reason: true
+                reason_label: Чего не хватает
+                keep: true
+                once: true
+                then: site_originals
+                reply: Передал Ерканату. Когда оригиналы будут у вас, нажмите «Приняли документы».
+    - []
   - key: NAKLADNYE
     label: Подпись накладных
     next: OZHIDAET_OPLATU
@@ -2098,8 +2156,12 @@ stages:
         options:
         - label: Загрузить
           upload: signed_invoices
+          slot: true
+          seal_check: true
           stamp: paymentDue
           stamp_days: paymentDays
+          stamp_from: deliveredDate
+          bank_days: true
           reply: Принято.
           group: Накладные подписаны заказчиком
         checks:
@@ -2107,6 +2169,7 @@ stages:
         - Доверенность приложена
         docs:
         - sales_invoices
+        - corrected_invoices
         - customer_poa
         spawn:
         - role: manager
@@ -2118,7 +2181,6 @@ stages:
           options:
           - label: Сдано
             reply: Отмечено.
-          blocking: false
           chain:
           - role: buh
             card: '12'
@@ -2128,10 +2190,17 @@ stages:
             ask: '{deal}: Данил сдал оригиналы накладных с доверенностью. Отметь, что получили.'
             options:
             - label: Получены
+              clear: [originals_missing]
               set:
                 originalsReceived: true
               reply: Отмечено.
-            blocking: false
+            - label: Не всё
+              reason: true
+              reason_label: 'Чего не хватает: накладные или доверенность'
+              keep: true
+              once: true
+              then: originals_missing
+              reply: Передал Данилу. Когда всё будет у вас, нажмите «Получены».
     - []
   - key: OZHIDAET_OPLATU
     label: Ожидает оплату
@@ -2142,16 +2211,22 @@ stages:
         id: 13/1
         head: Шаг 13 · Оплата
         title: Отправить требование оплаты
-        ask: '{deal}: Данил, отправь заказчику требование оплаты: сумма, оплатить до {paymentDue|даты по договору}, реквизиты.'
+        ask: '{deal}: Данил, отправь заказчику требование оплаты. Сумму и срок посчитал бот.'
         options:
         - label: Отправлено
           save: true
           reply: Отмечено.
         type: letter
+        autofill: customer_contract
         docs: [shipment_customer_invoice, contract]
         info:
-        - {label: Счёт заказчику, value: '{shipmentCustomerInvoiceNumber}'}
-        - {label: Сумма счёта, value: '{shipmentCustomerInvoiceSum}'}
+        - {label: Договор, value: '{customerContractNumber|Номер не распознан — откройте договор}'}
+        - {label: Счёт заказчику, value: '{shipmentCustomerInvoiceNumber|Нет номера}'}
+        - {label: Сумма счёта, value: '{shipmentCustomerInvoiceSum|Нет суммы}'}
+        - {label: К оплате с учётом аванса, value: '{paymentRest|Нет суммы счёта — проверьте счёт заказчику}'}
+        - {label: Поставка по акту, value: '{deliveredDate|Нет даты акта}'}
+        message_label: Текст требования — скопируйте и отправьте вместе со счётом
+        message: '{deal}: просим оплатить поставку{customerContractNumber? по договору № :}{customerContractNumber|}, счёт № {shipmentCustomerInvoiceNumber|—}. К оплате {paymentRest|—} ₸, срок — до {paymentDue|даты по договору}. Получатель — {ourCompanyName|ENTRYX}, {ourRequisites|реквизиты в счёте}.'
         fields:
         - key: paymentDue
           label: Оплата до
@@ -2171,6 +2246,10 @@ stages:
           - label: Отправлено
             reply: Отмечено.
           type: letter
+          info:
+          - {label: Осталось оплатить, value: '{paymentRest|Нет суммы счёта}'}
+          message_label: Текст напоминания — скопируйте и отправьте
+          message: '{deal}: напоминаем об оплате по счёту № {shipmentCustomerInvoiceNumber|—}. Осталось оплатить {paymentRest|—} ₸ до {paymentDue|даты по договору}.'
         - role: manager
           card: '13'
           id: 13/3
@@ -2181,13 +2260,19 @@ stages:
           head: Шаг 13 · Оплата
           title: 'Оплата: что ответил заказчик'
           ask: '{deal}: Данил, сегодня срок оплаты. Что ответил заказчик?'
+          fields:
+          - {key: promisedPayDate, label: 'Если не оплатил: когда обещает или когда переспросить', type: date, required: false, not_past: true}
           options:
           - label: Оплатил
             reply: Записал.
           - label: Не оплатил
             reason: true
             keep: true
+            save: true
+            need: [promisedPayDate]
+            move: {paymentDue: promisedPayDate}
             then: payment_decide
+            reply: Записал и передал Жене. Спрошу снова в указанный день.
         - role: manager
           card: '13'
           id: 13/7
@@ -2197,10 +2282,41 @@ stages:
           options:
           - label: Загрузить
             upload: customer_payment
+            slot: true
+            reply: Принято. Бухгалтерия проверит деньги по выписке.
+          info:
+          - {label: К оплате, value: '{paymentRest|Нет суммы счёта}'}
+          checks:
+          - Платёж от заказчика на нашу компанию
+        - role: buh
+          card: '13'
+          id: 13/8
+          head: Шаг 13 · Оплата
+          title: Подтвердить оплату по выписке
+          ask: '{deal}: Найдите оплату заказчика в выписке и отметьте, вся ли сумма пришла.'
+          docs: [customer_payment]
+          info:
+          - {label: Должно прийти, value: '{paymentRest|Нет суммы счёта}'}
+          fields:
+          - {key: customerPaidSum, label: 'Если не всё: сколько пришло, ₸', type: number, min: 1, required: false}
+          options:
+          - label: Пришла вся сумма
+            no_open_problems: true
+            close: [payment_decide, payment_wait, payment_rest]
             reply: Поставка закрыта, оплата получена.
             group: Оплачено
-          checks:
-          - Сумма по счёту
+          - label: Пришла не вся
+            reason: true
+            reason_label: Комментарий по оплате
+            keep: true
+            save: true
+            need: [customerPaidSum]
+            then: payment_rest
+            reply: Записал остаток и передал Данилу. Когда придёт всё, нажмите «Пришла вся сумма».
+          - label: Денег нет
+            reason: true
+            keep: true
+            then: payment_decide
     - []
     gate:
       flag: originalsReceived
@@ -2324,10 +2440,15 @@ option_sets:
   unload:
     - {label: "Разгружено, брака нет"}
     - {label: "Есть брак или недостача", reason: true, set: {hasDefect: true}}
+  claim_delivery:
+    - {label: "Замена на объекте"}
+  invoice_correct:
+    - {label: "Загрузить", upload: corrected_invoices, reply: "Принято."}
+    - {label: "Корректировка не нужна", reason: true, reply: "Записал."}
   claim:
-    - {label: "Замена за счёт завода"}
-    - {label: "Скидка на следующий заказ"}
-    - {label: "Завод отказал", reason: true}
+    - {label: "Замена за счёт завода", upload: claim_reply, then: claim_delivery, reply: "Принято. Поставил вам задачу довезти замену: она не пропадёт, пока не отметите."}
+    - {label: "Скидка на следующий заказ", upload: claim_reply, then: invoice_correct, reply: "Принято. Бухгалтерия исправит накладные под принятое количество до подписи."}
+    - {label: "Завод отказал", reason: true, then: invoice_correct, reply: "Записал. Бухгалтерия исправит накладные под принятое количество до подписи."}
     - {label: "Завод молчит 5 дней", reason: true, then: claim_escalate}
   payment:
     - {label: "Оплата пришла"}
@@ -2373,8 +2494,16 @@ branches:
   snt_fix:        {role: anara, card: "7", due_days: 1, opts: snt, task: "Позиции нет в Нацкаталоге. Добавить позицию, затем записать номер СНТ в карточке «Оформить и подписать СНТ»."}
   queue_retry:    {role: ruslan, card: "8", due_days: 1, opts: queue, task: "Водитель ещё не купил очередь на границу. Узнать у него дату прохода и вписать её в карточку границы."}
   site_decide:    {role: zhenya, card: "10", blocking: false, due_days: 1, opts: site_decide, task: "На объекте не готово место или проезд. Решить: переносим разгрузку или везём на склад."}
+  site_customer: {role: manager, card: "10", blocking: false, due_days: 1, opts: decided, task: "Участок не готов. Согласовать с заказчиком перенос, простой или хранение. Готовность участка: {siteReadyDate|дата неизвестна}; доставка: {readyDate|дата неизвестна}."}
+  site_transport: {role: ruslan, card: "10", blocking: false, due_days: 1, opts: decided, task: "Участок не готов. Согласовать с перевозчиком сдвиг машины, простой или хранение. Готовность участка: {siteReadyDate|дата неизвестна}; доставка: {readyDate|дата неизвестна}."}
   loaders_price:  {role: zhenya, card: "10", due_days: 1, opts: loaders_price, task: "Грузчики подняли цену. Правило: цену фиксируем заранее. Согласовать или искать других."}
   loaders_find:   {role: erkanat, card: "10", due_days: 1, opts: loaders, task: "Найти других грузчиков по согласованной цене."}
+  claim:          {role: yulia, card: "11а", due_days: 1, opts: claim, task: "Оформить рекламацию заводу: позиции, количество, фото, номер накладной, акт."}
+  claim_delivery: {role: yulia, card: "11а", blocking: false, due_days: 7, opts: claim_delivery, task: "Довезти замену по рекламации и убедиться, что она на объекте."}
+  site_originals: {role: erkanat, card: "11", blocking: false, due_days: 1, opts: decided, task: "Не все оригиналы дошли. Довезти недостающие."}
+  originals_missing: {role: manager, card: "12", due_days: 1, opts: decided, task: "Бухгалтерия получила не все оригиналы накладных. Довезти недостающие."}
+  payment_rest:   {role: manager, card: "13", blocking: false, due_days: 2, opts: decided, task: "Заказчик оплатил не всю сумму. Напомнить об остатке."}
+  invoice_correct: {role: buh, card: "11а", due_days: 1, opts: invoice_correct, task: "Принято меньше, чем в накладной. Исправить накладные под принятое количество до подписи."}
   claim_escalate: {role: zhenya, card: "11а", due_days: 1, opts: decided, task: "Завод 5 дней молчит по рекламации. Повторное письмо ушло, нужно решение Опердира."}
-  payment_decide: {role: zhenya, card: "13", due_days: 1, opts: payment_decide, task: "Заказчик не оплатил поставку в срок. Решить по монтажу."}
-  payment_wait:   {role: buh, card: "13", due_days: 3, opts: payment, task: "Ждём оплату после просрочки. Найти оплату в выписке и отметить её."}
+  payment_decide: {role: zhenya, card: "13", due_days: 1, opts: payment_decide, task: "Заказчик не оплатил поставку в срок. Решить по монтажу.", info: &debt [{label: Долг, value: "{paymentRest}"}, {label: Срок по договору, value: "{contractPaymentDue}"}, {label: Просрочка, value: "{overdueDays}"}, {label: Обещал оплатить, value: "{promisedPayDate}"}]}
+  payment_wait:   {role: buh, card: "13", due_days: 3, opts: payment, task: "Ждём оплату после просрочки. Найти оплату в выписке и отметить её.", info: *debt}

@@ -9,7 +9,7 @@ from delivery_docs import Reviewer
 from engine import STEP_CATALOG, checks_of, step_of
 from test_delivery_docs import PACKET, docx_bytes
 
-COUNTED = ("11/2", "11/3", "11/9", "11/4")
+COUNTED = ("11/2", "11/9", "11/4")
 
 
 class UnloadChecklistTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class UnloadChecklistTests(unittest.TestCase):
         self.case.engine.answer(row[0], 0, checks=checks_of(step_of(row), self.deal()),
                                 files=[("packet.docx", docx_bytes(PACKET), "factory_scans")], files_dir=self.files)
         card = self.card(self.case.start("11/9", stage="RAZGRUZKA"))
-        self.assertEqual(card["positions"], {"mode": "list", "rows": [{"name": "Дверь ДП-01 левая", "qty": "10"}]})
+        self.assertEqual(card["positions"], {"mode": "fact", "rows": [{"name": "Дверь ДП-01 левая", "qty": "10"}]})
 
     def test_open_card_loses_the_old_numbers_on_upgrade(self):
         row = self.case.start("11/2", stage="RAZGRUZKA")

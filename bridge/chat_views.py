@@ -88,9 +88,11 @@ class ChatViews:
         if not roles:
             return []
         marks = ",".join("?" * len(roles))
-        return self.engine.store.db.execute(
+        rows = self.engine.store.db.execute(
             f"select id, deal_id, stage, wave, role, card, blocking, spec from task where done=0 and role in ({marks})", roles
         ).fetchall()
+        from core_context import can_see_task
+        return [row for row in rows if can_see_task(self.engine,row[0])]
 
     def find_row(self, agent: str, query: str) -> tuple | None:
         m = ID_RE.search(query or "")
@@ -129,6 +131,9 @@ class ChatViews:
         deals = {d["id"]: d for d in self.crm.list("opportunities")}
         tasks = {t["id"]: t for t in self.crm.open_tasks()}
         for row in self.open_rows(agent):
+            from core_context import can_see_task
+            if not can_see_task(self.engine,row[0]):
+                continue
             if row[1] not in deals:
                 continue
             if not self.engine.available(step_of(row) or {}, deals[row[1]]):
@@ -380,6 +385,9 @@ class ChatViews:
         see_all = agent == "rukovoditel"
         out = []
         for deal in self.crm.list("opportunities"):
+            from core_context import can_see_deal
+            if not can_see_deal(self.engine,deal['id']):
+                continue
             key = deal.get("stage")
             if key not in STAGES:
                 continue

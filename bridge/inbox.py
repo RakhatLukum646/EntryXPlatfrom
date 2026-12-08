@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from chat_views import clean_title
 from engine import BUSINESS_TZ, PROCESS, STAGES, Engine, step_of
 from twenty import Twenty
+from core_context import identity,can_see_deal,can_see_task,task_person
 
 ESC = PROCESS.get("escalation", {})
 ESC_TO = ESC.get("to", "zhenya")
@@ -28,8 +29,11 @@ def inbox(crm: Twenty, engine: Engine, agent: str) -> dict:
     roles = set(PROCESS["agents"].get(agent, {}).get("roles", []))
     lead = ESC_TO in roles
     persons = {PROCESS["roles"][r]["person"] for r in roles}
-    deals = {d["id"]: d for d in crm.list("opportunities")}
-    tasks = {t["id"]: t for t in crm.open_tasks()}  # закрытые задачи уведомлениям не нужны
+    deals = {d["id"]: d for d in crm.list("opportunities") if can_see_deal(engine,d['id'])}
+    tasks = {t["id"]: t for t in crm.open_tasks() if can_see_task(engine,t['id'])}  # только личные назначения
+    if identity.get() and getattr(engine,'accounts',None):
+        person=next((p for p in engine.accounts.list() if p['login']==identity.get()),None)
+        persons={person['name']} if person else set()
     db = engine.store.db
     items: list[dict] = []
 
@@ -57,7 +61,7 @@ def inbox(crm: Twenty, engine: Engine, agent: str) -> dict:
         due = _parse(task.get("dueAt"))
         if not due:
             continue
-        person = PROCESS["roles"][role]["person"]
+        person = task_person(engine,task_id,role)
         title = clean_title(task.get("title"))
         due = due.astimezone(BUSINESS_TZ)
         days_late = (now.astimezone(BUSINESS_TZ).date() - due.date()).days

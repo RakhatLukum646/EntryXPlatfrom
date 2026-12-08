@@ -41,7 +41,7 @@ class ServiceRoleTests(unittest.TestCase):
             request.state.agents = self.accounts[self.login]['agents']
             return await call_next(request)
 
-        with patch.dict(os.environ, {'SERVICE_SUPABASE_URL': 'https://source.invalid', 'SERVICE_SUPABASE_KEY': 'sb_secret_test',
+        with patch.dict(os.environ, {'SERVICE_SOURCE':'supabase', 'SERVICE_SUPABASE_URL': 'https://source.invalid', 'SERVICE_SUPABASE_KEY': 'sb_secret_test',
                                     'SERVICE_READ_ONLY': 'false', 'SERVICE_TASKS_DB': str(Path(self.tmp.name)/'service.db')}):
             self.source = configure_service(app, auth=SimpleNamespace(users=self.accounts))
         self.source.transport = httpx.MockTransport(self.upstream)
@@ -101,11 +101,15 @@ class ServiceRoleTests(unittest.TestCase):
         for suffix in ('', '/chat', '/media/'+str(uuid4())):
             self.assertEqual(self.web.get(f'/api/service/requests/{ID}'+suffix).status_code, 404)
         self.assertEqual(self.web.post(f'/api/service/requests/{ID}/workflow', json={'id':str(uuid4()), 'action':'assign', 'version':self.version}).status_code, 404)
+        self.assertEqual(self.web.get('/api/service/notifications').json()['items'], [])
         self.assertEqual(self.web.get('/api/service/team').status_code, 403)
         self.assertEqual(self.web.get('/api/service/tasks').status_code, 403)
         self.assertEqual(len(self.data.calls), before)
         self.login = 'dmitry'
         self.assertEqual(self.web.get(f'/api/service/requests/{ID}').status_code, 200)
+        notifications = self.web.get('/api/service/notifications').json()['items']
+        self.assertTrue(notifications)
+        self.assertTrue(all(n['request_id']==ID for n in notifications))
         self.assertEqual(self.act('assign', assignee_id=ALEX).status_code, 403)
 
     def test_reassignment_immediately_revokes_previous_technician(self):

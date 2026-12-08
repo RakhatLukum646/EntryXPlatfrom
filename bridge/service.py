@@ -117,11 +117,14 @@ class ServiceClient:
         return rows[0]
 
 
-def configure_service(app, auth=None):
+def configure_service(app, auth=None, crm=None):
     client = ServiceClient(os.getenv("SERVICE_SUPABASE_URL", ""), os.getenv("SERVICE_SUPABASE_KEY", ""))
     read_only = os.getenv("SERVICE_READ_ONLY", "").lower() in {"1", "true", "yes"}
     tasks = ServiceTasks(os.getenv("SERVICE_TASKS_DB") or
                          Path(os.getenv("BRIDGE_DB") or Path(__file__).with_name("data") / "bridge.db").with_name("service-tasks.db"))
+    if os.getenv('SERVICE_SOURCE','').lower()=='local':
+        from service_local import LocalServiceClient
+        client=LocalServiceClient(tasks.path.with_name('service-source.db'),tasks.path.with_name('service-media'))
     router = APIRouter()
     bot = ServiceBot()
     workflow = ServiceWorkflow(tasks.path)
@@ -140,7 +143,11 @@ def configure_service(app, auth=None):
 
     def decorate(row):
         phase = {'open': 'new', 'in_progress': 'working'}.get(row['status'], row['status'])
-        return {**row, 'service': workflow.get(row['id']) or {'phase': phase, 'version': 0}}
+        visit=workflow.get(row['id']) or {'phase': phase, 'version': 0}
+        contract=business.snapshot(row,visit)
+        if contract.get('object'):
+            contract['object']={k:v for k,v in contract['object'].items() if k not in {'retention_amount','retention_received','retention_remaining','retention_conditions','retention_owner','retention_due','retention_overdue','receipts','documents'}}
+        return {**row, 'service': visit, 'contract':contract}
 
     def phase_of(row):
         return row['status'] if row['status'] in {'closed', 'cancelled'} else row['service']['phase']
@@ -157,6 +164,12 @@ def configure_service(app, auth=None):
         if read_only:
             raise HTTPException(403, 'Заявки доступны только для просмотра')
 
+    from service_business import configure_service_business
+    business=configure_service_business(router,client,workflow,access,writable,tasks.path.with_name('service-business.db'),crm=crm)
+    client.business=business
+    from service_report_draft import configure_report_draft
+    configure_report_draft(router,client,workflow,access,bot)
+
     @router.get("/service", include_in_schema=False)
     def page(request: Request):
         access(request)
@@ -172,7 +185,24 @@ def configure_service(app, auth=None):
     def config(request: Request):
         person = access(request)
         return {"configured": client.configured, "read_only": read_only, "bot_configured": bot.configured,
-                'identity': person, 'technician_closes': False}
+                'identity': person, 'can_switch_core': getattr(request.state,'agents',[]) is None, 'technician_closes': False,'source':'entryx' if getattr(client,'is_local',False) else 'doorapp'}
+
+    @router.get('/api/service/notifications')
+    def service_notifications(request: Request, offset: int = 0):
+        person = access(request)
+        if not 0 <= offset <= 1_000_000:
+            raise HTTPException(422, 'Неверная страница')
+        ids = workflow.managed_ids() if person['role'] == 'lead' else workflow.assigned_ids(person['profile_id'])
+        events = []
+        for rid in ids:
+            events.extend({'id': e['id'], 'request_id': rid, 'body': e['body'], 'at': e['at']} for e in workflow.history(rid))
+            visit = workflow.get(rid)
+            if visit.get('report_id'):
+                events.append({'id': 'report:'+visit['report_id'], 'request_id': rid,
+                               'body': (visit.get('completed_by') or 'Исполнитель')+' отправил фото/видеоотчёт',
+                               'at': visit['completed_at']})
+        events.sort(key=lambda e: (e['at'], e['id']), reverse=True)
+        return {'items': events[offset:offset+50], 'has_more': len(events)>offset+50}
 
     @router.get("/service-ui.js", include_in_schema=False)
     @router.get("/service-request-ui.js", include_in_schema=False)
@@ -321,6 +351,10 @@ def configure_service(app, auth=None):
         path = records[0]["storage_path"]
         if not path or path.startswith("/") or ".." in path.split("/") or ":" in path:
             raise HTTPException(422, "Некорректный путь файла")
+        if getattr(client,'is_local',False):
+            target=client.file(path)
+            if not target.is_file():raise HTTPException(404,'Файл не найден')
+            return FileResponse(target,media_type=records[0].get('mime_type') or 'application/octet-stream',headers={'Cache-Control':'no-store'})
         signed = client.storage("POST", "object/sign/request-media/" + quote(path, safe="/"), body={"expiresIn": 3600})
         url = signed.get("signedURL", "")
         if not url.startswith("/object/sign/request-media/"):
@@ -404,6 +438,7 @@ def configure_service(app, auth=None):
                 raise HTTPException(409, 'Исходная заявка уже закрыта; верните её в работу')
             assignee = None
             if command.action == 'assign':
+                business.dispatch_check(source,workflow.get(request_id))
                 candidates = client.call('GET', 'profiles', params={'id': f'eq.{command.assignee_id}', 'role': 'eq.installer',
                                                                  'select': 'id,full_name', 'limit': '1'})
                 if not candidates:

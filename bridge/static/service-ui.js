@@ -48,10 +48,24 @@ async function changeStatus(next){
   catch(e){message.textContent=e.message;}
   finally{busy=false;content.querySelectorAll('button').forEach(b=>b.disabled=false);}
 }
+let serviceNotifications=[];
+async function loadServiceNotifications(append=false){
+  const g=++generation;current=null;main.setAttribute('aria-busy','true');message.textContent='';
+  if(!append)content.innerHTML='<div class="service-empty">Загружаю уведомления…</div>';
+  try{
+    const data=await api('notifications?offset='+(append?serviceNotifications.length:0));if(g!==generation)return;
+    serviceNotifications=append?[...serviceNotifications,...data.items]:data.items;
+    content.innerHTML=`<h1>Уведомления</h1><p class="service-sub">Изменения по ${serviceIdentity.role==='technician'?'вашим выездам':'заявкам сервиса'}</p><div class="service-list service-notifications">${serviceNotifications.map(n=>`<button class="service-card" data-request="${esc(n.request_id)}"><small>${esc(serviceWorkflowUI.when(n.at))}</small><p>${esc(n.body)}</p><span class="service-card-open">Открыть заявку →</span></button>`).join('')||'<div class="service-empty"><b>Пока нет уведомлений</b>Здесь появятся назначения и изменения заявок.</div>'}</div>${data.has_more?'<button class="service-button service-more" data-more-notifications>Показать ещё</button>':''}`;
+    return true;
+  }catch(e){if(g===generation){message.textContent=e.message;content.innerHTML='<button class="service-button" data-retry>Повторить</button>';}return false;}
+  finally{if(g===generation)main.setAttribute('aria-busy','false');}
+}
 function selectedId(){const h=location.hash.slice(1);return /^[0-9a-f-]{36}$/i.test(h)?h:null;}
 function refresh(){
   if(busy)return;
   const hash=location.hash.slice(1);
+  document.querySelectorAll('.service-nav a').forEach(el=>{if(el.getAttribute('href')===(hash==='inbox'?'/service#inbox':'/service'))el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
+  if(hash==='inbox')return loadServiceNotifications();
   if(serviceIdentity.role==='technician'&&(hash==='tasks'||hash==='new-task'||hash.startsWith('task/'))){location.hash='';return;}
   if(hash==='new-task'){if(!document.getElementById('create-task-form'))renderTaskForm();return;}
   const match=/^task\/([0-9a-f-]{36})$/i.exec(hash);
@@ -62,7 +76,8 @@ function refresh(){
 }
 content.addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b||busy)return;
-  if(b.dataset.task){location.hash='task/'+b.dataset.task;}
+  if(b.hasAttribute('data-more-notifications')){loadServiceNotifications(true);}
+  else if(b.dataset.task){location.hash='task/'+b.dataset.task;}
   else if(b.hasAttribute('data-task-back')){location.hash='tasks';}
   else if(b.dataset.taskStatus){changeTaskStatus(b.dataset.taskStatus);}
   else if(b.dataset.request){location.hash=b.dataset.request;}
@@ -76,10 +91,29 @@ content.addEventListener('click',e=>{
   else if(b.id==='close-no'){document.getElementById('confirm-close').hidden=true;}
 });
 window.addEventListener('hashchange',()=>{refresh();window.scrollTo(0,0);});
-installServiceRefresh({canRefresh:()=>!busy&&main.getAttribute('aria-busy')!=='true'&&['','tasks'].includes(location.hash.slice(1))&&!document.querySelector('dialog[open]'),refresh});
+installServiceRefresh({canRefresh:()=>!busy&&main.getAttribute('aria-busy')!=='true'&&['','tasks','inbox'].includes(location.hash.slice(1))&&!document.querySelector('dialog[open]'),refresh});
 document.getElementById('new-task').addEventListener('click',()=>{if(!busy){newTaskId=crypto.randomUUID();location.hash='new-task';}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('#service-chat textarea')?.value.trim()&&!document.getElementById('work-report'))refresh();});
-async function start(){try{const c=await api('config');configured=c.configured;readOnly=!!c.read_only;serviceIdentity=c.identity||serviceIdentity;document.querySelector('.service-head small').textContent=serviceIdentity.role==='technician'?'Сервисник · '+serviceIdentity.name:'Руководитель сервиса';document.body.classList.toggle('service-technician',serviceIdentity.role==='technician');if(serviceIdentity.role==='technician'){document.getElementById('new-task').hidden=true;document.querySelectorAll('[data-crm-link]').forEach((el,i)=>{if(i===0){el.href='/service';el.setAttribute('aria-current','page');}else el.hidden=true;});document.querySelector('.service-nav a:last-child').hidden=true;}if(readOnly)document.querySelector('.service-head small').textContent='Сервис · заявки только для просмотра';refresh();}catch(e){message.textContent=e.message;content.innerHTML='';main.setAttribute('aria-busy','false');}}
+async function start(){
+  try{
+    const c=await api('config');configured=c.configured;readOnly=!!c.read_only;serviceIdentity=c.identity||serviceIdentity;
+    document.getElementById('business-link').hidden=serviceIdentity.role!=='lead';
+    document.body.classList.toggle('service-technician',serviceIdentity.role==='technician');
+    document.querySelector('.service-head small').textContent='Сервис';
+    document.getElementById('service-role-name').textContent=serviceIdentity.name;
+    document.getElementById('service-role-title').textContent=serviceIdentity.role==='technician'?'Сервисник':'Руководитель сервиса';
+    if(serviceIdentity.role==='technician')document.querySelectorAll('.service-head-actions>a,#new-task').forEach(el=>el.hidden=true);
+    if(c.can_switch_core){
+      try{
+        const response=await fetch('/api/agents');if(!response.ok)throw Error();
+        const agents=await response.json();
+        document.getElementById('service-role-options').innerHTML=agents.map(a=>`<a href="/app?agent=${encodeURIComponent(a.key)}"><b>${esc((a.people||[]).join(', ')||a.title)}</b><small>${esc((a.roles||[]).join(', '))}</small></a>`).join('');
+      }catch{document.getElementById('service-role-options').innerHTML='<a href="/app">Открыть выбор роли в приложении</a>';}
+    }
+    if(readOnly)document.querySelector('.service-head small').textContent='Сервис · только просмотр';
+    refresh();
+  }catch(e){message.textContent=e.message;content.innerHTML='';main.setAttribute('aria-busy','false');}
+}
 function openBotTaskDraft(draft){taskDraft={...draft};newTaskId=crypto.randomUUID();location.hash='new-task';}
 function renderTaskForm(){
   ++generation;current=null;message.textContent='';main.setAttribute('aria-busy','false');newTaskId=newTaskId||crypto.randomUUID();
@@ -117,4 +151,5 @@ content.addEventListener('submit',async e=>{
   catch(err){message.textContent=err.message;}
   finally{busy=false;const b=form.querySelector('button[type=submit]');if(b)b.disabled=false;}
 });
+document.getElementById('service-logout').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST'});location.assign('/login');});
 start();

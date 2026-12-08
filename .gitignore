@@ -29,3 +29,28 @@ artifacts/urls.json
 
 # Dify сам генерирует из шаблона при запуске
 dify/nginx/conf.d/default.conf
+
+# Мобильное приложение: зависимости, кеши и результаты сборки
+mobile/node_modules/
+mobile/artifacts/
+mobile/android/**/.gradle/
+mobile/android/**/build/
+mobile/android/**/.cxx/
+mobile/android/**/local.properties
+mobile/android/capacitor-cordova-android-plugins/
+mobile/android/app/src/main/assets/public/
+mobile/android/app/src/main/assets/capacitor.config.json
+mobile/android/app/src/main/assets/capacitor.plugins.json
+mobile/ios/**/Pods/
+mobile/ios/**/build/
+mobile/ios/**/DerivedData/
+mobile/**/*.apk
+mobile/**/*.aab
+
+# Локальные настройки IDE и ключи подписи мобильного приложения
+mobile/**/.idea/
+mobile/**/*.iml
+mobile/**/*.keystore
+mobile/**/*.jks
+mobile/**/key.properties
+mobile/**/keystore.properties

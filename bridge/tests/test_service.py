@@ -53,7 +53,7 @@ class ServiceTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.task_db = str(Path(tmp.name) / "service-tasks.db")
-        with patch.dict(os.environ, {"SERVICE_SUPABASE_URL": "https://example.supabase.co", "SERVICE_SUPABASE_KEY": "private-test-key", "SERVICE_TASKS_DB": self.task_db}):
+        with patch.dict(os.environ, {"SERVICE_SOURCE":"supabase", "SERVICE_SUPABASE_URL": "https://example.supabase.co", "SERVICE_SUPABASE_KEY": "private-test-key", "SERVICE_TASKS_DB": self.task_db}):
             self.source = configure_service(app)
         self.source.transport = httpx.MockTransport(self.upstream)
         self.web = LocalClient(app)

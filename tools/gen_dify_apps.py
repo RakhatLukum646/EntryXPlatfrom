@@ -554,6 +554,7 @@ def build_app(process: dict, agent_key: str, provider: str, model_name: str) -> 
     mid_chat = 60 + (bridge_rows + (row - bridge_rows - 1) / 2) * 130
     nodes[:0] = [
         node(S, X[0], 300, {"title": "Start", "type": "start", "variables": [
+            hidden_var("access", "Подписанный контекст сотрудника", "text-input", 2000),
             hidden_var("role", "Роль (заполняет мост)"),
             hidden_var("stage", "Этап (заполняет мост)"),
             hidden_var("stage_key", "Код этапа (заполняет мост)"),
@@ -562,7 +563,7 @@ def build_app(process: dict, agent_key: str, provider: str, model_name: str) -> 
         ]}),
         node(H, X[1], 300, {
             "title": "Данные CRM", "type": "http-request", "desc": "Живые сделки и задачи роли из Twenty через мост",
-            "method": "get", "url": f"{BRIDGE_URL}/context?agent={agent_key}",
+            "method": "get", "url": f"{BRIDGE_URL}/context?agent={agent_key}&access={{{{#start.access#}}}}",
             "authorization": {"type": "no-auth", "config": None},
             "headers": "", "params": "", "body": {"type": "none", "data": []},
             "timeout": {"connect": 5, "read": 15, "write": 15},
@@ -595,7 +596,7 @@ def build_app(process: dict, agent_key: str, provider: str, model_name: str) -> 
             "title": "Кнопки: Сегодня / Подтвердить / Черновик / Проекты", "type": "http-request",
             "method": "get", "url": f"{BRIDGE_URL}/chat",
             "authorization": {"type": "no-auth", "config": None},
-            "headers": "", "params": f"agent:{agent_key}\nq:{{{{#sys.query#}}}}", "body": {"type": "none", "data": []},
+            "headers": "", "params": f"agent:{agent_key}\nq:{{{{#sys.query#}}}}\naccess:{{{{#start.access#}}}}", "body": {"type": "none", "data": []},
             "timeout": {"connect": 5, "read": 20, "write": 20},
             "retry_config": {"enabled": False, "max_retries": 1, "retry_interval": 1000},
             "error_strategy": "default-value",
@@ -612,7 +613,7 @@ def build_app(process: dict, agent_key: str, provider: str, model_name: str) -> 
             "title": "Дела с кнопками (мост)", "type": "http-request",
             "method": "get", "url": f"{BRIDGE_URL}/chat",
             "authorization": {"type": "no-auth", "config": None},
-            "headers": "", "params": f"agent:{agent_key}\nq:{CMD_ACTIONS}", "body": {"type": "none", "data": []},
+            "headers": "", "params": f"agent:{agent_key}\nq:{CMD_ACTIONS}\naccess:{{{{#start.access#}}}}", "body": {"type": "none", "data": []},
             "timeout": {"connect": 5, "read": 15, "write": 15},
             "retry_config": {"enabled": False, "max_retries": 1, "retry_interval": 1000},
             "error_strategy": "default-value",

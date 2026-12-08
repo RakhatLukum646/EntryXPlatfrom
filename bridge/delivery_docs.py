@@ -214,7 +214,7 @@ def poa(text, summary, deal, kind, model=None, today=None):
     return result(problems, unknown, facts)
 
 
-def compare(invoice, specification):
+def compare(invoice, specification, aliases=None):
     """Точное сопоставление позиций/размеров; неоднозначные и усечённые таблицы не объявляем совпавшими."""
     if not invoice or not specification:
         return result(unknown=["Для сверки нужны накладная и окончательная спецификация."])
@@ -225,10 +225,11 @@ def compare(invoice, specification):
         return result(unknown=["Распознаватель вернул некорректную таблицу. Нужна ручная сверка."])
     if any((amount((s.get("totals") or {}).get("positions")) or 0) > len(s.get("items") or []) for s in (invoice, specification)):
         return result(unknown=["Таблица распознана не полностью; автоматическая сверка невозможна."])
-    def grouped(items):
+    def grouped(items,mapping=None):
         out = {}
         for item in items:
             key = (norm(item.get("name")), norm(item.get("size")))
+            key=(mapping or {}).get(key,key)
             if not key[0] or amount(item.get("qty")) is None:
                 return None
             row = out.setdefault(key, {"name": item["name"], "qty": Decimal(0), "sum": Decimal(0), "sums": True})
@@ -237,7 +238,7 @@ def compare(invoice, specification):
             row["sums"] &= v is not None
             row["sum"] += v or Decimal(0)
         return out
-    actual, expected = grouped(left), grouped(right)
+    actual, expected = grouped(left,aliases), grouped(right)
     if actual is None or expected is None:
         return result(unknown=["В таблице не распознаны наименование или количество."])
     problems, unknown = [], []
@@ -265,7 +266,11 @@ def compare(invoice, specification):
     if problems:
         shipped, ordered = (sum(row["qty"] for row in rows.values()) for rows in (actual, expected))
         more = len(problems) - 8
-        problems = [f"Всего в накладной {shipped} шт, в спецификации {ordered} шт.", *problems[:8],
+        paid = [amount((s.get("totals") or {}).get("sum")) for s in (invoice, specification)]
+        same = shipped == ordered and None not in paid and abs(paid[0] - paid[1]) <= Decimal("0.01")
+        head = (f"Количество ({shipped} шт) и итоговая сумма совпадают — расходятся только названия или размеры."
+                if same else f"Всего в накладной {shipped} шт, в спецификации {ordered} шт.")
+        problems = [head, *problems[:8],
                     *([f"И ещё расхождений: {more}."] if more > 0 else [])]
     report = result(problems, unknown, [f"Сверено позиций: {len(actual)} / {len(expected)}"])
     # Частичная отгрузка и другое написание у завода выглядят так же, как ошибка: решает человек.
@@ -315,6 +320,8 @@ def extract(name, data, vision=None):
 
 class Reviewer:
     def __init__(self, store, files_dir, vision=None, model=None):
+        from document_aliases import DocumentAliases
+        self.aliases=DocumentAliases(store)
         self.store, self.files_dir, self.vision, self.model = store, Path(files_dir), vision, model
         self._positions = {}
         with store.lock:
@@ -375,10 +382,10 @@ class Reviewer:
         docs = [d for d in docs if " (подписано)" not in d["name"]] or docs
         return [d for d in docs if d["task_id"] == docs[-1]["task_id"]] if docs else []
 
-    def positions(self, deal_id):
-        """Позиции накладной завода для карточек — из уже прочитанного, без вызова моделей."""
+    def positions(self, deal_id, source="waybill"):
+        """Позиции накладной или ведомости завода для карточек — из уже прочитанного, без вызова моделей."""
         docs = self.batch(deal_id)
-        key = (deal_id, tuple(d["id"] for d in docs))
+        key = (deal_id, source, tuple(d["id"] for d in docs))
         if key in self._positions:
             return self._positions[key]
         reads = []
@@ -393,7 +400,11 @@ class Reviewer:
                 reads.append(json.loads(row[0]) if row else extract(doc["name"], data))
             except Exception:
                 reads.append({"text": "", "summary": {}})
-        bill = self.waybill(self.bundle(reads)) if reads else None
+        bill = None
+        if reads and source == "waybill":
+            bill = self.waybill(self.bundle(reads))
+        elif reads and (piece := sections(self.bundle(reads).get("text") or "").get("hardware")):
+            bill = json.loads(doc_table.main(piece)["summary"])
         rows = {}
         for item in (bill or {}).get("items") or []:
             name = " ".join(x for x in (str(item.get("name") or "").strip(), str(item.get("size") or "").strip()) if x)
@@ -562,14 +573,15 @@ class Reviewer:
     def comparison(self, deal_id):
         loaded = self.saved(deal_id, "factory_scans")
         spec = self.saved(deal_id, "spec_final")
-        report = compare(self.waybill(loaded) if loaded else None, spec["summary"] if spec else None)
+        report = compare(self.waybill(loaded) if loaded else None, spec["summary"] if spec else None,self.aliases.mappings(deal_id))
         if loaded and (hidden := self.unreadable(loaded)):
             note = f"Не прочитано файлов погрузки: {hidden}. В них может быть ещё одна накладная."
             report = {**report, **result(report["problems"], [*report["unknown"], note], report["facts"])}
         return report
 
     def sources(self, deal_id):
-        return json.dumps([d["id"] for d in self.store.docs(deal_id) if d["kind"] in {"factory_scans", "spec_final"}])
+        return json.dumps({'docs':[d['id'] for d in self.store.docs(deal_id) if d['kind'] in {'factory_scans','spec_final'}],
+                           'aliases':self.aliases.rows(deal_id)},ensure_ascii=False)
 
     def review_task(self, task_id, deal_id):
         sources = self.sources(deal_id)
@@ -624,9 +636,11 @@ class Reviewer:
         return {"prefill": prefill, "reports": reports}
 
 def contract_values(text):
+    number = re.search(r"договор[^\n№]{0,60}№\s*([\w/-][\w./-]{0,40}[\w/]|\d+)", text[:800], re.I)
     match = re.search(r"(?:сумма|стоимость|цена)\s+(?:настоящего\s+)?договора[^\d\n]{0,40}(\d[\d \u00a0]*(?:[.,]\d{1,2})?)", text, re.I)
     price = re.search(r"цена\s+(?:за\s+)?(?:одн[а-я]*\s+)?(?:двер[а-я]*|единиц[а-я]*)[^\d\n]{0,20}(\d[\d \u00a0]*(?:[.,]\d{1,2})?)", text, re.I)
     return {k: v for k, v in {
         "customerContractSum": str(doc_table.number(match[1].strip())) if match else "",
         "customerContractPrice": str(doc_table.number(price[1].strip())) if price else "",
+        "customerContractNumber": number[1] if number else "",
     }.items() if v and v != "None"}
