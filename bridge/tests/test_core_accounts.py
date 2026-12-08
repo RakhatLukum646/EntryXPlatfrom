@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from fastapi import FastAPI,Request
 from fastapi.testclient import TestClient
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auth import Auth,COOKIE
 from core_context import identity,can_see_task
 from engine import PROCESS
