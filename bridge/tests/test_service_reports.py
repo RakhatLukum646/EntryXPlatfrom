@@ -89,6 +89,21 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(storage.headers['Content-Type'], 'image/png')
         self.assertNotIn('Authorization', storage.headers)
 
+    def test_request_photo_is_before_media_and_cannot_complete_work_report(self):
+        response=self.web.post(f'/api/service/requests/{ID}/media?stage=before',files={'file':('photo.png',PNG,'image/png')})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json()['item']['stage'],'before')
+        self.assertEqual(self.media[0]['stage'],'before')
+        report=self.report(response.json()['item']['id'],close=False)
+        self.assertEqual(self.web.post(f'/api/service/requests/{ID}/report',json=report).status_code,422)
+        self.assertEqual(self.row['status'],'in_progress')
+        self.assertEqual(self.history,[])
+
+    def test_invalid_attachment_stage_never_writes_storage(self):
+        response=self.web.post(f'/api/service/requests/{ID}/media?stage=invalid',files={'file':('photo.png',PNG,'image/png')})
+        self.assertEqual(response.status_code,422)
+        self.assertFalse(self.calls)
+
     def test_svg_and_spoofed_mime_are_rejected_without_storage_write(self):
         self.assertEqual(self.upload(b'<svg onload="alert(1)">').status_code, 422)
         self.assertFalse(any(c.method == 'POST' for c in self.calls))

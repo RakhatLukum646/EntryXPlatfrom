@@ -44,7 +44,9 @@ def media_type(data):
     raise HTTPException(422, "Выберите фото JPEG, PNG, WebP, HEIC или видео MP4, MOV, WebM")
 
 
-def upload_media(client, request_id, data):
+def upload_media(client, request_id, data, stage='after'):
+    if stage not in {'before', 'after'}:
+        raise HTTPException(422, 'Неверный тип вложения')
     row = client.get(request_id)
     if row["status"] in {"closed", "cancelled"}:
         raise HTTPException(409, "Сначала откройте заявку заново")
@@ -59,7 +61,7 @@ def upload_media(client, request_id, data):
                    headers={"Content-Type": mime, "x-upsert": "false"})
     try:
         rows = client.call("POST", "media", body={"id": media_id, "request_id": str(request_id),
-                           "kind": kind, "stage": "after", "storage_path": path,
+                           "kind": kind, "stage": stage, "storage_path": path,
                            "mime_type": mime, "size_bytes": len(data)})
         return rows[0]
     except Exception:

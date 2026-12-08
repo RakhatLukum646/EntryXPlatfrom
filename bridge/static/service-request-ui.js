@@ -62,6 +62,28 @@ window.serviceRequestUI = {
     if(serviceWorkflowUI.tech())serviceWorkflowUI.renderTech(data);
     else serviceWorkflowUI.renderLead(data);
   },
+  attachments(r){
+    const canUpload=!readOnly&&!['closed','cancelled'].includes(r.status)&&(serviceIdentity.role==='lead'||['assigned','working','problem'].includes(r.service?.phase));
+    return `<section class="service-request-attachments"><h2>Фото и видео по заявке</h2><div id="request-attachments-list">${this.media.length?this.mediaTiles(this.media):'<p class="service-sub">Вложений пока нет.</p>'}</div>${canUpload?'<div class="service-actions"><button class="service-button" type="button" data-pick="request-photo-gallery">Прикрепить фото</button><button class="service-button" type="button" data-pick="request-photo-camera">Снять фото</button></div><input type="file" id="request-photo-gallery" accept="image/*" multiple hidden><input type="file" id="request-photo-camera" accept="image/*" capture="environment" hidden><p class="service-sub">Фото сохраняются в этой заявке. До 8 файлов за раз, каждый до 25 МБ.</p>':''}<p id="attachment-state" class="service-report-state" role="status" aria-live="polite"></p></section>`;
+  },
+  async uploadAttachments(input){
+    if(busy||!current)return;
+    const files=[...input.files];input.value='';if(!files.length)return;
+    const state=document.getElementById('attachment-state');
+    if(files.length>8){state.textContent='Можно прикрепить до 8 фото за раз.';return;}
+    if(files.some(f=>f.size>25*1024*1024)){state.textContent='Один файл — не больше 25 МБ.';return;}
+    const id=current.id,buttons=[...content.querySelectorAll('button:not(:disabled)')];state.classList.remove('error');busy=true;buttons.forEach(b=>b.disabled=true);
+    try{
+      for(let i=0;i<files.length;i++){
+        state.textContent=`Загружаю фото ${i+1} из ${files.length}…`;
+        const body=new FormData();body.append('file',files[i]);
+        const result=await api('requests/'+id+'/media?stage=before',{method:'POST',body});this.media.push(result.item);
+        const host=document.getElementById('request-attachments-list');if(host)host.innerHTML=this.mediaTiles(this.media);
+      }
+      state.textContent='Фото прикреплены к заявке.';
+    }catch(e){state.classList.add('error');state.textContent=e.message+' Уже загруженные фото сохранены.';}
+    finally{busy=false;buttons.forEach(b=>{if(b.isConnected)b.disabled=false;});}
+  },
   draft() { if(!this.drafts.has(current.id))this.drafts.set(current.id,{id:crypto.randomUUID(),comment:'',cause:'unknown',media_ids:[]});return this.drafts.get(current.id); },
   reportForm(r) {
     if(readOnly||['closed','cancelled'].includes(r.status))return '';
@@ -124,7 +146,8 @@ document.addEventListener('click',event=>{
   if(button.dataset.pick)document.getElementById(button.dataset.pick)?.click();
 });
 document.addEventListener('change',event=>{
-  const input=event.target;if(input.type==='file'&&input.id.startsWith('report-'))serviceRequestUI.upload(input);
+  const input=event.target;if(input.type==='file'&&input.id.startsWith('request-photo-'))serviceRequestUI.uploadAttachments(input);
+  if(input.type==='file'&&input.id.startsWith('report-'))serviceRequestUI.upload(input);
   if(input.name==='evidence'){
     const d=serviceRequestUI.draft();const ids=[...document.querySelectorAll('input[name=evidence]:checked')].map(el=>el.value);
     if(ids.length>8){input.checked=false;serviceRequestUI.reportState('Можно выбрать до 8 файлов.',true);return;}

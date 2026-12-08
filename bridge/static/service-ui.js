@@ -19,7 +19,8 @@ async function api(path,options){
   if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'Не удалось выполнить действие');
   return data;
 }
-const switchHTML=()=>`<div class="service-switch"><a href="#" ${view==='requests'?'aria-current="page"':''}>Заявки</a><a href="#tasks" ${view==='tasks'?'aria-current="page"':''}>Задачи сервиса</a></div>`;
+const serviceLink=path=>path+(serviceAgent?(path.includes('?')?'&':'?')+'agent='+encodeURIComponent(serviceAgent):'');
+const switchHTML=()=>`<div class="service-switch"><a href="#" ${view==='requests'?'aria-current="page"':''}>Заявки</a><a href="#tasks" ${view==='tasks'?'aria-current="page"':''}>Задачи сервиса</a>${serviceIdentity.role==='lead'?`<a href="${esc(serviceLink('/service/business'))}">ЖК и аналитика</a>`:''}</div>`;
 function renderList(){
   if(view==='requests'){serviceRequestUI.renderList();return;}
   content.innerHTML=`<h1>Сервис</h1><p class="service-sub">${view==='tasks'?'Самостоятельные задачи сервиса':'Заявки на обслуживание и ремонт'}</p>${switchHTML()}
@@ -101,7 +102,6 @@ async function start(){
     const c=await api('config');configured=c.configured;readOnly=!!c.read_only;serviceIdentity=c.identity?{...c.identity,name:c.identity.display_name||c.identity.name}:serviceIdentity;
     serviceSource=c.source||'doorapp';serviceAgent=c.active_role||serviceAgent;
     if(serviceAgent){const u=new URL(location.href);u.searchParams.set('agent',serviceAgent);history.replaceState(null,'',u);document.querySelectorAll('.service-nav a,.service-head-actions>a').forEach(a=>{const link=new URL(a.href);link.searchParams.set('agent',serviceAgent);a.href=link.pathname+link.search+link.hash;});}
-    document.getElementById('business-link').hidden=serviceIdentity.role!=='lead';
     document.body.classList.toggle('service-technician',serviceIdentity.role==='technician');
     document.querySelector('.service-head small').textContent='Сервис';
     document.getElementById('service-role-name').textContent=serviceIdentity.name;

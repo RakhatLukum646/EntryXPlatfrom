@@ -373,7 +373,7 @@ def configure_service(app, auth=None, crm=None):
         return RedirectResponse(client.url + "/storage/v1" + url, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/service/requests/{request_id}/media")
-    async def add_media(request_id: UUID, request: Request):
+    async def add_media(request_id: UUID, request: Request, stage: Literal["before", "after"] = "after"):
         person = access(request, request_id)
         if person['role'] == 'technician' and workflow.get(request_id)['phase'] not in {'assigned', 'working', 'problem'}:
             raise HTTPException(409, 'Заявка уже передана на проверку')
@@ -388,7 +388,7 @@ def configure_service(app, auth=None, crm=None):
             data = await file.read(MAX_MEDIA + 1)
         # Storage and PostgREST are synchronous; do not block realtime's event loop.
         from starlette.concurrency import run_in_threadpool
-        item = await run_in_threadpool(upload_media, client, request_id, data)
+        item = await run_in_threadpool(upload_media, client, request_id, data, stage)
         item["url"] = media_url(request,request_id,item["id"])
         item.pop("storage_path", None)
         return {"item": item}
