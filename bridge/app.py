@@ -21,7 +21,7 @@ import time
 from datetime import datetime, timezone
 from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse, parse_qs
 
 import httpx
 from dotenv import load_dotenv
@@ -31,6 +31,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 
 load_dotenv(Path(__file__).with_name(".env"))
 
+from role_navigation import ROLE_COOKIE, RoleNavigation, is_service, SERVICE_LEAD
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import (  # noqa: E402
     DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
@@ -90,16 +91,30 @@ async def require_login(request: Request, call_next):
             return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
         return JSONResponse({"detail": "Войдите в приложение"}, status_code=401)
     agents = auth.agents_of(login)
-    if auth.users[login].get('service_role'):
-        if path in ('/app', '/') and request.method == 'GET':
-            return RedirectResponse('/service', status_code=303)
-        if not (path.startswith('/api/service/') or path.startswith('/service') or path in {'/api/whoami', '/api/logout'}):
-            return JSONResponse({'detail': 'Доступен только кабинет сервиса'}, status_code=403)
+    if auth.users[login].get('service_role') and not agents:
+        if not (path.startswith('/api/service/') or path.startswith('/service') or
+                path in {'/app','/','/api/agents','/api/whoami','/api/logout'}):
+            return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     if agents is not None and not auth.users[login].get('service_role') and path in {'/status','/api/tracker','/api/tasks','/tasks'}:
         return JSONResponse({'detail':'Откройте свои задачи в приложении'},status_code=403)
-    agent = request.query_params.get("agent")
-    if agents is not None and agent and agent not in agents:
-        return JSONResponse({"detail": "Эта роль вам недоступна"}, status_code=403)
+    agent = request.query_params.get('agent', '')
+    service_path = path.startswith('/service') or path.startswith('/api/service/')
+    referer = urlparse(request.headers.get('referer', ''))
+    referer_role = parse_qs(referer.query).get('agent', [''])[0] if referer.netloc == request.url.netloc and referer.path.startswith('/service') else ''
+    selected = agent or referer_role or request.cookies.get(ROLE_COOKIE, '')
+    if service_path or (path == '/app' and is_service(agent)):
+        if not selected or not is_service(selected):
+            selected = navigation.default(login)
+            if not is_service(selected): selected = SERVICE_LEAD
+        try:
+            request.state.service_view = navigation.service_view(login, selected)
+            request.state.active_role = selected
+        except HTTPException as exc:
+            return JSONResponse({'detail':exc.detail}, status_code=exc.status_code)
+    if is_service(agent) and not service_path and path != '/app':
+        return JSONResponse({'detail':'Откройте эту роль в разделе сервиса'},status_code=403)
+    if agents is not None and agent and not is_service(agent) and agent not in agents:
+        return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     request.state.user, request.state.agents = login, agents
     token=core_identity.set(login if auth.users[login].get('account_id') else None)
     try:
@@ -145,7 +160,8 @@ async def login_api(request: Request) -> JSONResponse:
         raise HTTPException(429, str(exc)) from exc
     if not ok:
         raise HTTPException(401, "Неверный логин или пароль")
-    res = JSONResponse({"ok": True, "next": "/service" if auth.users[str(body['login']).strip()].get('service_role') else "/app"})
+    res = JSONResponse({"ok": True, "next": "/app"})
+    res.delete_cookie(ROLE_COOKIE, path="/")
     res.set_cookie(COOKIE, auth.issue(str(body["login"]).strip()), max_age=SESSION_DAYS * 86400, httponly=True,
                    samesite="lax", secure=_secure(request), path="/")
     return res
@@ -155,6 +171,7 @@ async def login_api(request: Request) -> JSONResponse:
 def logout_api() -> JSONResponse:
     res = JSONResponse({"ok": True})
     res.delete_cookie(COOKIE, path="/")
+    res.delete_cookie(ROLE_COOKIE, path="/")
     return res
 
 
@@ -169,6 +186,7 @@ push_service = configure_push(app, crm, engine, DB_PATH, auth=auth)
 
 from service import configure_service
 service_desk = configure_service(app, auth=auth, crm=crm)
+navigation = RoleNavigation(auth, webchat.agents, service_desk)
 
 from sales import configure_sales
 configure_sales(app, crm, engine, lock)
@@ -441,9 +459,28 @@ def inbox_api(agent: str = "manager") -> dict:
 
 
 @app.get("/app", include_in_schema=False)
-def chat_page() -> FileResponse:
-    """Веб-чат с агентом роли: кнопки снизу, уведомления в той же вкладке."""
-    return FileResponse(Path(__file__).with_name("static") / "chat.html")
+def chat_page(request: Request):
+    """The common application entry opens the permitted flow selected in the role dropdown."""
+    login = request.state.user
+    key = request.query_params.get('agent') or request.cookies.get(ROLE_COOKIE) or navigation.default(login)
+    user = auth.users[login]
+    if is_service(key):
+        navigation.service_view(login, key)
+        response = RedirectResponse('/service?agent='+quote(key, safe=''), status_code=303)
+    else:
+        allowed = user.get('agents', [])
+        if allowed is not None and key not in allowed:
+            if request.query_params.get('agent'):
+                raise HTTPException(403, 'Эта роль вам недоступна')
+            key = navigation.default(login)
+            if is_service(key):
+                response = RedirectResponse('/app?agent='+quote(key, safe=''), status_code=303)
+                response.delete_cookie(ROLE_COOKIE)
+                return response
+        response = FileResponse(Path(__file__).with_name('static') / 'chat.html')
+    response.set_cookie(ROLE_COOKIE, key, httponly=True, samesite='lax', secure=_secure(request), path='/')
+    return response
+
 
 
 @app.get("/app.css", include_in_schema=False)
@@ -464,11 +501,7 @@ def me_api(agent: str, request: Request) -> dict:
 
 @app.get("/api/agents")
 def agents_api(request: Request) -> list[dict]:
-    allowed = request.state.agents  # админ видит все роли
-    rows=[a for a in webchat.agents() if allowed is None or a["key"] in allowed]
-    if auth.users[request.state.user].get('account_id'):
-        for row in rows:row['people']=[auth.users[request.state.user]['name']]
-    return rows
+    return navigation.catalog(request.state.user)
 
 
 @app.get("/api/history")

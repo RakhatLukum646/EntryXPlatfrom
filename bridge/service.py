@@ -160,6 +160,12 @@ def configure_service(app, auth=None, crm=None):
                                                            'limit': '100', 'order': 'created_at.desc,id.desc'})
         return [decorate(row) for row in rows]
 
+    def media_url(request, request_id, media_id):
+        url = f'/api/service/requests/{request_id}/media/{media_id}'
+        if selected := getattr(request.state, 'active_role', None):
+            url += '?agent='+quote(selected, safe='')
+        return url
+
     def writable():
         if read_only:
             raise HTTPException(403, 'Заявки доступны только для просмотра')
@@ -173,7 +179,12 @@ def configure_service(app, auth=None, crm=None):
     @router.get("/service", include_in_schema=False)
     def page(request: Request):
         access(request)
-        return FileResponse(Path(__file__).with_name("static") / "service.html", headers={"Cache-Control": "no-store"})
+        response = FileResponse(Path(__file__).with_name("static") / "service.html", headers={"Cache-Control": "no-store"})
+        if selected := getattr(request.state, 'active_role', None):
+            from role_navigation import ROLE_COOKIE
+            response.set_cookie(ROLE_COOKIE, selected, httponly=True, samesite='lax',
+                                secure=request.url.scheme=='https' or request.headers.get('x-forwarded-proto')=='https', path='/')
+        return response
 
     @router.get("/service-chat.js", include_in_schema=False)
     def chat_script(request: Request):
@@ -185,7 +196,7 @@ def configure_service(app, auth=None, crm=None):
     def config(request: Request):
         person = access(request)
         return {"configured": client.configured, "read_only": read_only, "bot_configured": bot.configured,
-                'identity': person, 'can_switch_core': getattr(request.state,'agents',[]) is None, 'technician_closes': False,'source':'entryx' if getattr(client,'is_local',False) else 'doorapp'}
+                'identity': person, 'active_role':getattr(request.state,'active_role',None), 'can_switch_core': getattr(request.state,'agents',[]) is None, 'technician_closes': False,'source':'entryx' if getattr(client,'is_local',False) else 'doorapp'}
 
     @router.get('/api/service/notifications')
     def service_notifications(request: Request, offset: int = 0):
@@ -333,7 +344,7 @@ def configure_service(app, auth=None, crm=None):
         media = client.call("GET", "media", params={"request_id": f"eq.{request_id}", "select": MEDIA_FIELDS,
                                                     "order": "created_at.desc", "limit": "100"})
         for item in media:
-            item["url"] = f"/api/service/requests/{request_id}/media/{item['id']}"
+            item["url"] = media_url(request,request_id,item["id"])
             item.pop("storage_path", None)
         if person['role'] == 'technician':
             for key in ('price', 'amount_paid', 'payment_note', 'payment_status', 'paid_at', 'bitrix_task_id'):
@@ -378,7 +389,7 @@ def configure_service(app, auth=None, crm=None):
         # Storage and PostgREST are synchronous; do not block realtime's event loop.
         from starlette.concurrency import run_in_threadpool
         item = await run_in_threadpool(upload_media, client, request_id, data)
-        item["url"] = f"/api/service/requests/{request_id}/media/{item['id']}"
+        item["url"] = media_url(request,request_id,item["id"])
         item.pop("storage_path", None)
         return {"item": item}
 

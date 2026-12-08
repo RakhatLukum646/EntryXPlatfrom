@@ -9,9 +9,11 @@ const content=document.getElementById('content'), message=document.getElementByI
 let serviceIdentity={role:'lead',name:'Руководитель'},serviceDay=null;
 let filter='active',items=[],hasMore=false,current=null,generation=0,busy=false,configured=false,readOnly=false,view='requests',newTaskId=null,taskDraft=null;
 const params=new URLSearchParams(location.search),agent=params.get('agent');
+let serviceAgent=agent?.startsWith('service-')?agent:'',serviceSource='doorapp';
 document.querySelectorAll('[data-crm-link]').forEach(a=>{if(agent){const u=new URL(a.href);u.searchParams.set('agent',agent);a.href=u.pathname+u.search+u.hash;}});
 async function api(path,options){
-  const r=await fetch('/api/service/'+path,options);
+  const roleQuery=serviceAgent?(path.includes('?')?'&':'?')+'agent='+encodeURIComponent(serviceAgent):'';
+  const r=await fetch('/api/service/'+path+roleQuery,options);
   if(r.status===401){location.assign('/login?next='+encodeURIComponent(location.pathname+location.search+location.hash));throw Error('Войдите в приложение');}
   const data=await r.json();
   if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'Не удалось выполнить действие');
@@ -64,7 +66,7 @@ function selectedId(){const h=location.hash.slice(1);return /^[0-9a-f-]{36}$/i.t
 function refresh(){
   if(busy)return;
   const hash=location.hash.slice(1);
-  document.querySelectorAll('.service-nav a').forEach(el=>{if(el.getAttribute('href')===(hash==='inbox'?'/service#inbox':'/service'))el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
+  document.querySelectorAll('.service-nav a').forEach(el=>{if(new URL(el.href).hash===(hash==='inbox'?'#inbox':''))el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
   if(hash==='inbox')return loadServiceNotifications();
   if(serviceIdentity.role==='technician'&&(hash==='tasks'||hash==='new-task'||hash.startsWith('task/'))){location.hash='';return;}
   if(hash==='new-task'){if(!document.getElementById('create-task-form'))renderTaskForm();return;}
@@ -96,18 +98,20 @@ document.getElementById('new-task').addEventListener('click',()=>{if(!busy){newT
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('#service-chat textarea')?.value.trim()&&!document.getElementById('work-report'))refresh();});
 async function start(){
   try{
-    const c=await api('config');configured=c.configured;readOnly=!!c.read_only;serviceIdentity=c.identity||serviceIdentity;
+    const c=await api('config');configured=c.configured;readOnly=!!c.read_only;serviceIdentity=c.identity?{...c.identity,name:c.identity.display_name||c.identity.name}:serviceIdentity;
+    serviceSource=c.source||'doorapp';serviceAgent=c.active_role||serviceAgent;
+    if(serviceAgent){const u=new URL(location.href);u.searchParams.set('agent',serviceAgent);history.replaceState(null,'',u);document.querySelectorAll('.service-nav a,.service-head-actions>a').forEach(a=>{const link=new URL(a.href);link.searchParams.set('agent',serviceAgent);a.href=link.pathname+link.search+link.hash;});}
     document.getElementById('business-link').hidden=serviceIdentity.role!=='lead';
     document.body.classList.toggle('service-technician',serviceIdentity.role==='technician');
     document.querySelector('.service-head small').textContent='Сервис';
     document.getElementById('service-role-name').textContent=serviceIdentity.name;
     document.getElementById('service-role-title').textContent=serviceIdentity.role==='technician'?'Сервисник':'Руководитель сервиса';
     if(serviceIdentity.role==='technician')document.querySelectorAll('.service-head-actions>a,#new-task').forEach(el=>el.hidden=true);
-    if(c.can_switch_core){
+    {
       try{
         const response=await fetch('/api/agents');if(!response.ok)throw Error();
         const agents=await response.json();
-        document.getElementById('service-role-options').innerHTML=agents.map(a=>`<a href="/app?agent=${encodeURIComponent(a.key)}"><b>${esc((a.people||[]).join(', ')||a.title)}</b><small>${esc((a.roles||[]).join(', '))}</small></a>`).join('');
+        document.getElementById('service-role-options').innerHTML=agents.map(a=>`<a href="${esc(a.url||'/app?agent='+encodeURIComponent(a.key))}" ${a.key===c.active_role?'aria-current="page"':''}><b>${esc((a.people||[]).join(', ')||a.title)}</b><small>${esc((a.roles||[]).join(', '))}</small></a>`).join('');
       }catch{document.getElementById('service-role-options').innerHTML='<a href="/app">Открыть выбор роли в приложении</a>';}
     }
     if(readOnly)document.querySelector('.service-head small').textContent='Сервис · только просмотр';

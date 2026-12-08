@@ -8,8 +8,9 @@ def identity(request, auth=None):
     if not login:
         raise HTTPException(403, 'Войдите в сервис')
     user = auth.users.get(login, {}) if auth else {}
-    role = user.get('service_role') or getattr(request.state, 'service_role', None)
-    profile = user.get('profile_id') or getattr(request.state, 'service_profile_id', None)
+    view = getattr(request.state, 'service_view', None)
+    role = (view['role'] if view else None) or user.get('service_role') or getattr(request.state, 'service_role', None)
+    profile = (view.get('profile_id') if view else None) or user.get('profile_id') or getattr(request.state, 'service_profile_id', None)
     if getattr(request.state, 'agents', []) is None and not role:
         role = 'lead'
     if role not in {'lead', 'technician'}:
@@ -20,7 +21,7 @@ def identity(request, auth=None):
         except ValueError:
             raise HTTPException(403, 'Кабинет сервисника не привязан к исполнителю') from None
     return {'login': login, 'name': user.get('name') or getattr(request.state, 'service_name', login),
-            'role': role, 'profile_id': profile}
+            'role': role, 'profile_id': profile, 'display_name': view['display_name'] if view else user.get('name', login)}
 
 
 def require_lead(person):
