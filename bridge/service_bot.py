@@ -78,7 +78,7 @@ class ServiceBot:
         payload = {"inputs": {
             "card_context": json.dumps(context, ensure_ascii=False),
             "chat_history": json.dumps([{"question": t["query"][:1000], "answer": t["answer"][:1500]} for t in previous[-8:]], ensure_ascii=False),
-            "today": datetime.now(timezone(timedelta(hours=6))).date().isoformat()},
+            "today": datetime.now(timezone(timedelta(hours=5))).date().isoformat()},
             "query": question, "response_mode": "blocking", "user": "service-" + identity,
             "auto_generate_name": False}
         try:

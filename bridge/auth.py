@@ -21,6 +21,7 @@ import secrets
 import time
 from service_accounts import load_accounts, check_password
 from pathlib import Path
+from core_accounts import CoreAccounts
 
 log = logging.getLogger("entryx.auth")
 
@@ -60,16 +61,32 @@ class Auth:
         # Пользователь → роли, которые ему видны (None — все). Потом сюда добавятся люди со своими ролями.
         self.users: dict[str, dict] = {}
         if password:
-            self.users[login] = {"hash": _hash(password), "agents": None, "name": "Админ"}
+            self.users[login] = {"hash": _hash(password), "agents": None, "name": "Админ",
+                                 "session_version": hmac.new(self.key,password.encode(),hashlib.sha256).hexdigest()}
         else:
             log.warning("APP_ADMIN_PASSWORD не задан в bridge/.env: войти в приложение нельзя")
         service_users = load_accounts(os.getenv('SERVICE_ACCOUNTS_FILE') or data_dir / 'service-accounts.json')
         if set(service_users) & set(self.users):
             raise ValueError('Логин сервиса совпадает с логином администратора')
         self.users.update(service_users)
+        for user in service_users.values():
+            user['session_version'] = hashlib.sha256(user['encoded_password'].encode()).hexdigest()
+        self.accounts = CoreAccounts(data_dir / 'core-accounts.db')
+        self._core_logins = set()
+        self.refresh()
+
+    def refresh(self):
+        from engine import PROCESS
+        core = self.accounts.users(PROCESS)
+        base = {name:user for name,user in self.users.items() if not user.get('account_id')}
+        if set(core) & set(base):
+            raise ValueError('Должностной логин совпадает с другим аккаунтом')
+        self.users = {**base,**core}
+        self._core_logins = set(core)
 
     # --- пароль и блокировка перебора -------------------------------------------------
     def check(self, login: str, password: str, ip: str) -> bool:
+        self.refresh()
         now = time.time()
         fails = [t for t in _fails.get(ip, []) if now - t < LOCK_SECONDS]
         if len(fails) >= MAX_FAILS:
@@ -91,10 +108,12 @@ class Auth:
         return hmac.new(self.key, payload.encode(), hashlib.sha256).hexdigest()
 
     def issue(self, login: str) -> str:
-        payload = f"{login}|{int(time.time()) + SESSION_DAYS * 86400}"
+        self.refresh()
+        payload = f"{login}|{int(time.time()) + SESSION_DAYS * 86400}|{self.users[login].get('session_version','1')}"
         return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=") + "." + self._sign(payload)  # без «=»: cookie без кавычек
 
     def user(self, cookie: str | None) -> str | None:
+        self.refresh()
         try:
             b64, sig = (cookie or "").rsplit(".", 1)
             payload = base64.urlsafe_b64decode((b64 + "=" * (-len(b64) % 4)).encode()).decode()
@@ -102,11 +121,31 @@ class Auth:
             return None
         if not hmac.compare_digest(sig, self._sign(payload)):
             return None
-        login, exp = payload.rsplit("|", 1)
-        return login if login in self.users and int(exp) > time.time() else None
+        try:
+            login, exp, version = payload.split('|')
+            return login if login in self.users and int(exp)>time.time() and hmac.compare_digest(version,self.users[login].get('session_version','1')) else None
+        except (ValueError, TypeError):
+            return None
 
     def agents_of(self, login: str) -> list[str] | None:
         return self.users.get(login, {}).get("agents")
+
+    def context_token(self,login,agent):
+        self.refresh()
+        payload=f"context|{login}|{agent}|{int(time.time())+300}|{self.users[login]['session_version']}"
+        return base64.urlsafe_b64encode(payload.encode()).decode().rstrip('=')+'.'+self._sign(payload)
+
+    def context_user(self,token,agent):
+        self.refresh()
+        try:
+            encoded,signature=token.rsplit('.',1)
+            payload=base64.urlsafe_b64decode(encoded+'='*(-len(encoded)%4)).decode()
+            purpose,login,role,expiry,version=payload.split('|')
+            user=self.users.get(login,{})
+            if purpose=='context' and role==agent and int(expiry)>time.time() and user.get('account_id') and agent in user['agents'] and hmac.compare_digest(signature,self._sign(payload)) and hmac.compare_digest(version,user['session_version']):
+                return login
+        except (ValueError,UnicodeDecodeError):pass
+        return None
 
     # --- откуда запрос -----------------------------------------------------------------
     @staticmethod

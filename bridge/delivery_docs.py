@@ -214,7 +214,7 @@ def poa(text, summary, deal, kind, model=None, today=None):
     return result(problems, unknown, facts)
 
 
-def compare(invoice, specification):
+def compare(invoice, specification, aliases=None):
     """Точное сопоставление позиций/размеров; неоднозначные и усечённые таблицы не объявляем совпавшими."""
     if not invoice or not specification:
         return result(unknown=["Для сверки нужны накладная и окончательная спецификация."])
@@ -225,10 +225,11 @@ def compare(invoice, specification):
         return result(unknown=["Распознаватель вернул некорректную таблицу. Нужна ручная сверка."])
     if any((amount((s.get("totals") or {}).get("positions")) or 0) > len(s.get("items") or []) for s in (invoice, specification)):
         return result(unknown=["Таблица распознана не полностью; автоматическая сверка невозможна."])
-    def grouped(items):
+    def grouped(items,mapping=None):
         out = {}
         for item in items:
             key = (norm(item.get("name")), norm(item.get("size")))
+            key=(mapping or {}).get(key,key)
             if not key[0] or amount(item.get("qty")) is None:
                 return None
             row = out.setdefault(key, {"name": item["name"], "qty": Decimal(0), "sum": Decimal(0), "sums": True})
@@ -237,7 +238,7 @@ def compare(invoice, specification):
             row["sums"] &= v is not None
             row["sum"] += v or Decimal(0)
         return out
-    actual, expected = grouped(left), grouped(right)
+    actual, expected = grouped(left,aliases), grouped(right)
     if actual is None or expected is None:
         return result(unknown=["В таблице не распознаны наименование или количество."])
     problems, unknown = [], []
@@ -319,6 +320,8 @@ def extract(name, data, vision=None):
 
 class Reviewer:
     def __init__(self, store, files_dir, vision=None, model=None):
+        from document_aliases import DocumentAliases
+        self.aliases=DocumentAliases(store)
         self.store, self.files_dir, self.vision, self.model = store, Path(files_dir), vision, model
         self._positions = {}
         with store.lock:
@@ -570,14 +573,15 @@ class Reviewer:
     def comparison(self, deal_id):
         loaded = self.saved(deal_id, "factory_scans")
         spec = self.saved(deal_id, "spec_final")
-        report = compare(self.waybill(loaded) if loaded else None, spec["summary"] if spec else None)
+        report = compare(self.waybill(loaded) if loaded else None, spec["summary"] if spec else None,self.aliases.mappings(deal_id))
         if loaded and (hidden := self.unreadable(loaded)):
             note = f"Не прочитано файлов погрузки: {hidden}. В них может быть ещё одна накладная."
             report = {**report, **result(report["problems"], [*report["unknown"], note], report["facts"])}
         return report
 
     def sources(self, deal_id):
-        return json.dumps([d["id"] for d in self.store.docs(deal_id) if d["kind"] in {"factory_scans", "spec_final"}])
+        return json.dumps({'docs':[d['id'] for d in self.store.docs(deal_id) if d['kind'] in {'factory_scans','spec_final'}],
+                           'aliases':self.aliases.rows(deal_id)},ensure_ascii=False)
 
     def review_task(self, task_id, deal_id):
         sources = self.sources(deal_id)

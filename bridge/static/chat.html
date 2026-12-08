@@ -237,7 +237,7 @@ function shown(q) {
 const avatar = (a, i, cls = "cav") => `<span class="${cls}" style="background:${NC[i % NC.length]}" aria-hidden="true">${esc((a.people[0] || a.title || "?")[0])}</span>`;
 function renderTop() {
   const a = meAgent(), i = S.agents.indexOf(a), n = S.me ? S.me.tasks.length : 0;
-  const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}<button class="pop-i" role="menuitem" data-logout="1"><span class="t"><b>Выйти</b><small>${esc(S.who || "")}</small></span></button></div>` : "";
+  const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.isAdmin?`<a class="pop-i" href="/staff">Сотрудники и назначения</a>`:""}${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}<button class="pop-i" role="menuitem" data-logout="1"><span class="t"><b>Выйти</b><small>${esc(S.who || "")}</small></span></button></div>` : "";
   $("top").innerHTML = `<div class="brand"><span class="logo">${ic("spark", 18, 2.2)}</span><div><b>Entryx AI <small class="ver">v1</small></b><span class="sub">Процесс ENTRYX v4 · сделки из CRM, агенты ролей в Dify</span></div></div>
   <div class="top-r">${S.agent === "manager" ? `<a class="tbtn" href="/sales/new" style="display:inline-flex;font-size:12px">+ Новая сделка</a>` : ""}<a class="tbtn" href="/tasks">${ic("panel", 16)}Задачи</a><a class="tbtn" href="/">${ic("panel", 16)}Трекер проектов</a><div class="rel"><button class="rolebtn" data-pop="1" aria-haspopup="true" aria-expanded="${S.pop}">${avatar(a, Math.max(i, 0))}<span><b>${esc(a.people.join(", "))}</b><small>${esc(a.roles.join(", "))}</small></span>${n ? `<span class="badge">${n}</span>` : ""}</button>${pop}</div></div>`;
   document.title = (n ? `(${n}) ` : "") + (a.people.join(", ") || "Entryx") + " · Entryx AI";
@@ -278,7 +278,7 @@ function todayHTML() {
   empty += "</div>";
   const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}${p.turn && !p.closed ? " · " + esc(p.turn.replace(/^Сейчас шаг[^:]*:\s*/, "")) : ""}</span></span>${badge(tasksOf(p.id).length)}</button>`;
   return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1><span class="td-n">${n ? n + " " + plural(n, "дело", "дела", "дел") + (hotN ? ` · ${hotN} срочно` : "") : "дел нет"}</span></div></div>
-  <div class="td-list">${tasks.map(row).join("") || empty}</div><div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
+  <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${tasks.map(row).join("") || empty}</div><div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
   <div class="td-ask"><div class="chips">${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
   <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="Спросите про любой проект" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
   ${tabbarHTML()}`;
@@ -488,6 +488,7 @@ function v5HTML(t) {
   const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
   let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
+  if ((t.head||"").startsWith("Шаг 10")) h += `<a class="btn" href="/unloading?deal_id=${encodeURIComponent(t.deal_id||S.pid)}">Вся подготовка разгрузки</a>`;
   if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
   if (t.type === "letter") h += '<span class="hint">Напишите сами по почте или в WhatsApp, затем нажмите «Отправлено».</span>';
   if (t.crew_history) h += t.crews.length
@@ -497,7 +498,7 @@ function v5HTML(t) {
   if (t.service) h += ptoHTML(t, wait);
   if (t.document_review) {
     const r = t.document_review.result;
-    h += `<div class="fcard"><b>Сверка накладной со спецификацией</b>${r ? `<span class="hint${r.status === "verified" ? "" : " bad"}">${esc(r.status === "verified" ? "Позиции, количества и суммы совпадают. Проверьте результат и подтвердите." : r.message)}</span>${r.status === "verified" ? "" : '<span class="hint">Частичная отгрузка или другое написание — отметьте все пункты и нажмите «Совпадает». Ошибка завода — «Есть ошибка».</span>'}` : '<span class="hint">Нажмите, чтобы проверить позиции, количества и суммы перед подтверждением.</span>'}<button class="btn" data-review="${t.id}"${wait ? " disabled" : ""}>Проверить документы</button></div>`;
+    h += `<div class="fcard"><b>Сверка накладной со спецификацией</b>${r ? `<span class="hint${r.status === "verified" ? "" : " bad"}">${esc(r.status === "verified" ? "Позиции, количества и суммы совпадают. Проверьте результат и подтвердите." : r.message)}</span>${r.status === "verified" ? "" : '<span class="hint">Частичная отгрузка или другое написание — отметьте все пункты и нажмите «Совпадает». Ошибка завода — «Есть ошибка».</span>'}` : '<span class="hint">Нажмите, чтобы проверить позиции, количества и суммы перед подтверждением.</span>'}<button class="btn" data-review="${t.id}"${wait ? " disabled" : ""}>Проверить документы</button><a class="btn" href="/document-aliases?task_id=${encodeURIComponent(t.id)}&agent=zakupka">Справочник названий</a></div>`;
   }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
   if (t.positions) h += posHTML(t, wait);
@@ -1091,7 +1092,7 @@ $("screen").addEventListener("touchend", e => {
 
 (async function boot() {
   try { S.agents = await (await fetch("/api/agents")).json(); } catch (e) { S.agents = []; }
-  try { const w = await (await fetch("/api/whoami")).json(); S.login = w.login || ""; S.who = w.login ? `${w.name} · ${w.login}` : ""; } catch (e) { S.who = ""; }
+  try { const w = await (await fetch("/api/whoami")).json(); S.login = w.login || ""; S.isAdmin = !!w.admin; S.who = w.login ? `${w.name} · ${w.login}` : ""; } catch (e) { S.who = ""; }
   const qs = new URLSearchParams(location.search);
   const want = qs.get("agent") || store.get("entryx.agent") || "manager";
   await pickAgent(S.agents.some(a => a.key === want) ? want : (S.agents[0] || {key: "manager"}).key);

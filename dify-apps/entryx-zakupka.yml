@@ -443,6 +443,13 @@ workflow:
         title: Start
         type: start
         variables:
+        - label: Подписанный контекст сотрудника
+          max_length: 2000
+          options: []
+          required: false
+          hide: true
+          type: text-input
+          variable: access
         - label: Роль (заполняет мост)
           max_length: 256
           options: []
@@ -497,7 +504,7 @@ workflow:
         title: Данные CRM
         type: http-request
         method: get
-        url: http://host.docker.internal:8787/context?agent=zakupka
+        url: http://host.docker.internal:8787/context?agent=zakupka&access={{#start.access#}}
         authorization:
           type: no-auth
           config: null
@@ -747,7 +754,9 @@ workflow:
         headers: ''
         params: 'agent:zakupka
 
-          q:{{#sys.query#}}'
+          q:{{#sys.query#}}
+
+          access:{{#start.access#}}'
         body:
           type: none
           data: []
@@ -817,7 +826,9 @@ workflow:
         headers: ''
         params: 'agent:zakupka
 
-          q:__actions__'
+          q:__actions__
+
+          access:{{#start.access#}}'
         body:
           type: none
           data: []

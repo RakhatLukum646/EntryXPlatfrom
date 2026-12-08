@@ -75,7 +75,7 @@ class CloseOutTests(unittest.TestCase):
         ours = "Платёжное поручение\nОтправитель: ТОО «ENTRYX»\nБенефициар: Завод Гладиум\n"
         theirs = "Платёжное поручение\nОтправитель: ТОО «Заказчик»\nБенефициар: ТОО «ENTRYX»\n"
         self.assertIn("не оплата нам", payment_problem(ours, "customer_payment", {}))
-        self.assertEqual(payment_problem(theirs, "customer_payment", {}), "")
+        self.assertEqual(payment_problem(theirs, "customer_payment", {"customerCompany": "Заказчик"}), "")
 
     def test_deal_is_not_closed_over_an_open_problem(self):
         layout = self.case.start("2.1/25", stage="OZHIDAET_OPLATU")

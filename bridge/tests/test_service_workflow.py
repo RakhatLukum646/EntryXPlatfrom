@@ -40,7 +40,7 @@ class ServiceRoleTests(unittest.TestCase):
             request.state.agents = self.accounts[self.login]['agents']
             return await call_next(request)
 
-        with patch.dict(os.environ, {'SERVICE_SUPABASE_URL': 'https://source.invalid', 'SERVICE_SUPABASE_KEY': 'sb_secret_test',
+        with patch.dict(os.environ, {'SERVICE_SOURCE':'supabase', 'SERVICE_SUPABASE_URL': 'https://source.invalid', 'SERVICE_SUPABASE_KEY': 'sb_secret_test',
                                     'SERVICE_READ_ONLY': 'false', 'SERVICE_TASKS_DB': str(Path(self.tmp.name)/'service.db')}):
             self.source = configure_service(app, auth=SimpleNamespace(users=self.accounts))
         self.source.transport = httpx.MockTransport(self.upstream)

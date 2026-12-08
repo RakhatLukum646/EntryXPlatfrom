@@ -52,6 +52,22 @@ class UnloadPreparationTests(unittest.TestCase):
         self.press(row, "Отправлено", checks=checks_of(step_of(row), self.deal()))
         self.assertEqual(self.case.crm.get("tasks", row[0])["status"], "DONE")
 
+    def test_driver_question_waits_for_site_and_loaders_and_not_ready_notifies_owners(self):
+        site=self.start('10/2');arrival=self.start('10/8')
+        self.update(readyDate=datetime.now(BUSINESS_TZ).date().isoformat())
+        self.assertFalse(self.case.engine.available(step_of(arrival),self.deal()))
+        with self.assertRaisesRegex(ValueError,'готовность участка'):
+            self.press(arrival,'Записать время',fields={'arrivalTime':'09:00'})
+        self.press(site,'Не готово',reason='Закрыт проезд',fields={'siteReadyDate':self.later})
+        branches=[step_of(r).get('branch') for r in self.case.open_rows()]
+        self.assertIn('site_customer',branches);self.assertIn('site_transport',branches)
+        self.press(site,'Всё готово')
+        self.assertFalse(self.case.engine.available(step_of(arrival),self.deal()))
+        loaders=next(r for r in self.case.open_rows() if step_of(r).get('id')=='10/6')
+        self.press(loaders,'Подтвердили',fields={'loadersCost':'150000'})
+        self.assertTrue(self.case.engine.available(step_of(arrival),self.deal()))
+        self.assertFalse(any(step_of(r).get('branch') in {'site_customer','site_transport'} for r in self.case.open_rows()))
+
     def test_not_ready_site_passes_the_date_to_the_manager_who_moves_delivery(self):
         arrival = self.start("10/8")
         site = self.start("10/2")
@@ -85,7 +101,9 @@ class UnloadPreparationTests(unittest.TestCase):
         summary = self.info(reception)
         self.assertEqual(summary["Участок"], "не готов")
         self.assertIn("подтвердили", summary["Грузчики"])
-        self.assertEqual(summary["Водитель"], "09:00")
+        self.assertEqual(summary["Водитель"], "Иванов Иван")
+        self.assertEqual(summary["Телефон водителя"], "+7 701 111 22 33")
+        self.assertEqual(summary["Время прибытия"], "09:00")
         self.assertEqual(self.card(reception)["checks"], [])
         with self.assertRaisesRegex(ValueError, "Участок не готов"):
             self.press(reception, "Отправил водителю ссылку")

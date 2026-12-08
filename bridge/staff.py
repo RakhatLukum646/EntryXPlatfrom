@@ -1,0 +1,103 @@
+"""Administrator controls job accounts without inviting or messaging external users."""
+import secrets
+from pathlib import Path
+from uuid import UUID
+from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+class StaffChange(BaseModel):
+    login: str = Field(min_length=1, max_length=160)
+    name: str = Field(min_length=1, max_length=120)
+    roles: list[str] = Field(min_length=1, max_length=30)
+    active: bool = False
+    twenty_member_id: UUID | None = None
+    issue_password: bool = False
+
+class Assignment(BaseModel):
+    login: str
+
+def configure_staff(app, auth, engine, crm, process):
+    def admin(request):
+        login = getattr(request.state,'user',None)
+        if not login or auth.users.get(login,{}).get('agents',[]) is not None or auth.users[login].get('service_role'):
+            raise HTTPException(403,'Управление сотрудниками доступно администратору')
+        return login
+
+    def ensure_assignments():
+        for task_id in engine.store.open_task_ids():
+            if not auth.accounts.assignment(task_id):
+                row = engine.store.task_row(task_id)
+                if row and (person := auth.accounts.resolve(row[4],crm.get('opportunities',row[1]) or {})):
+                    auth.accounts.assign(task_id,row[1],row[4],person['login'],'system')
+                    if person['twenty_member_id']:
+                        crm.update('tasks',task_id,{'assigneeId':person['twenty_member_id']})
+
+    @app.get('/staff',include_in_schema=False)
+    def page(request:Request):
+        admin(request)
+        return FileResponse(Path(__file__).with_name('static')/'staff.html')
+
+    @app.get('/api/admin/staff')
+    def people(request:Request):
+        admin(request)
+        return {'items':auth.accounts.list(), 'roles':{k:{'name':r['name'],'agent':r['agent']} for k,r in process['roles'].items()}}
+
+    @app.get('/api/admin/staff/members')
+    def members(request:Request):
+        admin(request)
+        return {'items':[{'id':m['id'],'name':m.get('name') or m.get('userEmail') or m.get('email') or m['id']} for m in crm.list('workspaceMembers')]}
+
+    @app.post('/api/admin/staff')
+    def save(change:StaffChange,request:Request):
+        actor = admin(request)
+        if any(role not in process['roles'] for role in change.roles):
+            raise HTTPException(422,'Выберите роли процесса')
+        login = change.login.strip().lower()
+        if login in auth.users and login not in auth._core_logins:
+            raise HTTPException(409,'Этот логин используется другим аккаунтом')
+        password = secrets.token_urlsafe(18) if change.issue_password else None
+        if change.twenty_member_id and str(change.twenty_member_id) not in {m['id'] for m in crm.list('workspaceMembers')}:
+            raise HTTPException(422,'Участник CRM не найден')
+        try:
+            person = auth.accounts.save(login,change.name,change.roles,actor,active=change.active,
+                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        auth.refresh()
+        ensure_assignments()
+        return {'item':person, **({'temporary_password':password} if password else {})}
+
+    @app.get('/api/admin/staff/history')
+    def history(login:str,request:Request):
+        admin(request)
+        return {'items':auth.accounts.history(login)}
+
+    @app.get('/api/admin/assignments')
+    def assignments(request:Request):
+        admin(request)
+        ensure_assignments()
+        items=[]
+        for task_id in engine.store.open_task_ids():
+            row=engine.store.task_row(task_id)
+            if row:
+                items.append({'id':task_id,'deal_id':row[1],'role':row[4], 'card':row[5],
+                              'assignee':auth.accounts.assignment(task_id)})
+        return {'items':items}
+
+    @app.post('/api/admin/assignments/{task_id}')
+    def assign(task_id:str,change:Assignment,request:Request):
+        actor=admin(request)
+        row=engine.store.task_row(task_id)
+        if not row or task_id not in engine.store.open_task_ids():
+            raise HTTPException(404,'Открытая задача не найдена')
+        try:
+            person=auth.accounts.assign(task_id,row[1],row[4],change.login,actor)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        if person['twenty_member_id']:
+            crm.update('tasks',task_id,{'assigneeId':person['twenty_member_id']})
+        engine.store.log(row[1],'assignment',f"{auth.users[actor]['name']} назначил {person['name']} ({change.login}), карточка {row[5]}")
+        return {'item':auth.accounts.assignment(task_id)}
+
+    return ensure_assignments

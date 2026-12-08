@@ -59,6 +59,9 @@ flags:
 
 # Текстовые поля сделки, которые заполняют люди и бот.
 fields:
+  customerCompany: "Заказчик по договору"
+  managerLogin: "Должностной логин менеджера"
+  serviceHandoverDate: "Дата сдачи объекта после монтажа для сервиса"
   salesContact: Контакт заказчика
   salesRequirements: Требования заказчика
   salesRequestedProductionDays: Требуемый срок изготовления, дней
@@ -130,6 +133,7 @@ fields:
   order1c: "Номер заказа 1С"
   arrivalTime: "Время прибытия"
   siteReadyDate: "Участок будет готов"
+  siteReadiness: "Готовность участка к разгрузке"
   deliveredDate: "Поставка по акту"
   contractPaymentDue: "Срок оплаты по договору"
   customerContractNumber: "Номер договора с заказчиком"
@@ -1400,6 +1404,8 @@ stages:
   - key: POGRUZKA
     label: Погрузка
     next: V_PUTI
+    require_before_departure: ['5/10', '5/18', '5/19']
+    gate: {flag: sntIssued, message: 'До выезда подпишите СНТ и запишите номер'}
     waves:
     - - role: yulia
         card: '5'
@@ -1512,7 +1518,6 @@ stages:
             slot: true
             multi_files: true
             reply: Принято.
-            group: Выехала машина
           - label: Без счёт-фактуры
             reason: true
             keep: true
@@ -1650,6 +1655,7 @@ stages:
           - {label: Сумма накладной, value: '{waybillSum|Проверьте в накладной завода}'}
     - []
   - key: V_PUTI
+    group_on_enter: Выехала машина
     label: В пути
     next: GRANICA
     waves:
@@ -1810,16 +1816,19 @@ stages:
           ask: '{deal}: Ерканат, что ответил начальник участка?'
           options:
           - label: Всё готово
-            close: site_decide
+            close: [site_decide, site_customer, site_transport]
+            set: {siteReadiness: Готов}
             reply: Записал.
           - label: Не готово
+            set: {siteReadiness: Не готов}
             reason: true
             reason_label: Что не готово
             keep: true
             save: true
             append_reason: siteReadyDate
             then: site_decide
-            reply: 'Записал. Женя получил задачу: перенести разгрузку или везти на склад. Когда участок будет готов, нажмите «Всё готово».'
+            also: [site_customer, site_transport]
+            reply: 'Записал. Менеджер решает вопрос с заказчиком, Руслан согласует машину, Женя выбирает перенос или склад. Когда участок будет готов, нажмите «Всё готово».'
           - label: Не отвечает
             reason: true
             keep: true
@@ -1908,6 +1917,7 @@ stages:
       - role: erkanat
         card: '10'
         id: 10/8
+        after_steps: ['10/2', '10/6']
         available_field: readyDate
         available_days: -1
         due_field: readyDate
@@ -1936,7 +1946,7 @@ stages:
           ask: '{deal}: Ерканат, отправь водителю ссылку 2ГИС. Проверь сводку: участок, грузчики, водитель.'
           summary: unload
           message_label: Текст начальнику участка и грузчикам — скопируйте и отправьте
-          message: '{deal}: фура будет на объекте {readyDate|в назначенный день}{arrivalTime? в :}{arrivalTime|}. Будьте готовы к разгрузке.'
+          message: '{deal}: фура будет на объекте {readyDate|в назначенный день}{arrivalTime? в :}{arrivalTime|}. Водитель: {driverName|не указан}, {driverPhone|телефон не указан}. Адрес: {objectAddress|уточните}. 2ГИС: {gisLink|уточните}. Будьте готовы к разгрузке.'
           options:
           - label: Отправил водителю ссылку
             reply: Готово.
@@ -1960,7 +1970,7 @@ stages:
           ask: '{deal}: Ерканат, фура будет на объекте в {arrivalTime|назначенное время}. Приезжай раньше: проверь место, проезд, грузчиков.'
           options:
           - label: На месте, всё готово
-            close: site_decide
+            close: [site_decide, site_customer, site_transport]
             reply: Отмечено.
           - label: Есть проблема
             reason: true
@@ -1969,7 +1979,9 @@ stages:
             save: true
             append_reason: siteReadyDate
             then: site_decide
-            reply: 'Записал. Женя получил задачу: перенести разгрузку или везти на склад. Когда всё будет готово, нажмите «На месте, всё готово».'
+            also: [site_customer, site_transport]
+            group: 'Приёмка: проблема на объекте. Менеджер и логист согласуют решение с заказчиком и перевозчиком.'
+            reply: 'Записал. Менеджер и логист получили задачи согласовать решение; Женя выбирает перенос или склад. Когда всё будет готово, нажмите «На месте, всё готово».'
           fields:
           - {key: siteReadyDate, label: Участок будет готов, type: date, required: false, not_past: true}
     - []
@@ -2482,6 +2494,8 @@ branches:
   snt_fix:        {role: anara, card: "7", due_days: 1, opts: snt, task: "Позиции нет в Нацкаталоге. Добавить позицию, затем записать номер СНТ в карточке «Оформить и подписать СНТ»."}
   queue_retry:    {role: ruslan, card: "8", due_days: 1, opts: queue, task: "Водитель ещё не купил очередь на границу. Узнать у него дату прохода и вписать её в карточку границы."}
   site_decide:    {role: zhenya, card: "10", blocking: false, due_days: 1, opts: site_decide, task: "На объекте не готово место или проезд. Решить: переносим разгрузку или везём на склад."}
+  site_customer: {role: manager, card: "10", blocking: false, due_days: 1, opts: decided, task: "Участок не готов. Согласовать с заказчиком перенос, простой или хранение. Готовность участка: {siteReadyDate|дата неизвестна}; доставка: {readyDate|дата неизвестна}."}
+  site_transport: {role: ruslan, card: "10", blocking: false, due_days: 1, opts: decided, task: "Участок не готов. Согласовать с перевозчиком сдвиг машины, простой или хранение. Готовность участка: {siteReadyDate|дата неизвестна}; доставка: {readyDate|дата неизвестна}."}
   loaders_price:  {role: zhenya, card: "10", due_days: 1, opts: loaders_price, task: "Грузчики подняли цену. Правило: цену фиксируем заранее. Согласовать или искать других."}
   loaders_find:   {role: erkanat, card: "10", due_days: 1, opts: loaders, task: "Найти других грузчиков по согласованной цене."}
   claim:          {role: yulia, card: "11а", due_days: 1, opts: claim, task: "Оформить рекламацию заводу: позиции, количество, фото, номер накладной, акт."}

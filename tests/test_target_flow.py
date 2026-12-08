@@ -163,6 +163,7 @@ class TargetFlowTests(unittest.TestCase):
         self.assertEqual(group_text("СНТ выставлена: 15", deal), "До прохода границы. Номер СНТ в сделке.")
         self.assertEqual(group_text("Нет такого статуса", deal), "")
         posted = {g for stage in PROCESS["stages"] for g in group_titles(stage)}
+        posted.update(s['group_on_enter'] for s in PROCESS['stages'] if s.get('group_on_enter'))
         self.assertFalse(set(PROCESS["group_texts"]) - posted, "текст для статуса, которого нет в шагах")
 
     def test_pto_runs_only_on_demand_and_does_not_close_the_task(self):
@@ -1011,7 +1012,9 @@ class TargetFlowTests(unittest.TestCase):
                     rows = self.open_rows()
                     if not rows:
                         break
-                    row = rows[0]
+                    eligible=[r for r in rows if not self.engine.pending_before(step_of(r),self.crm.get('opportunities','project1'))]
+                    self.assertTrue(eligible,'There must be a task that can release the preparation prerequisites')
+                    row = eligible[0]
                     screen = step_of(row).get("id")
                     self.assertIsNotNone(screen, step_of(row))
                     self.assertNotIn(screen, visited, "a completed step was replayed")
@@ -1027,7 +1030,7 @@ class TargetFlowTests(unittest.TestCase):
                 self.assertEqual(self.crm.get("opportunities", "project1")["sntNumber"], "СНТ-1")
                 self.assertEqual(self.crm.get("opportunities", "project1")["order1c"], "Значение")
                 self.assertNotIn("7/4", visited)
-                for first, second in [("5/5", "5/8"), ("5/9", "5/10"), ("5/18", "5/19"), ("11/9", "11/4")]:
+                for first, second in [("5/5", "5/8"), ("5/9", "5/10"), ("5/18", "5/19"), ("10/2", "10/6"), ("10/6", "10/8"), ("11/9", "11/4")]:
                     self.assertLess(visited.index(first), visited.index(second))
 
     def test_sverka_does_not_wait_for_customer_advance_invoice(self):

@@ -250,6 +250,9 @@ def contract_facts(text: str, signed: date | None) -> dict:
     ours = [name for name, pat in OURS if pat.search(text)]
     if len(ours) == 1:
         prefill["ourCompany"] = ours[0]
+    customers = [name for name in parties(text) if not any(pattern.search(name) for _, pattern in OURS)]
+    if len(customers) == 1:
+        prefill["customerCompany"] = customers[0]
     return {"prefill": prefill, "facts": facts, "ask": ask}
 
 
@@ -394,31 +397,15 @@ def act_check(out: dict, text: str, deal: dict) -> dict:
 
 def paid_to_us(text: str) -> bool:
     """Получатель — мы, а не плательщик: наша платёжка заводу тоже называет нашу компанию."""
-    blocks = [re.split(r"отправител|плательщик", m.group(1), flags=re.I)[0]
-              for m in re.finditer(r"(?:бенефициар|получател)([\s\S]{0,160})", text, re.I)]
-    return any(pattern.search(block) for block in blocks or [text] for _, pattern in OURS)
+    from payments import parties as payment_parties
+    receivers = payment_parties(text).get('receiver', [])
+    return bool(receivers) and all(any(pattern.search(block) for _, pattern in OURS) for block in receivers)
 
 
 def payment_problem(text: str, slot: str, deal: dict) -> str:
     """Платёжка не про этот аванс: другая сумма или другой получатель. Пусто — расхождений не нашли."""
-    if slot == "customer_payment" and (text or "").strip():
-        return "" if paid_to_us(text) else ("Это не оплата нам: получатель в платёжке — не наша компания. "
-                                            "Выберите платёжку заказчика.")
-    if slot not in PAYMENTS or not (text or "").strip():
-        return ""
-    expected = number(str(deal.get(PAYMENTS[slot]) or ""))
-    if expected and not has_amount(text, expected):
-        return f"В платёжке нет суммы аванса {fmt(expected)}. Это другая оплата: выберите другой файл."
-    low = text.lower().replace("ё", "е")
-    if slot == "factory_payment":
-        name = str(deal.get("factory") or "")
-        words = [w[:5] for w in re.findall(r"[а-яa-z0-9]{4,}", name.lower().replace("ё", "е"))
-                 if w not in ("завод", "фабрика", "компания")]
-        if words and not any(w in low for w in words):
-            return f"В платёжке не вижу получателя «{name}». Выберите платёжку этому заводу."
-    elif not any(pattern.search(text) for _, pattern in OURS):
-        return "В платёжке не вижу нашу компанию получателем. Выберите платёжку аванса от заказчика."
-    return ""
+    from payments import problem
+    return problem(text, slot, deal, OURS)
 
 
 PER_UNIT = re.compile(r"(?<!\w)(?:одн(?:ой|у|ого)|за\s+(?:единицу|штуку|шт\b|1\s)|единицы)", re.I)
