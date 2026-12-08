@@ -205,8 +205,10 @@ def configure_service(app, auth=None):
                                               "and": f"(closed_at.lte.{today})"})}
 
     @router.get("/api/service/requests")
-    def requests(request: Request, status: str = "active", offset: int = 0, phase: str | None = None):
+    def requests(request: Request, status: str = "active", offset: int = 0, phase: str | None = None, limit: int = 50):
         person = access(request)
+        if not 1 <= limit <= 50:
+            raise HTTPException(422, "Неверный размер страницы")
         if phase is not None and phase not in {'new', 'accepted', 'assigned', 'working', 'problem', 'completed', 'closed', 'deferred', 'cancelled'}:
             raise HTTPException(422, "Неверный этап сервиса")
         if status not in STATUSES | {"active", "all"} or offset < 0 or offset > 1_000_000:
@@ -220,8 +222,8 @@ def configure_service(app, auth=None):
             elif status != 'all':
                 rows = [r for r in rows if r['status'] == status]
             rows.sort(key=lambda r: (r['service'].get('visit_at') or '9999', r['id']))
-            return {'items': rows[offset:offset+50], 'has_more': len(rows) > offset+50}
-        params = {"select": FIELDS, "order": "created_at.desc,id.desc", "limit": "51", "offset": str(offset)}
+            return {'items': rows[offset:offset+limit], 'has_more': len(rows) > offset+limit}
+        params = {"select": FIELDS, "order": "created_at.desc,id.desc", "limit": str(limit+1), "offset": str(offset)}
         if status == "active":
             params["status"] = "in.(open,in_progress,deferred)"
         elif status != "all":
@@ -231,15 +233,54 @@ def configure_service(app, auth=None):
             params['limit'] = '500'
             params['offset'] = '0'
             matched = []
-            while len(matched) <= offset + 50:
+            while len(matched) <= offset + limit:
                 batch = client.call('GET', 'requests', params=params)
                 matched.extend(r for r in map(decorate, batch) if phase_of(r) == phase)
                 if len(batch) < 500:
                     break
                 params['offset'] = str(int(params['offset']) + len(batch))
-            return {'items': matched[offset:offset+50], 'has_more': len(matched) > offset+50}
+            return {'items': matched[offset:offset+limit], 'has_more': len(matched) > offset+limit}
         rows = client.call("GET", "requests", params=params)
-        return {"items": [decorate(r) for r in rows[:50]], "has_more": len(rows) > 50}
+        return {"items": [decorate(r) for r in rows[:limit]], "has_more": len(rows) > limit}
+
+    @router.get('/api/service/visits/today')
+    def visits_today(request: Request, offset: int = 0, limit: int = 5):
+        access(request, lead=True)
+        if not 0 <= offset <= 1_000_000 or not 1 <= limit <= 50:
+            raise HTTPException(422, 'Неверная страница')
+        zone = timezone(timedelta(hours=5))
+        today = datetime.now(zone).date()
+        ids = []
+        for rid in workflow.managed_ids():
+            visit = workflow.get(rid)
+            value = visit.get('visit_at')
+            if value and datetime.fromisoformat(value).astimezone(zone).date() == today:
+                ids.append(rid)
+        by_id = {}
+        # Legacy DoorApp appointments have a date without time. Include all pages.
+        start = 0
+        while True:
+            batch = client.call('GET', 'requests', params={'select': FIELDS, 'planned_date': 'eq.'+str(today),
+                'status': 'in.(open,in_progress,deferred)', 'order': 'id.asc', 'limit': '500', 'offset': str(start)})
+            by_id.update((r['id'], r) for r in batch)
+            if len(batch) < 500:
+                break
+            start += len(batch)
+        for start in range(0, len(ids), 100):
+            batch = client.call('GET', 'requests', params={'select': FIELDS, 'id': 'in.('+','.join(ids[start:start+100])+')', 'limit': '100'})
+            by_id.update((r['id'], r) for r in batch)
+        rows = []
+        for row in by_id.values():
+            row = decorate(row)
+            visit = row['service']
+            value = visit.get('visit_at')
+            actual_day = datetime.fromisoformat(value).astimezone(zone).date() if value else row.get('planned_date')
+            if str(actual_day) == str(today) and phase_of(row) not in {'completed', 'closed', 'cancelled'}:
+                rows.append(row)
+        rows.sort(key=lambda r: (datetime.fromisoformat(r['service']['visit_at']).astimezone(zone).isoformat()
+                                  if r['service'].get('visit_at') else str(today)+'T99', r['id']))
+        return {'items': rows[offset:offset+limit], 'has_more': len(rows) > offset+limit,
+                'total': len(rows), 'date': str(today), 'timezone': 'Asia/Almaty'}
 
     @router.get("/api/service/requests/{request_id}")
     def detail(request_id: UUID, request: Request):

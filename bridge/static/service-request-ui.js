@@ -2,6 +2,32 @@
 window.serviceRequestUI = {
   media: [], drafts: new Map(), summary: null, viewer: null,
   today() { return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Almaty',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()); },
+  dashboard:null, dashboardLoading:new Set(),
+  async loadDashboard(g){
+    const [fresh,visits,summary]=await Promise.all([api('requests?status=all&phase=new&limit=5'),api('visits/today?limit=5'),api('summary').catch(()=>null)]);
+    if(g!==generation)return false;
+    this.dashboard={fresh,visits};this.summary=summary;items=fresh.items;hasMore=false;this.renderDashboard();return true;
+  },
+  async moreDashboard(section){
+    if(this.dashboardLoading.has(section)||!this.dashboard)return;
+    const g=generation,part=this.dashboard[section];this.dashboardLoading.add(section);
+    const button=document.querySelector(`[data-dashboard-more="${section}"]`);if(button){button.disabled=true;button.textContent='Загружаю…';}
+    try{
+      const path=section==='fresh'?'requests?status=all&phase=new':'visits/today?';
+      const next=await api(path+'&limit=5&offset='+part.items.length);
+      if(g!==generation||view!=='requests'||filter!=='active')return;
+      const seen=new Set(part.items.map(r=>r.id));part.items.push(...next.items.filter(r=>!seen.has(r.id)));part.has_more=next.has_more;
+      if(section==='visits')part.total=next.total;
+      this.renderDashboard();
+    }catch(e){if(g===generation)message.textContent=e.message;}
+    finally{this.dashboardLoading.delete(section);if(button?.isConnected){button.disabled=false;button.textContent='Показать ещё';}}
+  },
+  renderDashboard(){
+    const d=this.dashboard;if(!d)return;
+    const day=new Date(d.visits.date+'T12:00:00+05:00').toLocaleDateString('ru-RU',{timeZone:'Asia/Almaty',weekday:'long',day:'numeric',month:'long'});
+    const team=new Map();d.visits.items.forEach(r=>{const name=r.service?.assignee_name||'Не назначен';team.set(name,(team.get(name)||0)+1);});
+    content.innerHTML=`<div class="service-eyebrow">${esc(day)}</div><h1>Сервис</h1><div class="service-stats">${[['active','активных'],['new','ждут решения'],['closed_week','закрыто за неделю']].map(([key,label])=>`<div class="service-stat ${key==='new'?'accent':''}"><b>${this.summary?esc(this.summary[key]):'—'}</b><span>${label}</span></div>`).join('')}</div>${switchHTML()}<div class="service-filters service-dashboard-links"><button data-filter="all">Все заявки →</button><button data-filter="phase:completed">Отчёты на проверке →</button></div><section class="service-dashboard-section" aria-label="Новые заявки"><div class="service-section-title"><h2>Новые заявки</h2><span>${this.summary?esc(this.summary.new)+' ждут решения':d.fresh.items.length+' на странице'}</span></div><div class="service-list">${d.fresh.items.map(r=>`<article class="service-incoming">${this.card(r)}<div class="service-incoming-footer"><span>Источник · DoorApp</span>${!readOnly?`<button class="service-button primary" data-dashboard-accept="${esc(r.id)}">Принять</button>`:''}</div></article>`).join('')||'<div class="service-empty"><b>Новых заявок нет</b>Заявки из DoorApp появятся здесь.</div>'}</div>${d.fresh.has_more?'<button class="service-button service-more" data-dashboard-more="fresh">Показать ещё заявки</button>':''}</section><section class="service-dashboard-section" aria-label="Выезды сегодня"><div class="service-section-title"><h2>Выезды сегодня</h2><span>Выездов: ${esc(d.visits.total)}</span></div>${d.visits.items.length?`<p class="service-sub">${[...team].map(([name,count])=>esc(name)+' · '+count).join(' / ')}${d.visits.has_more?' · на странице':''}</p>`:''}<div class="service-visit-list">${d.visits.items.map(r=>`<button class="service-today-visit" data-request="${esc(r.id)}"><span class="service-visit-time">${r.service?.visit_at?esc(serviceWorkflowUI.time(r.service.visit_at)):'Без времени'}</span><span class="service-visit-copy"><b>${esc([r.complex?.name,r.apartment?.number?'кв. '+r.apartment.number:''].filter(Boolean).join(' · ')||place(r)||'Сервисная заявка')}</b><span>${esc(r.service?.work_plan||r.problem||title(r))}</span><small>${esc(r.service?.assignee_name||'Исполнитель не назначен')}${r.service?.helper?' · нужен второй человек':''}</small></span><span aria-hidden="true">→</span></button>`).join('')||'<div class="service-empty"><b>На сегодня выездов нет</b>Назначьте дату и исполнителя в карточке заявки.</div>'}</div>${d.visits.has_more?'<button class="service-button service-more" data-dashboard-more="visits">Показать ещё выезды</button>':''}<p class="service-sub service-day-note">${esc(d.visits.date)} · время Казахстана (UTC+5)</p></section>`;
+  },
   typeTag(r) { return r.type==='warranty'?'<span class="service-tag warranty">Гарантийная</span>':r.type==='paid'?'<span class="service-tag paid">Платная</span>':''; },
   card(r) {
     const location=[r.complex?.name,r.apartment?.number?'кв. '+r.apartment.number:''].filter(Boolean).join(' · ')||r.city||'Сервисная заявка';
@@ -9,6 +35,7 @@ window.serviceRequestUI = {
   },
   renderList() {
     if(serviceWorkflowUI.tech()){serviceWorkflowUI.renderToday();return;}
+    if(filter==='active'&&this.dashboard){this.renderDashboard();return;}
     const groups=[];let remaining=items;
     if(filter==='active') {
       const fresh=items.filter(r=>serviceWorkflowUI.phase(r)==='new');
@@ -107,3 +134,12 @@ document.addEventListener('change',event=>{
 });
 document.addEventListener('input',event=>{if(event.target.name==='comment'&&event.target.closest('#work-report-form'))serviceRequestUI.draft().comment=event.target.value;});
 document.addEventListener('submit',event=>{if(event.target.id==='work-report-form')serviceRequestUI.submitReport(event);});
+
+document.addEventListener('click',event=>{
+  const button=event.target.closest('button');if(!button)return;
+  if(button.dataset.dashboardMore)serviceRequestUI.moreDashboard(button.dataset.dashboardMore);
+  if(button.dataset.dashboardAccept&&!busy){
+    const row=serviceRequestUI.dashboard?.fresh.items.find(r=>r.id===button.dataset.dashboardAccept);
+    if(row){current=row;serviceWorkflowUI.command('accept');}
+  }
+});

@@ -29,7 +29,8 @@ async function loadList(append=false){
   const g=++generation;current=null;main.setAttribute('aria-busy','true');message.textContent='';
   if(!append)content.innerHTML='<div class="service-empty">Загружаю заявки…</div>';
   const stageFilter=view==='requests'&&serviceIdentity.role==='lead'&&filter.startsWith('phase:');
-  try{const data=await api((view==='tasks'?'tasks':'requests')+'?status='+encodeURIComponent(stageFilter?'all':filter)+(stageFilter?'&phase='+encodeURIComponent(filter.slice(6)):'')+'&offset='+(append?items.length:0));if(g!==generation)return;items=append?[...items,...data.items]:data.items;hasMore=data.has_more;renderList();return true;}
+  try{if(view==='requests'&&serviceIdentity.role==='lead'&&filter==='active')return await serviceRequestUI.loadDashboard(g);
+    const data=await api((view==='tasks'?'tasks':'requests')+'?status='+encodeURIComponent(stageFilter?'all':filter)+(stageFilter?'&phase='+encodeURIComponent(filter.slice(6)):'')+'&offset='+(append?items.length:0));if(g!==generation)return;items=append?[...items,...data.items]:data.items;hasMore=data.has_more;renderList();return true;}
   catch(e){if(g!==generation)return;message.textContent=e.message;if(!append)content.innerHTML='<div class="service-empty"><b>Не удалось загрузить список</b><button class="service-button" data-retry>Повторить</button></div>';return false;}
   finally{if(g===generation)main.setAttribute('aria-busy','false');}
 }

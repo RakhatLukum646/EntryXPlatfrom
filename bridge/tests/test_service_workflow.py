@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -161,6 +162,51 @@ class ServiceRoleTests(unittest.TestCase):
         self.assertTrue(response.json()['history_synced'])
         self.assertEqual(response.json()['service']['version'], 1)
         self.assertEqual(len(self.data.history), 1)
+
+    def test_new_requests_are_paginated_independently(self):
+        rows = [{**self.data.row, 'id': str(uuid4()), 'created_at': str(n)} for n in range(12)]
+        original = self.upstream
+        def upstream(req):
+            if req.method == 'GET' and req.url.path.endswith('/requests'):
+                start = int(req.url.params.get('offset', 0))
+                return httpx.Response(200, json=rows[start:start+int(req.url.params.get('limit', 500))])
+            return original(req)
+        self.source.transport = httpx.MockTransport(upstream)
+        pages = [self.web.get('/api/service/requests?status=all&phase=new&limit=5&offset='+str(n)).json() for n in (0,5,10)]
+        self.assertEqual([len(p['items']) for p in pages], [5,5,2])
+        self.assertEqual([p['has_more'] for p in pages], [True,True,False])
+        self.assertEqual(len({r['id'] for p in pages for r in p['items']}), 12)
+
+    def test_today_visits_include_legacy_dates_and_local_timezone_before_pagination(self):
+        today = datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=5))).date().isoformat()
+        # 01:00 UTC belongs to today in Kazakhstan. A legacy appointment has no time.
+        self.assign()
+        command = {'id':str(uuid4()), 'action':'assign', 'version':self.version, 'assignee_id':DMITRY,
+                   'visit_at':today+'T01:00:00+00:00', 'work_plan':'Осмотр'}
+        self.assertEqual(self.web.post(f'/api/service/requests/{ID}/workflow',json=command).status_code,200)
+        rows = [self.data.row, {**self.data.row,'id':str(uuid4()),'planned_date':today},
+                {**self.data.row,'id':str(uuid4()),'planned_date':today,'status':'closed'},
+                {**self.data.row,'id':str(uuid4()),'planned_date':'2000-01-01'}]
+        original = self.upstream
+        def upstream(req):
+            if req.method=='GET' and req.url.path.endswith('/requests'):
+                result = rows
+                for k,v in req.url.params.multi_items():
+                    if v.startswith('eq.'):result=[r for r in result if str(r.get(k))==v[3:]]
+                    elif v.startswith('in.'):result=[r for r in result if str(r.get(k)) in v[4:-1].split(',')]
+                return httpx.Response(200,json=result)
+            return original(req)
+        self.source.transport=httpx.MockTransport(upstream)
+        first=self.web.get('/api/service/visits/today?limit=1').json()
+        second=self.web.get('/api/service/visits/today?limit=1&offset=1').json()
+        self.assertEqual(first['date'],today)
+        self.assertEqual(first['total'],2)
+        self.assertTrue(first['has_more'])
+        self.assertFalse(second['has_more'])
+        self.assertEqual(first['items'][0]['id'],ID)
+        self.assertEqual(second['items'][0]['id'],rows[1]['id'])
+        self.login='dmitry'
+        self.assertEqual(self.web.get('/api/service/visits/today').status_code,403)
 
     def test_crm_manager_cannot_choose_service_role_via_request(self):
         self.login = 'manager'

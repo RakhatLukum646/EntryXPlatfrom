@@ -59,7 +59,7 @@ window.serviceWorkflowUI = {
     const id=current.id,payload={action,version:current.service?.version||0,...values};
     const key=id+JSON.stringify(payload);if(!this.pending.has(key))this.pending.set(key,crypto.randomUUID());payload.id=this.pending.get(key);
     const buttons=[...content.querySelectorAll('button:not(:disabled)')];busy=true;buttons.forEach(el=>el.disabled=true);
-    try{const result=await api('requests/'+id+'/workflow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});this.pending.delete(key);await loadDetail(id);if(!result.history_synced)message.textContent='Действие сохранено. История DoorApp синхронизируется при повторном открытии.';}
+    try{const result=await api('requests/'+id+'/workflow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});this.pending.delete(key);if(location.hash.slice(1)!==id)history.replaceState(null,'','#'+id);await loadDetail(id);if(!result.history_synced)message.textContent='Действие сохранено. История DoorApp синхронизируется при повторном открытии.';}
     catch(e){const error=document.getElementById('workflow-error');if(error)error.textContent=e.message;else message.textContent=e.message;}
     finally{busy=false;buttons.forEach(el=>{if(el.isConnected)el.disabled=false;});}
   }
