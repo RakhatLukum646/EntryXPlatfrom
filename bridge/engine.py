@@ -340,6 +340,21 @@ class Store:
             "create table if not exists doc(id text primary key, deal_id text, task_id text, kind text,"
             " name text, size integer, at text, role text)"
         )
+        # Индексы и журнал WAL: цикл синхронизации читает базу сотни раз за проход, без них он держал общий замок десятки секунд.
+        for ddl in (
+            "create index if not exists task_deal on task(deal_id, done)",
+            "create index if not exists task_open on task(done)",
+            "create index if not exists event_deal on event(deal_id, id)",
+            "create index if not exists answer_deal on answer(deal_id)",
+            "create index if not exists doc_deal on doc(deal_id)",
+        ):
+            self.db.execute(ddl)
+        try:
+            self.db.execute("pragma journal_mode=wal")
+            self.db.execute("pragma synchronous=normal")
+        except sqlite3.OperationalError:
+            pass  # файловая система без WAL — остаёмся на обычном журнале
+        self.db.commit()
 
         self.db.execute('CREATE TABLE IF NOT EXISTS factory_contact(factory_key TEXT PRIMARY KEY,factory TEXT NOT NULL,address TEXT NOT NULL,contact TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS factory_contact_history(id INTEGER PRIMARY KEY,factory_key TEXT NOT NULL,body TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL)')
