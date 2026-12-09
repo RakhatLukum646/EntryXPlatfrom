@@ -80,6 +80,8 @@ fields:
   salesOriginals: ЭДО / состояние оригиналов
   objectAddress: "Адрес объекта (2ГИС)"
   siteChief:     "Начальник участка, телефон"
+  siteChiefName:  "Начальник участка: имя"
+  siteChiefPhone: "Начальник участка: телефон"
   factory:       "Завод"
   doorsCount:    "Дверей, шт."
   readyDate:     "Доставка на объект (план)"
@@ -602,8 +604,10 @@ stages:
           choices:
           - Entryx
           - MCPG
-        - key: siteChief
-          label: Начальник участка, телефон
+        - key: siteChiefName
+          label: 'Начальник участка: имя'
+        - key: siteChiefPhone
+          label: 'Начальник участка: телефон'
         - key: needCustomerAdvance
           label: Аванс заказчика
           type: bool
@@ -660,7 +664,7 @@ stages:
           fields:
             - {key: techDoors, label: "Двери", type: bool, choices: ["Технические", "Квартирные"]}
             - {key: needCustomerAdvance, label: "Аванс по договору", type: bool, choices: ["Нужен", "Не нужен"]}
-            - {key: customerAdvanceDue, label: "Аванс оплатить до", type: date, required: false}
+            - {key: customerAdvanceDue, label: "Аванс оплатить до", type: date, required: false, show_when: {key: needCustomerAdvance, value: "Нужен"}}
             - {key: paymentDays, label: "Оплата, дней после поставки", type: number, min: 0, hint: "15"}
           options: [{label: "Подтвердить", upload: [contract, spec], save: true, reply: "Договор и спецификация в сделке."}]
           # Аванс заказчика: задача Данилу появляется, только если он отметил «Нужен».
@@ -687,7 +691,8 @@ stages:
               fields:
                 - {key: objectAddress, label: "Адрес объекта", hint: "Астана, пр. Туран, 55, блок 2"}
                 - {key: gisLink, label: "Ссылка 2ГИС", link: true, hint: "https://2gis.kz/astana/geo/…"}
-                - {key: siteChief, label: "Начальник участка", hint: "Ерлан, +7 701 123 45 67"}
+                - {key: siteChiefName, label: "Начальник участка: имя", hint: "Ерлан"}
+                - {key: siteChiefPhone, label: "Начальник участка: телефон", hint: "+7 701 123 45 67"}
                 - {key: ourCompany, label: "Наша ТОО", type: select, choices: ["Entryx", "MCPG"]}
               options: [{label: "Сохранить", save: true, reply: "Сохранено."}]
             - id: "1/4"
@@ -1100,7 +1105,7 @@ stages:
         ask: '{deal}: Данил, отгрузка {productionDue:first|скоро}{deliveryDate?, доставка на объект :}{deliveryDate|}{doorsCount?, дверей — :}{doorsCount|}. Спроси снабженца и начальника участка и отметь, что они ответили.'
         autofill: logistics  # груз и «откуда» для справки, пока заявку ещё не отправляли
         fields:
-        - {key: doorsCount, label: "Дверей, шт.", type: number, min: 1}
+        - {key: doorsCount, label: "Дверей, шт. (проверить, нужно ли)", type: number, min: 1}
         info:
         - label: Срок поставки на объект (план)
           value: '{deliveryDate}'
@@ -1174,9 +1179,6 @@ stages:
         - key: siteChief
           label: Встречает
           type: text
-        - key: orderNumber
-          label: Заказ
-          type: text
         - key: invoiceNumber
           label: Номер счёта
           type: text
@@ -1202,20 +1204,15 @@ stages:
         fields:
         - key: carrierName
           label: Перевозчик
-          type: text
+          type: select
+          choices_from: carriers
+        - {key: newCarrierName, label: 'Новое ТОО: название', required: false, show_when: {key: carrierName, value: Добавить ТОО}}
+        - {key: newCarrierBin, label: 'Новое ТОО: БИН', required: false, show_when: {key: carrierName, value: Добавить ТОО}}
         - key: transportCost
           label: Стоимость перевозки, ₸
           type: number
           min: 0
-        - key: driverName
-          label: Водитель (ФИО)
-          type: text
-        - key: driverPhone
-          label: Телефон водителя
-          type: text
-        - key: truckNumber
-          label: Машина и номер
-          type: text
+        optional_docs: [carrier_requisites]
         info:
         - label: Маршрут
           value: '{pickupAddress} → {objectAddress}'
@@ -1231,10 +1228,25 @@ stages:
           id: 3/5
           head: Шаг 3 · Заявка и машина
           title: Загрузить документы машины и водителя
-          ask: '{deal}: Руслан, загрузи техпаспорт, удостоверение водителя и реквизиты перевозчика.'
+          ask: '{deal}: Руслан, загрузи фото техпаспорта и водительского удостоверения. Имя водителя и номер машины бот прочитает сам, ты проверишь, поправишь и впишешь телефон водителя.'
+          fields:
+          - key: driverName
+            label: Водитель (ФИО)
+            type: text
+          - key: truckNumber
+            label: Машина и номер
+            type: text
+          - key: driverPhone
+            label: Телефон водителя
+            type: text
+          info:
+          - {label: Перевозчик, value: '{carrierName}'}
+          - {label: Стоимость перевозки, value: '{transportCost}'}
+          optional_docs: [carrier_requisites]
           options:
-          - label: Загрузить
-            upload: [carrier_requisites, truck_passport, driver_license]
+          - label: Подтвердить
+            upload: [truck_passport, driver_license]
+            save: true
             reply: Принято.
             group: Машина найдена
     - - role: sveta
@@ -1650,7 +1662,6 @@ stages:
             value: '{ourCompanyName}'
           - {label: Водитель, value: '{driverName}'}
           - {label: Телефон водителя, value: '{driverPhone}'}
-          - {label: Пункт пропуска, value: '{borderPoint|Уточните у Руслана до оформления СНТ}'}
           - {label: Номер накладной, value: '{waybillNumber|Проверьте в накладной завода}'}
           - {label: Сумма накладной, value: '{waybillSum|Проверьте в накладной завода}'}
     - []
@@ -1690,7 +1701,6 @@ stages:
         fields:
         - {key: shipmentCustomerInvoiceNumber, label: Номер счёта заказчику, type: text}
         - {key: shipmentCustomerInvoiceSum, label: Сумма счёта заказчику, type: number, min: 0.01}
-        checks: [Это счёт заказчику после отгрузки, Сумма и получатель проверены]
         info:
         - {label: Сумма договора, value: '{customerContractSum|Не распознана — откройте договор}'}
         - {label: Цена двери по договору, value: '{customerContractPrice|Проверьте цены позиций в договоре/спецификации}'}
@@ -1731,11 +1741,6 @@ stages:
           - {label: Сумма счёта, value: '{shipmentCustomerInvoiceSum}'}
           - {label: Доставка на объект, value: '{readyDate}'}
           docs: [shipment_customer_invoice]
-          checks:
-          - Сумма не меньше счёта
-          - На наше юрлицо
-          - Срок действия
-          - Подпись и печать
       - role: ruslan
         card: '8'
         id: 8/1
@@ -1755,9 +1760,6 @@ stages:
         - key: borderDate
           label: Дата прохода границы
           type: date
-        - key: borderPoint
-          label: Пункт пропуска
-          type: text
         - key: readyDate
           label: Ожидаемая дата доставки на объект
           type: date

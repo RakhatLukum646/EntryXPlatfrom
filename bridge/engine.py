@@ -287,7 +287,19 @@ class Pending(ValueError):
     """Ответ принят в работу, но задачу закроет бот позже (ПТО переводит файл). Текст — для человека."""
 
 
+ADD_CARRIER = "Добавить ТОО"
+
+
 class Store:
+    def carriers(self) -> list[str]:
+        return [r[0] for r in self.db.execute("select name from carrier order by name collate nocase")]
+
+    def add_carrier(self, name: str, bin_: str) -> None:
+        with self.lock:
+            self.db.execute("insert or replace into carrier values (?,?,?)",
+                            (name, bin_, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+            self.db.commit()
+
     def __init__(self, path: Path) -> None:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.RLock()  # одно соединение на потоки опроса, чата и агентов
@@ -312,6 +324,8 @@ class Store:
             self.db.execute("alter table task add column at text")  # когда мост создал задачу: для досоздания волны
         except sqlite3.OperationalError:
             pass
+        # Перевозчики, уже заведённые в системе: Руслан выбирает из списка, новых добавляет кнопкой «Добавить ТОО».
+        self.db.execute("create table if not exists carrier(name text primary key, bin text, at text)")
         # Вариант ответа, для которого бот ждёт причину следующим сообщением (по агенту чата).
         self.db.execute("create table if not exists pending(agent text primary key, task_id text, opt integer)")
         # Поля карточки, которые человек написал текстом в чате, пока карточка ждёт файлы или остальные поля.
@@ -1300,6 +1314,12 @@ class Engine:
                         out.setdefault(key, prefill[key])
         return out
 
+    def field_choices(self, f: dict) -> list[str]:
+        """Варианты поля: из карточки процесса или (choices_from: carriers) из списка заведённых перевозчиков."""
+        if f.get("choices_from") == "carriers":
+            return [*self.store.carriers(), ADD_CARRIER]
+        return f.get("choices") or []
+
     def carrier_facts(self, deal_id: str) -> dict:
         """Реквизиты перевозчика и данные из документов машины и водителя (текст файлов и то, что прочитано с фото)."""
         models = {kind: res for kind in carrier.MODEL_KEYS
@@ -1437,8 +1457,19 @@ class Engine:
                 if not math.isfinite(number) or number < f.get("min", 0):
                     raise ValueError(f"«{f['label']}»: укажите число не меньше {f.get('min', 0)}.")
                 values[f["key"]] = str(int(number)) if number.is_integer() else str(number)
-            if f.get("type") in ("select", "bool") and value not in f["choices"]:
+            if f.get("type") in ("select", "bool") and value not in self.field_choices(f):
                 raise ValueError(f"«{f['label']}»: выберите вариант из списка.")
+        for f in step.get("fields") or []:  # перевозчик: из списка или новый (название и БИН), новый запоминаем
+            if f.get("choices_from") == "carriers" and opt.get("save"):
+                if values.get(f["key"]) == ADD_CARRIER:
+                    name = (values.get("newCarrierName") or "").strip()
+                    bin_ = re.sub(r"\D", "", values.get("newCarrierBin") or "")
+                    if not name or len(bin_) != 12:
+                        raise ValueError("Впишите название перевозчика и БИН (12 цифр) или приложите реквизиты.")
+                    self.store.add_carrier(name, bin_)
+                    values[f["key"]] = name
+                for extra_key in ("newCarrierName", "newCarrierBin"):
+                    values.pop(extra_key, None)
         # для ленты и задачи в CRM: «Технические», а не True; суммы — с разрядами
         shown = {k: money(v) if v and k in PROCESS.get("money_fields", []) else v for k, v in values.items()}
         stored = {k: (v == field_defs[k]["choices"][0]) if field_defs[k].get("type") == "bool" else v
@@ -1475,6 +1506,8 @@ class Engine:
                 saved += self.save_files(deal_id, task_id, "truck_data",
                                          [("Данные из документов перевозчика.txt", carrier.data_file(read))],
                                          role, files_dir, public_url)
+        if "siteChiefName" in stored or "siteChiefPhone" in stored:  # письма и справки читают единый «имя, телефон»
+            stored["siteChief"] = ", ".join(x for x in (stored.get("siteChiefName"), stored.get("siteChiefPhone")) if x)
         if (values and opt.get("save")) or extracted:
             self.crm.update("opportunities", deal_id, stored)
             deal = {**deal, **stored}

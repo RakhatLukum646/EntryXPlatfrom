@@ -705,8 +705,13 @@ class Checker:
                     self.store.db.commit()
         found, label = res.get("doc_type"), TRUCK[slot][0]
         if found == slot:
-            read = carrier.describe(carrier.read_model(slot, res))
-            return {**out, "ok": True, "found": slot, "message": f"Вижу {label}." + (f" {read}" if read else "")}
+            values = carrier.read_model(slot, res)
+            read = carrier.describe(values)
+            # Руслан не вписывает водителя и машину сам: бот подставляет прочитанное, человек подтверждает.
+            fill_ = {"driverName": values.get("driverFullName"), "truckNumber": values.get("truckPlates")}
+            prefill = {**out.get("prefill", {}), **{k: v for k, v in fill_.items() if v}}
+            return {**out, "ok": True, "found": slot, "prefill": prefill,
+                    "message": f"Вижу {label}." + (f" {read}" if read else "")}
         if found == "other" or found in TRUCK:
             like = f" Похоже, это {TRUCK[found][0]}." if found in TRUCK else ""
             return {**out, "ok": False, "found": found, "message": f"Не вижу {label} в этом файле.{like} Выберите другой файл."}
@@ -797,6 +802,10 @@ class Checker:
         # Документы машины и водителя (и фото): что это и какие в нём данные, смотрит модель.
         if slot in TRUCK and ext in SEAL_EXT and self.truck_client:
             out = self._check_truck(name, data, slot, out)
+        if slot == "carrier_requisites" and out["ok"] and (hit := self.cached(data)):
+            facts = carrier.facts(hit["text"])  # «Добавить ТОО»: название и БИН из реквизитов, Руслан подтверждает
+            found = {"newCarrierName": facts.get("carrierFileName"), "newCarrierBin": facts.get("carrierBin")}
+            out = {**out, "prefill": {**out.get("prefill", {}), **{k: v for k, v in found.items() if v}}}
         # Договор (и скан, и фото): подпись и печать смотрит модель по самому файлу.
         haul = slot == "carrier_contract"
         sealed = expect == "contract" or haul or slot in ("signed_invoices", "acceptance_act")

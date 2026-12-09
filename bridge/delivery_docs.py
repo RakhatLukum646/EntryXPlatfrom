@@ -630,7 +630,8 @@ class Reviewer:
             if report["problems"] and not report.get("soft"):
                 raise ValueError(" ".join(report["problems"]))
             doubts = report["unknown"] + (report["problems"] if report.get("soft") else [])
-            if doubts and (not needed or any(c not in checks for c in needed)):
+            # Без галочек в карточке (правка Юсупа) сомнения не запирают задачу: их видно в отчёте проверки.
+            if doubts and needed and any(c not in checks for c in needed):
                 raise ValueError(" ".join(doubts) + " " + MANUAL)
             report["confirmation"] = "manual" if doubts else "automatic"
         return {"prefill": prefill, "reports": reports}

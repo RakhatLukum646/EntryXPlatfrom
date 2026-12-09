@@ -219,6 +219,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "checks": checks_of(step, deal),
         # Значение из чата («двери технические, 20 дней») — поверх сделки, пока карточку не отправили.
         "fields": [{**f, "type": f.get("type") or "text",
+                    **({"choices": views.engine.field_choices(f)} if f.get("choices_from") else {}),
                     "value": store.draft(row[0]).get(f["key"]) or field_value(f, deal.get(f["key"]))
                     or suggested.get(f["key"], "")}
                    for f in step.get("fields") or []],
