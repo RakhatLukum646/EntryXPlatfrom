@@ -452,6 +452,11 @@ const isoOf = txt => { // «20 ноября» / «20 ноября 2027» → 202
   if (!m[3] && new Date(y, mo, +m[1]) < new Date(now.getFullYear(), now.getMonth() - 1, 1)) y += 1;
   return `${y}-${p2(mo + 1)}-${p2(+m[1])}`;
 };
+// Поле с show_when показываем, только когда управляющее поле (например «Аванс по договору») выставлено в нужное значение.
+const fieldShown = (t, f) => {
+  const w = f.show_when, c = w && t.fields.find(x => x.key === w.key);
+  return !w || (c && fieldVal(t, c) === w.value);
+};
 const fieldInput = (t, f, wait) => f.type === "select" || f.type === "bool"
   ? `<select data-k="fld:${t.id}:${esc(f.key)}"${wait ? " disabled" : ""}><option value="">Выберите</option>${f.choices.map(c => `<option${fieldVal(t, f) === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`
   : f.type === "date"
@@ -503,7 +508,7 @@ function v5HTML(t) {
   }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
   if (t.positions) h += posHTML(t, wait);
-  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
+  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
   if (t.signers.length) h += sgHTML(t.signers);
   if (t.draft) h += `<div class="btns"><a class="btn" href="/api/carrier-draft?agent=${encodeURIComponent(S.agent)}&task_id=${encodeURIComponent(t.id)}" download>${esc(t.draft)}</a></div>`;
@@ -731,13 +736,13 @@ function pchatHTML() {
   const p = projectOf(S.pid), now = Date.now();
   const name = p ? p.name : "Сделка";
   const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div><button class="ib" data-progress="1" aria-label="Ход сделки" title="Ход сделки">${ic("panel", 22, 1.8)}</button><button class="ib" data-go="achat" aria-label="Ассистент">${ic("chat", 22, 1.8)}</button></div>`;
-  const tm = p && p.turn ? p.turn.match(/^(Сейчас шаг[^:]*:)\s*(.*)$/) : null;
-  // Плашка шага прокручивает к своей задаче. Ход сделки доступен отдельной кнопкой в шапке.
-  const progOpen = !!S.prog, label = p && p.turn ? p.turn : p ? (p.closed ? "Сделка завершена" : p.stage) : "";
-  const turn = p ? `<button class="turn" data-prog="1" aria-expanded="${progOpen}">${ic("pin", 15)}<span>${tm ? `<b>${esc(tm[1])}</b> ${esc(tm[2])}` : `<b>${esc(label)}</b>`}</span><span class="tchev">${ic("chev", 16)}</span></button>${progOpen ? progHTML(p) : ""}` : "";
+  // Закреплённая плашка со списком шагов заменена одной кнопкой (правка Юсупа): по нажатию — к текущему шагу в чате.
+  // Ход сделки целиком остаётся за кнопкой в шапке.
+  const progOpen = !!S.prog;
+  const turn = p && !p.closed ? `<button class="turn turn-one" data-prog="1">${ic("pin", 15)}<span><b>Текущий шаг</b></span></button>${progOpen ? progHTML(p) : ""}` : p && progOpen ? progHTML(p) : "";
   let chat = "";
   if (p) {
-    chat += `<div class="m"><p>Здесь всё по <b>${esc(p.full || p.name)}</b>: ${/^П[1-7] ·/.test(p.stage) ? 'задачи продаж, ТЗ, просчёты, КП и согласования.' : 'задачи по шагам поставки, документы и статус. Спросите «Где груз?» в любой момент.'}</p></div>`;
+    // Приветствие «Здесь всё по ЖК…» убрано (правка Юсупа): чат начинается с первой записи ленты.
     // Лента: сделанные задачи и проблемы — по времени. Статусы бота («перевёл сделку», «в группу») живут в
     // «Уведомлениях» (замечание босса); смену этапа после своего ответа человек видит один раз — под этим ответом.
     // Только смены этапа, которые вызвал ответ самого человека (его задача закрылась последней перед сменой).
@@ -1052,7 +1057,16 @@ document.addEventListener("input", e => { const k = e.target.dataset && e.target
 document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
   if (e.target.dataset && e.target.dataset.pos) { S.draft["pos:" + e.target.dataset.pos] = e.target.checked; return; }
-  if (!ck) { if (e.target.type === "date") showDateWarn(e.target); return; }
+  if (!ck) {
+    if (e.target.type === "date") showDateWarn(e.target);
+    const [kind, tid] = (e.target.dataset && e.target.dataset.k || "").split(":");
+    const task = kind === "fld" && (S.me ? S.me.tasks : []).find(x => x.id === tid);
+    if (task) for (const f of task.fields.filter(x => x.show_when)) {
+      const row = document.querySelector(`[data-sw="${CSS.escape(tid + ":" + f.key)}"]`);
+      if (row) row.hidden = !fieldShown(task, f);
+    }
+    return;
+  }
   // Без перерисовки: иначе карточка прыгает под пальцем и следующий пункт не отмечается.
   S.draft["ck:" + ck] = e.target.checked;
   const id = ck.split(":")[0], t = (S.me ? S.me.tasks : []).find(x => x.id === id);

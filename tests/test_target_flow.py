@@ -281,6 +281,8 @@ class TargetFlowTests(unittest.TestCase):
             fields[f["key"]] = ("2000-01-01" if f.get("type") == "date" else "09:00" if f.get("type") == "time"
                                 else "120" if f.get("type") == "number" else f["choices"][0] if f.get("choices")
                                 else "СНТ-1" if f.get("pattern") else "Значение")
+        if any(f.get("choices_from") == "carriers" for f in step.get("fields", [])):
+            fields.update(carrierName="Добавить ТОО", newCarrierName="ТОО Тест", newCarrierBin="123456789012")
         fields.update(overrides or {})
         kinds = options_of(step)[opt].get("upload") or []
         kinds = [kinds] if isinstance(kinds, str) else kinds
@@ -377,7 +379,8 @@ class TargetFlowTests(unittest.TestCase):
         self.assertEqual(values["pickupAddress"], "Завод Гладиум")
         self.assertEqual(values["cargoDescription"], "200 дверей, технические")
         self.assertEqual(values["truckCount"], "2 фуры 20 т, тент")
-        self.assertEqual((values["invoiceNumber"], values["orderNumber"]), ("1656", "ENX-300"))
+        self.assertEqual(values["invoiceNumber"], "1656")
+        self.assertNotIn("orderNumber", values)  # «Заказ» из заявки Юли убран
         self.assertEqual(card["checks"], [])
         # Дата из чата меняет поле, но заявку отправляет человек.
         self.crm.update("opportunities", "project1", {"gisLink": "https://2gis.kz/a", "siteChief": "Ерлан",
@@ -401,17 +404,26 @@ class TargetFlowTests(unittest.TestCase):
         self.assertEqual(info["Маршрут"], "Белгород → Астана")
         self.assertEqual(info["Количество и тип машин"], "1 фура")
         self.assertTrue(self.crm.get("tasks", row[0])["dueAt"].startswith("2026-12-18"))
-        self.assertIn("driverPhone", [f["key"] for f in step_of(row)["fields"]])
-        res = self.engine.answer(row[0], 0, fields={"carrierName": "Демо-Транс", "transportCost": "2400000",
-                                                    "driverName": "Ахметов Б.", "driverPhone": "+7 701 000 00 00",
-                                                    "truckNumber": "123 ABC"})
+        keys = [f["key"] for f in step_of(row)["fields"]]
+        self.assertNotIn("driverPhone", keys)  # водитель и машина — на следующем шаге, после документов
+        card = card_of(self.views, step_of(row), deal, row)
+        self.assertEqual([f for f in card["fields"] if f["key"] == "carrierName"][0]["choices"], ["Добавить ТОО"])
+        with self.assertRaises(ValueError):  # новое ТОО без БИН не принимаем
+            self.engine.answer(row[0], 0, fields={"carrierName": "Добавить ТОО", "newCarrierName": "Демо-Транс",
+                                                  "transportCost": "2400000"})
+        res = self.engine.answer(row[0], 0, fields={"carrierName": "Добавить ТОО", "newCarrierName": "Демо-Транс",
+                                                    "newCarrierBin": "123 456 789 012", "transportCost": "2400000"})
         self.assertEqual(res["fields"]["transportCost"], "2 400 000")
-        self.assertEqual(self.crm.get("opportunities", "project1")["transportCost"], "2400000")
+        saved = self.crm.get("opportunities", "project1")
+        self.assertEqual((saved["transportCost"], saved["carrierName"]), ("2400000", "Демо-Транс"))
+        self.assertNotIn("newCarrierBin", saved)
+        self.assertEqual(self.engine.store.carriers(), ["Демо-Транс"])  # в следующей заявке он уже в списке
 
-    def test_truck_documents_need_all_three_files(self):
+    def test_truck_documents_need_both_photos_and_driver_data(self):
         row = self.start("3/5", stage="PODGOTOVKA", wave=2)
         step = step_of(row)
-        self.assertEqual(step["options"][0]["upload"], ["carrier_requisites", "truck_passport", "driver_license"])
+        self.assertEqual(step["options"][0]["upload"], ["truck_passport", "driver_license"])
+        self.assertEqual([f["key"] for f in step["fields"]], ["driverName", "truckNumber", "driverPhone"])
         files_dir = Path(self.temp.name) / "files"
         with self.assertRaises(ValueError):
             self.engine.answer(row[0], 0, files=[("a.pdf", b"%PDF", "carrier_requisites")], files_dir=files_dir)
@@ -498,7 +510,8 @@ class TargetFlowTests(unittest.TestCase):
         row = self.start("3/5", stage="PODGOTOVKA", wave=2)
         self.engine.answer(row[0], 0, files=[("r.jpg", b"requisites", "carrier_requisites"),
                                              ("p.jpg", b"passport", "truck_passport"),
-                                             ("l.jpg", b"license", "driver_license")], files_dir=files_dir)
+                                             ("l.jpg", b"license", "driver_license")], files_dir=files_dir,
+                           fields={"driverName": "Ахметов Б.", "truckNumber": "123 ABC", "driverPhone": "+7 701 000 00 00"})
         doc = self.store.docs("project1", "truck_data")[-1]
         text = next((files_dir / "project1").glob(f"{doc['id']}_*")).read_bytes().decode("utf-8-sig")
         for part in ("123 ABC 01", "Ахметов Болат", "900101300123", "AB 123456", "АО «Банк»"):
@@ -1046,7 +1059,9 @@ class TargetFlowTests(unittest.TestCase):
         self.engine.upgrade()
         self.assertFalse(self.store.task_row(invoice[0])[6])
         self.press("1/3", "Сохранить", fields={"objectAddress": "Астана", "gisLink": "https://2gis.kz/astana",
-                                             "siteChief": "Ерлан", "ourCompany": "Entryx"})
+                                             "siteChiefName": "Ерлан", "siteChiefPhone": "+7 701 123 45 67",
+                                             "ourCompany": "Entryx"})
+        self.assertEqual(self.crm.get("opportunities", "project1")["siteChief"], "Ерлан, +7 701 123 45 67")
         self.press("1/4", "Подписать")
         self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "SVERKA")
         self.assertIsNotNone(self.find("1/2a"))

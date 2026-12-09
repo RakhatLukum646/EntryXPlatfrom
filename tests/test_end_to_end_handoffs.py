@@ -51,6 +51,7 @@ def run_scenario(customer_advance=False, factory_advance=False):
                                      "СНТ-1" if f.get("pattern") else "Тест")
             stable = {"ourCompany": "Entryx", "doorsCount": "10", "brigadeVolume": "10",
                       "driverName": "Иванов Иван Иванович", "invoiceNumber": "1656",
+                      "carrierName": "Добавить ТОО", "newCarrierName": "ТОО Тест-Транс", "newCarrierBin": "123456789012",
                       "shipmentCustomerInvoiceNumber": "70", "shipmentCustomerInvoiceSum": "125000",
                       "customerAdvanceSum": "125000",
                       "salesRevenue": "1000000", "salesCost": "800000",
