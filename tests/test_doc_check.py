@@ -1,3 +1,4 @@
+import re
 import io
 import sys
 import threading
@@ -72,9 +73,10 @@ class DocCheckTests(unittest.TestCase):
         self.assertEqual(doors_conflict(None, s["doors"]), "")
 
     def test_montage_contract_gives_prepayment_date_or_asks(self):
-        res = check(CONTRACT, summary(CONTRACT), None, "mont_contract_signed")
+        montage = re.sub(r"(?i)договор\s+поставки", "ДОГОВОР НА МОНТАЖ", CONTRACT)
+        res = check(montage, summary(montage), None, "mont_contract_signed")
         self.assertEqual(res["prefill"], {"montPrepayDue": "2026-09-11"})
-        silent = CONTRACT.replace("в течение 5 (пяти) банковских дней с даты подписания договора", "по отдельному счёту")
+        silent = montage.replace("в течение 5 (пяти) банковских дней с даты подписания договора", "по отдельному счёту")
         res = check(silent, summary(silent), None, "mont_contract_signed")
         self.assertEqual(res["prefill"], {})
         self.assertIn("когда заказчик обещал оплатить", res["ask"][0])

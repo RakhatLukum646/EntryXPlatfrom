@@ -69,7 +69,7 @@ log = logging.getLogger("entryx.doc_check")
 
 TECH = re.compile(r"техническ\w*\s+двер|двер\w*\s+техническ|противопожарн|\bEI\s?-?\d{2}|дымогазонепрониц|"
                   r"\bДПМ\b|\bДПС\b|двер\w*\s+(?:в\s+)?(?:тех\.?\s*помещ|электрощитов|венткамер)", re.I)
-FLAT = re.compile(r"квартирн\w*\s+двер|двер\w*\s+квартирн|входн\w*\s+двер\w*\s+(?:в\s+)?квартир", re.I)
+FLAT = re.compile(r"квартирн\w*\s+(?:входн\w*\s+)?двер|входн\w*\s+квартирн\w*\s+двер|двер\w*\s+квартирн|входн\w*\s+двер\w*\s+(?:в\s+)?квартир", re.I)
 ADVANCE = re.compile(r"аванс|предоплат|предварительн\w*\s+оплат", re.I)
 NO_ADVANCE = re.compile(r"без\s+(?:аванс|предоплат)|(?:аванс|предоплат)\w*\s+не\s+(?:предусм|производ|выплач)|"
                         r"не\s+(?:предусм\w*|производ\w*)\s+(?:аванс|предоплат)", re.I)
@@ -88,6 +88,9 @@ ADDRESS = re.compile(r"(?:адрес\w*\s+(?:объекта|поставки|д�
 # «на объект: <название>, расположенный по адресу: <адрес> (далее — «Объект»)».
 LOCATED = re.compile(r"объект\w*[^;]{0,400}?(?:расположенн\w*|находящ\w*)\s+по\s+адресу\s*[:\-–—]?\s*"
                      r"(.{8,200}?)(?=\s*\(\s*далее|,?\s+в\s+(?:количестве|соответствии|сроки)|;|\s\d+\.\d+\.|$)", re.I)
+# «…двери для объекта ЖК «Элит», г. Астана, пр. Туран, 30, в количестве …».
+OBJECT_AT = re.compile(r"(?:для|на)\s+объект\w*\s+[^;]{0,80}?,\s*((?:г\.|город\s).{5,150}?)"
+                       r"(?=,?\s+в\s+(?:количестве|соответствии|сроки)|;|\s+\(|\.\s+\d+\.|$)", re.I)
 OURS = [("Entryx", re.compile(r"entryx|энтрикс|ентрикс", re.I)), ("MCPG", re.compile(r"mcpg|мспг|эмсипиджи", re.I))]
 TOTAL = re.compile(r"(?:всего\s+к\s+оплате|итого\s+к\s+оплате|к\s+оплате|итого|всего)\s*[:\-]?\s*"
                    r"((?:\d{1,3}(?:[\s ]\d{3})+|\d+)(?:[.,]\d{1,2})?)", re.I)
@@ -97,7 +100,9 @@ STATED_TOTAL = re.compile(r"(?<!\w)сумма(?:\s+(?:сч[её]та|заказ�
 PAY_UNTIL = re.compile(r"(?:оплатить\s+до|срок\s+оплаты|сч[её]т\s+действителен\s+до|действителен\s+до)\s*[:\-]?\s*"
                        r"«?(\d{1,2})»?[.\s]+(\d{1,2}|[а-я]+)[.\s]+(\d{4})", re.I)
 # Стороны названы в преамбуле: «<название>, именуемое в дальнейшем «Покупатель»».
-NAMED = re.compile(r",?\s*(?:\([^)]{0,80}\)\s*,?\s*)?именуем\w*")
+# Сторону называют «…, именуемое в дальнейшем Покупатель» или коротко: «ТОО «Х» (Покупатель)».
+NAMED = re.compile(r",?\s*(?:\([^)]{0,80}\)\s*,?\s*)?именуем\w*|"
+                   r"\s*\(\s*(?:далее\s*[-–—:]?\s*)?[«\"]?(?:Поставщик|Покупатель|Заказчик|Подрядчик|Исполнитель)[»\"]?\s*\)")
 FORM = r"(?:ТОО|ООО|АО|ОАО|ЗАО|ИП|Товарищество с ограниченной ответственностью)"
 PARTY = re.compile(
     rf"(?:{FORM}\s*[«\"“][^»\"”]{{2,80}}[»\"”]"  # ТОО «Ромашка»
@@ -168,6 +173,13 @@ def add_days(start: date, days: int, kind: str | None) -> date:
     return day
 
 
+SUPPLY_TITLE = re.compile(r"^[ \t]*договор\w*[ \t]+(?:поставки|купли[- ]продажи)[^\n]*(?:\n[^\n]*)?", re.I | re.M)
+WORKS_WORDS = re.compile(r"монтаж|подряд|\bсмр\b|установк", re.I)
+# Счёт, который сам и есть аванс: тогда его итог — сумма аванса, процент второй раз не берём.
+ADVANCE_INVOICE = re.compile(r"сч[её]т[^\n]{0,60}?на\s+(?:аванс|предоплат)|(?:аванс|предоплат)\w*(?:\s*\d{1,2}\s*%)?"
+                             r"\s+(?:по|согласно)\s+(?:договор|заказ)", re.I)
+
+
 def classify(text: str, summary: dict) -> str:
     head = (text or "")[:800].lower()
     body = (text or "").lower()
@@ -184,6 +196,10 @@ def classify(text: str, summary: dict) -> str:
     if works:
         return "contract"
     spec_head = re.search(r"спецификаци", head)
+    # «Договор поставки» со сторонами остаётся договором, даже когда ссылается на спецификацию.
+    supply = SUPPLY_TITLE.search(head)
+    if supply and contract_body and not (spec_head and spec_head.start() < supply.start()):
+        return "contract"
     # Договор монтажа бывает на одну страницу: тогда его выдаёт заголовок «Договор …» отдельной строкой.
     titled = not spec_head and re.search(r"^\s*договор(?:-заявка)?\b", head, re.M)
     if contract_body and (len(body) > 2000 or titled) and not (spec_head and positions >= 2):
@@ -244,7 +260,7 @@ def contract_facts(text: str, signed: date | None) -> dict:
                 kind = (m.group(2) or "календарн").lower()
                 facts.append(f"Оплата: {m.group(1)} {'банковских' if kind.startswith('банк') else 'рабочих' if kind.startswith('рабоч') else 'календарных'} дней после поставки")
                 break
-    if (m := LOCATED.search(flat(text)) or ADDRESS.search(text)):
+    if (m := LOCATED.search(flat(text)) or ADDRESS.search(text) or OBJECT_AT.search(flat(text))):
         prefill["objectAddress"] = flat(m.group(1)).strip(" .,:")[:200]
         facts.append(f"Адрес объекта: {prefill['objectAddress']}")
     ours = [name for name, pat in OURS if pat.search(text)]
@@ -328,22 +344,42 @@ def plain(n) -> str:
     return str(int(n) if float(n).is_integer() else n)
 
 
-def invoice_facts(text: str, summary: dict, slot: str = "") -> dict:
-    """Что взять из счёта. В счёте завода сумма всего заказа и сумма аванса — разные поля."""
-    text = text or ""
-    prefill, facts = {}, []
+def invoice_total(text: str, summary: dict):
     total = (summary.get("totals") or {}).get("sum")
     if total is None:
         found = [number(m.group(1)) for m in TOTAL.finditer(text)]
         found = [n for n in found if n] or [n for m in STATED_TOTAL.finditer(text) if (n := number(m.group(1)))]
         total = max(found) if found else None
+    return total
+
+
+def mont_invoice_note(invoice: str, contract: str) -> tuple[str, bool]:
+    """Счёт на предоплату монтажа против договора: строка для карточки и сходится ли. Пусто — сравнить не с чем."""
+    terms = contract_summary(contract) if (contract or "").strip() else {}
+    percent = PERCENT.search(terms.get("montPrepay") or "")
+    whole, billed = number(terms.get("montSum") or ""), invoice_total(invoice or "", {})
+    if not (percent and whole and billed):
+        return "", True
+    share = percent.group(1)
+    expected = round(whole * float(share.replace(",", ".")) / 100)
+    if round(billed) == expected:
+        return f"Счёт {fmt(billed)} = {share}% от {fmt(whole)} ✓", True
+    return f"Проверьте сумму: в счёте {fmt(billed)}, а {share}% от {fmt(whole)} по договору — {fmt(expected)}.", False
+
+
+def invoice_facts(text: str, summary: dict, slot: str = "") -> dict:
+    """Что взять из счёта. В счёте завода сумма всего заказа и сумма аванса — разные поля."""
+    text = text or ""
+    prefill, facts = {}, []
+    total = invoice_total(text, summary)
     if total:
         facts.append(f"Сумма: {fmt(total)}")
     advance, percent = None, ""
     if (m := ADVANCE_SUM.search(text)):
         percent, advance = m.group(1) or "", number(m.group(2))
     elif total and (m := re.search(r"(?:аванс|предоплат)\w*\s*[:\-–—]?\s*(\d{1,2})\s*%", text, re.I)):
-        percent, advance = m.group(1), round(total * int(m.group(1)) / 100)
+        whole = slot in ("customer_invoice", "factory_invoice") and ADVANCE_INVOICE.search(text)
+        percent, advance = m.group(1), total if whole else round(total * int(m.group(1)) / 100)
     if advance:
         facts.append("Аванс" + (f" {percent}%" if percent else "") + f": {fmt(advance)}")
     due = (m := PAY_UNTIL.search(text)) and parse_day(*m.groups())
@@ -478,9 +514,16 @@ def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -
             guess = f": похоже, это {NAMES[found]}" if found != "other" else ""
             return {"ok": False, "found": found, "facts": [], "prefill": {}, "ask": [],
                     "message": f"{WRONG[expect]}{guess}. Выберите другой файл."}
+        if expect == "contract" and (title := SUPPLY_TITLE.search(text[:800])) and not WORKS_WORDS.search(title.group(0)):
+            needed = "договор СМР с бригадой" if slot == "smr_contract" else "договор на монтаж"
+            return {"ok": False, "found": found, "facts": [], "prefill": {}, "ask": [],
+                    "message": f"Это договор поставки, а нужен {needed}. Выберите другой файл."}
         if slot != "mont_contract_signed":
             return {"ok": True, "found": found, "facts": [], "prefill": {}, "ask": [], "message": "Файл выбран."}
     m = meta(text)
+    # Номер договора — из его заголовка, а не из ссылки на «Спецификацию № 1» ниже.
+    if found == "contract" and (own := re.match(r"\s*договор(?:[ \t-]+[а-яё]+){0,4}[ \t]*№[ \t]*([\w./-]+)", text, re.I)):
+        m["number"] = own.group(1).rstrip(".")
     signed = parse_day(*m["date"].split(".")) if m.get("date") else None
     if slot == "mont_contract_signed":
         return prepay_facts(text, signed or date.today())
@@ -556,9 +599,14 @@ def seal_text(res: dict) -> tuple[str, bool]:
     return line, ok
 
 
-def seal_refusal(state: dict, left: list[str]) -> str:
+def seal_refusal(state: dict, left: list[str], strict: bool = False) -> str:
     """Можно ли принять файл договора при такой проверке подписей. `left` — неотмеченные пункты карточки:
     отметил все — значит, проверил сам, и модель его не запирает."""
+    if strict:  # накладные заказчика — основание для оплаты: галочки не заменяют подпись
+        if state.get("status") == "running":
+            return "Ещё проверяю подпись и печать заказчика. Подождите и нажмите ещё раз."
+        if absent := state.get("absent"):
+            return f"Нет {' и '.join(absent)} заказчика, загрузите подписанную накладную."
     if not left:
         return ""
     ticks = "; ".join(f"«{c}»" for c in left)
@@ -676,7 +724,10 @@ class Checker:
             if not ok and self._signed_online(digest):
                 text = ("По тексту договора он подписывается ЭЦП на портале, поэтому росчерков и печатей в файле "
                         "может не быть. Подписание проверьте на портале.")
-            return {"status": "done", "text": text, "ok": ok}
+            res = json.loads(result)
+            absent = [w for k, w in (("customer_signature", "подписи"), ("customer_stamp", "печати"))
+                      if res.get(k) == "no"]
+            return {"status": "done", "text": text, "ok": ok, "absent": absent}
         if status == "failed":
             return {"status": "failed", "text": "Подпись и печать проверить не удалось — посмотрите в файле сами."}
         return {"status": "running", "text": "Проверяю подписи и печать…"}

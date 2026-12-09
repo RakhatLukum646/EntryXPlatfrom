@@ -2158,6 +2158,9 @@ stages:
           upload: signed_invoices
           slot: true
           seal_check: true
+          seal_strict: true
+          file_types: [pdf, jpg, jpeg, png, webp]
+          file_message: Нужно фото или скан подписанной накладной (PDF, JPG, PNG).
           stamp: paymentDue
           stamp_days: paymentDays
           stamp_from: deliveredDate

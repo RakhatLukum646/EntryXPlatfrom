@@ -3,7 +3,8 @@ import unittest
 
 import test_target_flow as flow
 from delivery_docs import Reviewer
-from doc_check import classify, contract_facts, contract_summary
+from doc_check import (check, classify, contract_facts, contract_summary, invoice_facts,
+                       mont_invoice_note, seal_refusal)
 from engine import STEP_CATALOG, step_of
 
 HEAD = ("ДОГОВОР ПОДРЯДА № 7 на монтаж дверей\n"
@@ -45,6 +46,74 @@ class ContractTests(unittest.TestCase):
         per_door = "2. Стоимость монтажа составляет 10 000 тенге за одну дверь.\n"
         self.assertEqual(contract_summary(HEAD + total)["montSum"], "1 500 000")
         self.assertNotIn("montSum", contract_summary(HEAD + per_door))
+
+
+class CommentedChecksTests(unittest.TestCase):
+    SUPPLY = """ДОГОВОР ПОСТАВКИ № 12
+ТОО «Тест», именуемое в дальнейшем «Покупатель», и ТОО «ENTRYX», именуемое в дальнейшем «Поставщик».
+1. Предмет договора. Поставка дверей по спецификации, приложение 1.
+"""
+
+    def test_supply_contract_naming_the_specification_is_a_contract(self):
+        self.assertEqual(classify(self.SUPPLY, {}), "contract")
+        self.assertEqual(classify(self.SUPPLY + "п. " * 1200, {"totals": {"positions": 3}}), "contract")
+
+    def test_supply_contract_is_not_an_installation_contract(self):
+        for slot in ("mont_contract", "mont_contract_signed", "smr_contract"):
+            result = check(self.SUPPLY, {}, None, slot)
+            self.assertFalse(result["ok"], slot)
+            self.assertIn("договор поставки", result["message"])
+        both = self.SUPPLY.replace("ДОГОВОР ПОСТАВКИ № 12", "ДОГОВОР ПОСТАВКИ И МОНТАЖА № 12")
+        self.assertTrue(check(both, {}, None, "mont_contract")["ok"])
+
+    def test_advance_invoice_total_is_not_cut_by_the_percent_again(self):
+        text = """Счёт на оплату № 7
+Аванс 30% по договору поставки № 12
+Итого: 5 400 000
+"""
+        self.assertEqual(invoice_facts(text, {}, "customer_invoice")["prefill"], {"customerAdvanceSum": "5400000"})
+        whole = """Счёт на оплату № 8
+Двери
+Итого: 18 000 000
+Предоплата 30%
+"""
+        self.assertEqual(invoice_facts(whole, {}, "customer_invoice")["prefill"], {"customerAdvanceSum": "5400000"})
+
+    def test_installation_invoice_is_compared_with_the_contract(self):
+        contract = HEAD + "2. Стоимость работ составляет 1 200 000 тенге. " + PAY
+        self.assertTrue(mont_invoice_note("Счёт № 1. Итого: 360 000", contract)[1])
+        note, same = mont_invoice_note("Счёт № 1. Итого: 999 999", contract)
+        self.assertFalse(same)
+        self.assertIn("360 000", note)
+        self.assertEqual(mont_invoice_note("Счёт № 1. Итого: 5", ""), ("", True))
+
+    def test_ticks_do_not_replace_a_missing_customer_signature(self):
+        missing = {"status": "done", "ok": False, "absent": ["подписи", "печати"], "text": "Проверьте"}
+        self.assertIn("Нет подписи и печати", seal_refusal(missing, [], strict=True))
+        self.assertEqual(seal_refusal(missing, []), "")
+        self.assertIn("Ещё проверяю", seal_refusal({"status": "running"}, [], strict=True))
+        self.assertEqual(seal_refusal({"status": "failed"}, [], strict=True), "")
+        self.assertTrue(STEP_CATALOG["12/1"]["options"][0]["seal_strict"])
+
+
+class ShortSupplyContractTests(unittest.TestCase):
+    TEXT = """ДОГОВОР ПОСТАВКИ № 600/12-26
+г. Астана, 8 декабря 2026 г.
+ТОО «ENTRYX» (Поставщик) и ТОО «Элит Строй» (Покупатель) заключили настоящий договор о нижеследующем.
+1. Предмет. Поставщик поставляет, а Покупатель принимает и оплачивает квартирные
+входные двери для объекта ЖК «Элит 600», г. Астана, пр. Туран, 30, в количестве 120 шт. и
+ассортименте согласно Спецификации № 1 (Приложение 1).
+3. Порядок оплаты. Аванс не предусмотрен. Покупатель оплачивает 100% стоимости в
+течение 15 (пятнадцати) календарных дней после поставки.
+"""
+
+    def test_number_customer_address_and_door_type(self):
+        result = check(self.TEXT, {}, "contract", "contract")
+        self.assertIn("№ 600/12-26", result["message"])
+        self.assertEqual(result["prefill"]["customerCompany"], "ТОО «Элит Строй»")
+        self.assertEqual(result["prefill"]["objectAddress"], "г. Астана, пр. Туран, 30")
+        self.assertEqual(result["doors"], "Квартирные")
+        self.assertEqual(result["ask"], [])
 
 
 class SiteDecisionTests(unittest.TestCase):
