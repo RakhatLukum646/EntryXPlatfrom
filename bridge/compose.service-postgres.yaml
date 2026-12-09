@@ -1,0 +1,47 @@
+# Add after compose.service-api.yaml (and server overlay if used).
+# Restore the private dump before starting the API; see service-api/POSTGRES.md.
+services:
+  service-api:
+    volumes:
+      - ../service-api/data/app:/data
+    environment:
+      SERVICE_SOURCE: postgres
+      SERVICE_DATABASE_URL: postgresql://entryx_service:${SERVICE_DB_PASSWORD:?Set a URL-safe random SERVICE_DB_PASSWORD}@service-db:5432/entryx_service
+      SERVICE_FILES_DIR: /data/service-files
+    depends_on:
+      service-db:
+        condition: service_healthy
+  service-db:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: entryx_restore
+      POSTGRES_PASSWORD: ${SERVICE_DB_ADMIN_PASSWORD:?Set SERVICE_DB_ADMIN_PASSWORD}
+      POSTGRES_DB: postgres
+    volumes:
+      - ../service-api/data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U entryx_restore -d postgres']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt: [no-new-privileges:true]
+  service-restore:
+    profiles: [tools]
+    build:
+      context: ..
+      dockerfile: service-api/migrate.Dockerfile
+    environment:
+      PGHOST: service-db
+      PGPORT: 5432
+      PGUSER: entryx_restore
+      PGPASSWORD: ${SERVICE_DB_ADMIN_PASSWORD:?Set SERVICE_DB_ADMIN_PASSWORD}
+      PGSSLMODE: disable
+      SERVICE_RUNTIME_PASSWORD: ${SERVICE_DB_PASSWORD:?Set SERVICE_DB_PASSWORD}
+    volumes:
+      - ../service-api/backups:/backups:ro
+      - ../service-api/data/restore-logs:/restore-logs
+    command: [/backups/database.dump, --database, entryx_service, --work-dir, /restore-logs]
+    depends_on:
+      service-db:
+        condition: service_healthy

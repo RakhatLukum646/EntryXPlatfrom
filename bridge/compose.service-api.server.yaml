@@ -1,0 +1,12 @@
+# Use after compose.service-api.yaml when Dify runs in the existing dify_default network.
+services:
+  service-api:
+    environment:
+      DIFY_SERVICE_API: http://nginx/v1
+    networks:
+      - default
+      - dify
+networks:
+  dify:
+    external: true
+    name: dify_default

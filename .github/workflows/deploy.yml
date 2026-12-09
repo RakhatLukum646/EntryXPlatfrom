@@ -13,6 +13,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    services:
+      service-postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_USER: entryx_test
+          POSTGRES_PASSWORD: entryx_ci_fixture
+          POSTGRES_DB: entryx_native_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U entryx_test -d entryx_native_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SERVICE_TEST_DATABASE_URL: postgresql://entryx_test:entryx_ci_fixture@127.0.0.1:5432/entryx_native_test
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,6 +46,8 @@ jobs:
           bash -n tools/deploy/server-deploy.sh tools/deploy/ssh-dispatch.sh
       - name: Build production image including frontend
         run: docker build --tag entryx-ci:check . --file bridge/Dockerfile
+      - name: Build isolated service backend
+        run: docker build --tag entryx-service-api:check . --file bridge/service-api.Dockerfile
       - name: Test authentication and sockets in production image
         run: >-
           docker run --rm -v "$PWD/bridge/tests:/tmp/entryx-tests:ro"

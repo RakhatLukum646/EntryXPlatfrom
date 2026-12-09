@@ -7,3 +7,4 @@ pymupdf==1.26.3
 openpyxl==3.1.5
 python-docx==1.2.0
 python-multipart==0.0.34
+psycopg[binary]==3.3.3

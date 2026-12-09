@@ -56,11 +56,12 @@ def upload_media(client, request_id, data, stage='after'):
         raise HTTPException(413, "Один файл — не больше 25 МБ")
     kind, mime, extension = media_type(data)
     media_id = str(uuid4())
-    path = f"{request_id}/entryx/{media_id}.{extension}"
+    prefix = str(row['complex_id'])+'/' if row.get('complex_id') else ''
+    path = f"{prefix}{request_id}/{stage}/{media_id}.{extension}"
     client.storage("POST", "object/request-media/" + quote(path, safe="/"), content=data,
                    headers={"Content-Type": mime, "x-upsert": "false"})
     try:
-        rows = client.call("POST", "media", body={"id": media_id, "request_id": str(request_id),
+        rows = client.call("POST", "media", body={"id": media_id, "request_id": str(request_id), "complex_id": row.get('complex_id'),
                            "kind": kind, "stage": stage, "storage_path": path,
                            "mime_type": mime, "size_bytes": len(data)})
         return rows[0]

@@ -180,12 +180,8 @@ def as_list(value) -> list:
 
 def add_bank_days(start: date, days: int) -> date:
     """Банковские дни: без выходных и праздников из `holidays` процесса."""
-    off = {str(d) for d in PROCESS.get("holidays") or []}
-    day = start
-    while days > 0:
-        day += timedelta(days=1)
-        days -= day.weekday() < 5 and day.isoformat() not in off
-    return day
+    from business_calendar import add_bank_days as advance
+    return advance(start, days, PROCESS.get('holidays') or [])
 
 
 def overdue_days(deal: dict) -> str:

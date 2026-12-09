@@ -54,3 +54,9 @@ mobile/**/*.keystore
 mobile/**/*.jks
 mobile/**/key.properties
 mobile/**/keystore.properties
+
+# Standalone service backend runtime state and private files
+service-api/data/
+service-api/.env
+service-api/*.env
+service-api/backups/

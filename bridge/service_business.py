@@ -23,7 +23,7 @@ def as_day(value):
 def add_days(start,days,kind):
     if kind=='calendar':return start+timedelta(days=days)
     # Contract explicitly selects workdays. Kazakhstan statutory days are shared with the flow.
-    from engine import add_bank_days
+    from business_calendar import add_bank_days
     return add_bank_days(start,days)
 
 class ServiceObject(BaseModel):
@@ -259,7 +259,7 @@ def configure_service_business(router,client,workflow,access,writable,path,crm=N
     @router.get('/api/service/business/objects')
     def objects(request:Request):
         access(request,lead=True)
-        return {'items':business.objects(),'alerts':business.alerts(),'local_source':bool(getattr(client,'is_local',False))}
+        return {'items':business.objects(),'alerts':business.alerts(),'local_source':bool(getattr(client,'is_local',False)), 'source':getattr(client,'source_name','entryx' if getattr(client,'is_local',False) else 'doorapp')}
     @router.get('/api/service/business/core-deals')
     def core_deals(request:Request):
         access(request,lead=True)

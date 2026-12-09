@@ -3,6 +3,11 @@
 !bridge/**
 !process/
 !process/**
+!service-api/
+!service-api/requirements.txt
+!service-api/migrate.Dockerfile
+!tools/
+!tools/restore_service_postgres.py
 bridge/.env
 bridge/*.env
 bridge/data/

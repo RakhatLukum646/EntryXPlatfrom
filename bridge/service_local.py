@@ -46,6 +46,9 @@ class LocalServiceClient:
             else:
                 op,value=expression.split('.',1)
                 actual=str(row.get(field) or '')
+                if op=='is' and value=='null':
+                    if row.get(field) is not None:return False
+                    continue
                 if op=='eq' and actual!=value:return False
                 if op=='neq' and actual==value:return False
                 if op=='gte' and actual<value:return False

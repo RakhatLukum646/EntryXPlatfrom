@@ -1,0 +1,27 @@
+# Optional overlay. Use AFTER docker-compose.yml (and compose.server.yaml on hosting).
+# Bridge .env supplies the shared secret. Source credentials live only in service-api/.env.
+services:
+  bridge:
+    environment:
+      SERVICE_API_URL: http://service-api:8790
+      SERVICE_API_SECRET: ${SERVICE_API_SECRET:?Set a random shared SERVICE_API_SECRET of at least 32 bytes}
+    depends_on:
+      service-api:
+        condition: service_healthy
+  service-api:
+    image: entryx-service-api:latest
+    build:
+      context: ..
+      dockerfile: bridge/service-api.Dockerfile
+    restart: unless-stopped
+    env_file: ../service-api/.env
+    environment:
+      SERVICE_API_SECRET: ${SERVICE_API_SECRET:?Set SERVICE_API_SECRET in bridge/.env}
+      SERVICE_TASKS_DB: /data/service-tasks.db
+    volumes:
+      - ../service-api/data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]

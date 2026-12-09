@@ -117,17 +117,28 @@ class ServiceClient:
         return rows[0]
 
 
-def configure_service(app, auth=None, crm=None):
+def configure_service(app, auth=None, crm=None, *, serve_ui=True):
+    if serve_ui and os.getenv('SERVICE_API_URL'):
+        from service_gateway import configure_service_gateway
+        return configure_service_gateway(app, auth, crm)
+    source_mode=os.getenv('SERVICE_SOURCE','').lower()
+    if source_mode not in {'','supabase','local','postgres'}:
+        raise ValueError('Unknown SERVICE_SOURCE; use supabase, local or postgres')
     client = ServiceClient(os.getenv("SERVICE_SUPABASE_URL", ""), os.getenv("SERVICE_SUPABASE_KEY", ""))
     read_only = os.getenv("SERVICE_READ_ONLY", "").lower() in {"1", "true", "yes"}
     tasks = ServiceTasks(os.getenv("SERVICE_TASKS_DB") or
                          Path(os.getenv("BRIDGE_DB") or Path(__file__).with_name("data") / "bridge.db").with_name("service-tasks.db"))
-    if os.getenv('SERVICE_SOURCE','').lower()=='local':
+    if source_mode=='local':
         from service_local import LocalServiceClient
         client=LocalServiceClient(tasks.path.with_name('service-source.db'),tasks.path.with_name('service-media'))
+    elif source_mode=='postgres':
+        from service_postgres import PostgresServiceClient
+        client=PostgresServiceClient(os.getenv('SERVICE_DATABASE_URL',''),
+            os.getenv('SERVICE_FILES_DIR') or tasks.path.with_name('service-files'))
     router = APIRouter()
     bot = ServiceBot()
     workflow = ServiceWorkflow(tasks.path)
+    client.workflow = workflow
     workflow_lock = RLock()
 
     def access(request, request_id=None, lead=False):
@@ -196,7 +207,7 @@ def configure_service(app, auth=None, crm=None):
     def config(request: Request):
         person = access(request)
         return {"configured": client.configured, "read_only": read_only, "bot_configured": bot.configured,
-                'identity': person, 'active_role':getattr(request.state,'active_role',None), 'can_switch_core': getattr(request.state,'agents',[]) is None, 'technician_closes': False,'source':'entryx' if getattr(client,'is_local',False) else 'doorapp'}
+                'identity': person, 'active_role':getattr(request.state,'active_role',None), 'can_switch_core': getattr(request.state,'agents',[]) is None, 'technician_closes': False,'source':getattr(client,'source_name','entryx' if getattr(client,'is_local',False) else 'doorapp')}
 
     @router.get('/api/service/notifications')
     def service_notifications(request: Request, offset: int = 0):
@@ -338,6 +349,7 @@ def configure_service(app, auth=None, crm=None):
         row = client.get(request_id)
         if not read_only:
             workflow.flush_history(client, request_id)
+            client.flush_request_edits(request_id)
         history = client.call("GET", "request_history", params={"request_id": f"eq.{request_id}",
                               "select": "id,kind,body,actor_name,created_at,media_paths,media_kinds",
                               "order": "created_at.desc", "limit": "100"})
@@ -362,7 +374,7 @@ def configure_service(app, auth=None, crm=None):
         path = records[0]["storage_path"]
         if not path or path.startswith("/") or ".." in path.split("/") or ":" in path:
             raise HTTPException(422, "Некорректный путь файла")
-        if getattr(client,'is_local',False):
+        if getattr(client,'is_local',False) or getattr(client,'has_local_files',False):
             target=client.file(path)
             if not target.is_file():raise HTTPException(404,'Файл не найден')
             return FileResponse(target,media_type=records[0].get('mime_type') or 'application/octet-stream',headers={'Cache-Control':'no-store'})
@@ -396,6 +408,8 @@ def configure_service(app, auth=None, crm=None):
     @router.post("/api/service/requests/{request_id}/report")
     def report(request_id: UUID, report: WorkReport, request: Request):
         person = access(request, request_id)
+        if not serve_ui and report.close:
+            raise HTTPException(403, 'Отправьте отчёт на проверку руководителю')
         if read_only:
             raise HTTPException(403, "Заявки доступны только для просмотра")
         with workflow_lock:
@@ -414,6 +428,8 @@ def configure_service(app, auth=None, crm=None):
     @router.post("/api/service/requests/{request_id}/status")
     def status(request_id: UUID, change: StatusChange, request: Request):
         admin(request)
+        if not serve_ui and change.status == 'closed':
+            raise HTTPException(409, 'Закрывайте заявку после проверки отчёта через действия выезда')
         if read_only:
             raise HTTPException(403, "Тестовое подключение: доступен только просмотр заявок")
         if workflow.get(request_id):
@@ -528,5 +544,9 @@ def configure_service(app, auth=None, crm=None):
         tasks.save_turn(request.state.user, kind, card_id, question, result)
         return result
 
+    from service_requests import configure_requests
+    configure_requests(router, client, access, writable, tasks.path.with_name('service-commands.db'))
+    if not serve_ui:
+        router.routes[:] = [r for r in router.routes if r.path.startswith('/api/service/')]
     app.include_router(router)
     return client

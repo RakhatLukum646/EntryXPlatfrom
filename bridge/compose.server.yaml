@@ -9,7 +9,7 @@ services:
     environment:
       TWENTY_URL: http://server:3000
       DIFY_API: http://nginx/v1
-    extra_hosts: !override []
+    extra_hosts: !override {}
     networks:
       default:
       dify:
