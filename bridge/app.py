@@ -192,7 +192,7 @@ from sales import configure_sales
 configure_sales(app, crm, engine, lock)
 
 from flow_console import configure_flow_console
-flow_console = configure_flow_console(app, crm, DB_PATH.with_name('flow-console.db'))
+flow_console = configure_flow_console(app, crm, DB_PATH.with_name('flow-console.db'), engine=engine, lock=lock)
 
 
 @app.middleware("http")

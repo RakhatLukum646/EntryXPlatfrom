@@ -1,4 +1,4 @@
-"""Admin-only TV console. CRM access is read-only, mutations target Simulator only."""
+"""Admin console plus backwards-compatible isolated simulation endpoints."""
 import copy
 import json
 from datetime import date as Date,timedelta
@@ -56,12 +56,15 @@ def demo_deal(key,day):
             'orderNumber':'TEST-1000','ourContractNumber':'TEST-1','customerAdvanceSum':'100000','factoryAdvanceDue':future(3),
             'biGroup':False,'techDoors':False,'moneyReady':False}
 
-def configure_flow_console(app,crm,path):
+def configure_flow_console(app,crm,path,engine=None,lock=None):
     simulator=Simulator(path)
     def admin(request):
         if not getattr(request.state,'user',None) or getattr(request.state,'agents',[]) is not None:
-            raise HTTPException(403,'Тестовый пульт доступен администратору')
+            raise HTTPException(403,'Пульт этапов доступен администратору')
         return request.state.user
+    if engine is not None:
+        from flow_live import configure_live_flow
+        configure_live_flow(app,crm,engine,lock,admin)
     @app.get('/flow-console',include_in_schema=False)
     @app.get('/flow-console.js',include_in_schema=False)
     @app.get('/flow-console.css',include_in_schema=False)
