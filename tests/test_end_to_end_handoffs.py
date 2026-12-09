@@ -67,7 +67,7 @@ def run_scenario(customer_advance=False, factory_advance=False):
                 "shipment_customer_invoice": "Счёт на оплату №70\nИтого: 125 000",
                 "customer_invoice": "Счёт на аванс №A70\nИтого: 125 000",
             }
-            files = [(kind + ".docx", docx_bytes(payloads.get(kind, "Документ " + kind)), kind)
+            files = [(kind + (".pdf" if kind == "signed_invoices" else ".docx"), docx_bytes(payloads.get(kind, "Документ " + kind)), kind)
                      for kind in upload_kinds(option)]
             if screen == "11/5":
                 files = [("storage.mp4", b"video", "storage_video")]

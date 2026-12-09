@@ -656,7 +656,7 @@ def verify_seal(row: tuple, idx: int, files: list[tuple], checks: list[str]) -> 
         return
     left = [c for c in checks_of(step, crm.get("opportunities", row[1]) or {}) if c not in checks]
     for _, data, _ in files:
-        if problem := doc_check.seal_refusal(checker.seal(doc_check.sha(data)), left):
+        if problem := doc_check.seal_refusal(checker.seal(doc_check.sha(data)), left, opts[idx].get("seal_strict", False)):
             raise ValueError(problem)
 
 
@@ -737,6 +737,13 @@ async def check_api(request: Request) -> dict:
         out = await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "", deal)
         if (warn := doors_vs_deal(row[1], out)):
             out["ask"] = [*out.get("ask", []), warn]
+        if body.get("kind") == "mont_invoice" and out["ok"]:
+            note, same = doc_check.mont_invoice_note((checker.cached(data) or {}).get("text") or "",
+                                                     await run_in_threadpool(doc_text, row[1], "mont_contract"))
+            if note and same:
+                out["message"] = note
+            elif note:
+                out["ask"] = [*out.get("ask", []), note]
         return out
     except Exception as exc:  # проверка — помощь, а не замок: не вышло — файл всё равно можно отправить
         log.warning("doc check %s: %s", body.get("name"), exc)
