@@ -618,6 +618,7 @@ stages:
           label: 'Аванс заказчика: оплатить до'
           type: date
           required: false
+          show_when: {key: needCustomerAdvance, value: Нужен}
         - key: paymentDays
           label: Оплата, дней после поставки
           type: number
