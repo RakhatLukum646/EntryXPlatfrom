@@ -16,6 +16,7 @@ import json
 import re
 import logging
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -61,7 +62,34 @@ log = logging.getLogger("entryx.bridge")
 crm = Twenty(os.getenv("TWENTY_URL", "http://localhost:3000"), os.environ["TWENTY_API_KEY"])
 DB_PATH = Path(os.getenv("BRIDGE_DB") or Path(__file__).with_name("bridge.db"))
 engine = Engine(crm, Agents(os.getenv("DIFY_API", "http://localhost/v1")), Store(DB_PATH))
-lock = threading.Lock()
+class TimedLock:
+    """Общий замок моста. Если кто-то ждёт его дольше SLOW_WAIT или держит дольше SLOW_HOLD секунд —
+    пишем в журнал, кто именно (цикл синхронизации, ответ из карточки, вебхук Twenty…): так видно, что тормозит."""
+
+    SLOW_WAIT, SLOW_HOLD = 1.0, 3.0
+
+    def __init__(self) -> None:
+        self._lock, self._held = threading.Lock(), {}
+
+    def __enter__(self) -> "TimedLock":
+        who = sys._getframe(1).f_code.co_name
+        asked = time.monotonic()
+        self._lock.acquire()
+        got = time.monotonic()
+        self._held[threading.get_ident()] = (who, got)
+        if got - asked > self.SLOW_WAIT:
+            log.warning("lock: %s ждал замок %.1f с", who, got - asked)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        who, got = self._held.pop(threading.get_ident(), ("?", time.monotonic()))
+        held = time.monotonic() - got
+        self._lock.release()
+        if held > self.SLOW_HOLD:
+            log.warning("lock: %s держал замок %.1f с", who, held)
+
+
+lock = TimedLock()
 app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
@@ -247,10 +275,13 @@ def sync_once() -> dict:
 def poll_forever() -> None:
     interval = int(os.getenv("POLL_SECONDS", "10"))
     while True:
+        began = time.monotonic()
         try:
             sync_once()
         except Exception:
             log.exception("sync failed")
+        if (spent := time.monotonic() - began) > 3:
+            log.warning("sync: проход занял %.1f с", spent)
         try:
             pto.poll()  # вне lock: ПТО может отвечать долго, а карточки должны работать
         except Exception:
