@@ -43,8 +43,10 @@ class PostgresServiceClient:
     def projection(self,db,table,select):
         if select=='*':return sql.SQL('to_jsonb(t)')
         parts=re.split(r',(?=(?:[^()]*\([^()]*\))*[^()]*$)',select)
+        wildcard='*' in parts
         values=[]
         for part in parts:
+            if part=='*':continue
             if not part:raise HTTPException(422,'Неверный список полей')
             relation=re.fullmatch(r'(complex|apartment):(complexes|apartments)\(([A-Za-z_,]+)\)',part)
             if relation:
@@ -57,7 +59,8 @@ class PostgresServiceClient:
                     sql.SQL(',').join(nested),sql.Identifier(target),self.column(db,table,RELATIONS[alias][1]))
                 values.extend([sql.Literal(alias),expr])
             else:values.extend([sql.Literal(part),self.column(db,table,part)])
-        return sql.SQL('jsonb_build_object({})').format(sql.SQL(',').join(values))
+        result=sql.SQL('jsonb_build_object({})').format(sql.SQL(',').join(values))
+        return sql.SQL('to_jsonb(t) || {}').format(result) if wildcard else result
 
     def where(self,db,table,params):
         clauses=[];values=[]

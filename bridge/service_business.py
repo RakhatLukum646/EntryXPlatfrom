@@ -227,35 +227,51 @@ def configure_service_business(router,client,workflow,access,writable,path,crm=N
     def all_requests():
         rows=[]
         for page in range(2000):
-            batch=client.call('GET','requests',params={'select':'*','order':'created_at.desc,id.desc','limit':'500','offset':str(page*500)})
+            batch=client.call('GET','requests',params={'select':'*,complex:complexes(name,address,city),apartment:apartments(number)','order':'created_at.desc,id.desc','limit':'500','offset':str(page*500)})
             rows.extend(batch)
             if len(batch)<500:return rows
         raise HTTPException(422,'Сузьте период отчёта')
     def analytics(start=None,end=None,object_id=None,factory=None,defect=None,worker=None,brigade=None):
         result=[]
         for row in all_requests():
-            received=as_day(row.get('received_at') or row.get('created_at'))
-            if received and ((start and received<start) or (end and received>end)):continue
+            value=row.get('received_at') or row.get('created_at')
+            try:
+                stamp=datetime.fromisoformat(str(value).replace('Z','+00:00'))
+                received=stamp.astimezone(TZ).date() if stamp.tzinfo else stamp.date()
+            except (ValueError,TypeError):received=as_day(value)
+            if (start or end) and (received is None or (start and received<start) or (end and received>end)):continue
             visit=workflow.get(row['id']) or {}
             meta=business.snapshot(row,visit)
             obj=meta['object'] or {}
             item={**row,'contract':meta,'visit':visit,'object_name':obj.get('name') or (row.get('complex') or {}).get('name') or '',
-                  'factory_name':obj.get('factory',''),'brigade_name':obj.get('brigade',''),'defect_name':meta.get('defect') or visit.get('defect',''),'worker_name':visit.get('assignee_name','')}
+                  'factory_name':obj.get('factory',''),'brigade_name':obj.get('brigade',''),'defect_name':meta.get('defect') or visit.get('defect',''),'worker_name':visit.get('assignee_name',''),
+                  'received_date':str(received) if received else None}
             if any(value and str(actual)!=str(value) for actual,value in [(meta.get('object_id'),object_id),(item['factory_name'],factory),(item['defect_name'],defect),(item['worker_name'],worker),(item['brigade_name'],brigade)]):continue
             result.append(item)
-        groups={name:{} for name in ['factory_name','defect_name','worker_name','brigade_name']}
+        groups={name:{} for name in ['factory_name','defect_name','worker_name','brigade_name','work_type','object_name']}
         for row in result:
             for dimension,buckets in groups.items():
-                name=row[dimension] or 'Не указано'
+                name=str(row.get(dimension) or '').strip() or 'Не указано'
                 bucket=buckets.setdefault(name,{'total':0,'closed':0,'overdue':0})
                 bucket['total']+=1;bucket['closed']+=row['status']=='closed';bucket['overdue']+=bool(row['contract']['overdue'])
         return {'items':result,'totals':{'total':len(result),'active':sum(r['status'] not in {'closed','cancelled'} for r in result),
             'closed':sum(r['status']=='closed' for r in result),'overdue':sum(r['contract']['overdue'] for r in result),
-            'closed_late':sum(r['contract'].get('completed_on_time') is False for r in result)},'groups':groups}
+            'closed_late':sum(r['contract'].get('completed_on_time') is False for r in result),
+            'warranty':sum(r.get('type')=='warranty' for r in result),
+            'paid':sum(r.get('type')=='paid' for r in result),
+            'type_unknown':sum(r.get('type') not in {'warranty','paid'} for r in result),
+            'factory_defect':sum(bool(r.get('is_factory_defect')) for r in result),
+            'replacement':sum(bool(r.get('is_replacement')) for r in result)},'groups':groups}
     @router.get('/service/business',include_in_schema=False)
     def page(request:Request):
         access(request,lead=True)
         return FileResponse(Path(__file__).with_name('static')/'service-business.html')
+    @router.get('/service-business.css',include_in_schema=False)
+    @router.get('/service-business.js',include_in_schema=False)
+    def asset(request:Request):
+        access(request,lead=True)
+        name=request.url.path.rsplit('/',1)[-1]
+        return FileResponse(Path(__file__).with_name('static')/name,headers={'Cache-Control':'no-store'})
     @router.get('/api/service/business/objects')
     def objects(request:Request):
         access(request,lead=True)

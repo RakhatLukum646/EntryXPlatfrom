@@ -12,7 +12,7 @@ from service_transport import Actor, MAX_BODY, checked_secret, sign
 
 log=logging.getLogger('entryx.service.gateway')
 ASSETS={'/service':'service.html','/service/business':'service-business.html','/service/report':'service-report.html',
-        **{'/'+n:n for n in ['service-chat.js','service-ui.js','service-request-ui.js','service-refresh.js','service-workflow-ui.js','service.css']}}
+        **{'/'+n:n for n in ['service-chat.js','service-ui.js','service-request-ui.js','service-refresh.js','service-workflow-ui.js','service.css','service-business.css','service-business.js']}}
 CORE_FIELDS=('id','name','serviceHandoverDate','objectAddress','factory','brigadeName','customerContractNumber')
 
 class RemoteBusiness:

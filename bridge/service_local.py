@@ -60,7 +60,7 @@ class LocalServiceClient:
     def _projection(row,select):
         if not select or select=='*':return row
         fields=re.split(r',(?=(?:[^()]*\([^()]*\))*[^()]*$)',select)
-        return {field.split(':')[0]:row.get(field.split(':')[0]) for field in fields}
+        return {**(row if '*' in fields else {}), **{field.split(':')[0]:row.get(field.split(':')[0]) for field in fields if field!='*'}}
 
     def call(self,method,table,*,params=None,body=None):
         if table not in TABLES:raise HTTPException(422,'Неизвестный раздел источника')

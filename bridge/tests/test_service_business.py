@@ -108,4 +108,28 @@ class ServiceBusinessTests(unittest.TestCase):
         changed=self.post('business/requests/'+row['id'],{'version':meta['version'],'object_id':obj['id'],'due_date':'2026-01-06','reason':'Заказчик согласовал перенос'})['item']
         self.assertEqual(changed['due_date'],'2026-01-06')
 
+    def test_monthly_types_work_and_defects_use_business_dates_and_real_fields(self):
+        cid=str(uuid4())
+        self.source.call('POST','complexes',body={'id':cid,'name':'ЖК Месяц','product':'door'})
+        rows=[
+            {'received_at':'2026-11-30T23:30:00+00:00','type':'warranty','work_type':'Регулировка','defect':'Петля','is_factory_defect':True},
+            {'received_at':'2026-12-15T12:00:00+05:00','type':'paid','work_type':None,'work_detail':'Свободный текст, не классификация'},
+            {'received_at':'2026-12-31T20:00:00+00:00','type':'warranty','work_type':'Замена'},
+            {'received_at':'invalid','created_at':'invalid','type':'warranty'}]
+        for row in rows:
+            self.source.call('POST','requests',body={'id':str(uuid4()),'complex_id':cid,'status':'open','problem':'Тест','product':'door',**row})
+        response=self.client.get('/api/service/business/analytics?start=2026-12-01&end=2026-12-31')
+        self.assertEqual(response.status_code,200,response.text)
+        data=response.json()
+        self.assertEqual(data['totals']['total'],2)
+        self.assertEqual(data['totals']['warranty'],1)
+        self.assertEqual(data['totals']['paid'],1)
+        self.assertEqual(data['totals']['factory_defect'],1)
+        self.assertEqual(data['groups']['work_type']['Регулировка']['total'],1)
+        self.assertEqual(data['groups']['work_type']['Не указано']['total'],1)
+        self.assertEqual(data['groups']['defect_name']['Петля']['total'],1)
+        self.assertEqual(data['groups']['defect_name']['Не указано']['total'],1)
+        self.assertEqual(data['groups']['object_name']['ЖК Месяц']['total'],2)
+        self.assertIn('2026-12-01',[row['received_date'] for row in data['items']])
+
 if __name__=='__main__':unittest.main()

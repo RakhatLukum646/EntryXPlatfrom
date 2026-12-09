@@ -33,6 +33,9 @@ class NativePostgresTests(unittest.TestCase):
         self.assertEqual(row['complex']['name'],'ЖК тест')
         self.assertEqual(row['apartment']['number'],'12')
         self.assertIsInstance(row['updated_at'],str)
+        full=self.client.call('GET','requests',params={'select':'*,complex:complexes(name)','id':'eq.'+self.rid})[0]
+        self.assertEqual(full['problem'],self.row['problem'])
+        self.assertEqual(full['complex'],{'name':'ЖК тест'})
         self.assertEqual(self.client.count({'id':'eq.'+self.rid}),1)
         self.assertEqual(self.client.call('GET','requests',params={'id':'eq.'+self.rid,'offset':'1','limit':'1'}),[])
     def test_bound_values_and_identifier_whitelist(self):

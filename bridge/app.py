@@ -191,6 +191,9 @@ navigation = RoleNavigation(auth, webchat.agents, service_desk)
 from sales import configure_sales
 configure_sales(app, crm, engine, lock)
 
+from flow_console import configure_flow_console
+flow_console = configure_flow_console(app, crm, DB_PATH.with_name('flow-console.db'))
+
 
 @app.middleware("http")
 async def prevent_callback_caching(request: Request, call_next):
