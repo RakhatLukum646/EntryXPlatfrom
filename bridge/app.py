@@ -233,6 +233,7 @@ async def prevent_callback_caching(request: Request, call_next):
 
 def sync_once() -> dict:
     with lock:
+        marks = [("старт", time.monotonic())]
         try:
             engine.upgrade()  # старые сделки — на карточки нового вида (после переноса шагов в процессе)
         except Exception:
@@ -240,11 +241,13 @@ def sync_once() -> dict:
         deals = crm.list("opportunities")
         assign_staff_tasks()
         service_desk.business.sync_core(deals)
+        marks.append(("подготовка", time.monotonic()))
         for deal in deals:
             try:
                 engine.on_deal(deal)
             except Exception:
                 log.exception("sync failed for deal %s", deal["id"])
+        marks.append(("сделки", time.monotonic()))
         closed = 0
         deal_ids = {d["id"] for d in deals}
         for task_id in engine.store.open_task_ids():
@@ -261,6 +264,7 @@ def sync_once() -> dict:
                     closed += 1
                 except Exception:
                     log.exception("sync failed for task %s", task_id)
+        marks.append(("задачи", time.monotonic()))
         # Поля бота в карточке сделки: обновляем, только если что-то изменилось.
         for deal in deals:
             try:
@@ -269,19 +273,26 @@ def sync_once() -> dict:
                     crm.update("opportunities", deal["id"], fields)
             except Exception:
                 log.exception("failed to update status for deal %s", deal["id"])
+        marks.append(("поля", time.monotonic()))
+        if marks[-1][1] - marks[0][1] > 3:
+            log.warning("sync: по частям: %s", ", ".join(f"{name} {t - marks[i][1]:.1f} с" for i, (name, t) in enumerate(marks[1:])))
         return {"deals": len(deals), "tasks_closed": closed}
 
 
 def poll_forever() -> None:
     interval = int(os.getenv("POLL_SECONDS", "10"))
     while True:
-        began = time.monotonic()
+        began, before = time.monotonic(), dict(getattr(crm, "stats", {}))
         try:
             sync_once()
         except Exception:
             log.exception("sync failed")
         if (spent := time.monotonic() - began) > 3:
             log.warning("sync: проход занял %.1f с", spent)
+            if before:
+                d = {k: crm.stats[k] - v for k, v in before.items()}
+                log.warning("sync: запросов в Twenty %d за %.1f с, отказов по лимиту %d, ожидание %.1f с",
+                            d["requests"], d["http"], d["limited"], d["limit_wait"])
         try:
             pto.poll()  # вне lock: ПТО может отвечать долго, а карточки должны работать
         except Exception:

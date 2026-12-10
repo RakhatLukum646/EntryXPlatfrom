@@ -45,6 +45,8 @@ class Twenty:
         self._cache: dict[str, tuple[float, Any]] = {}
         self._snap: dict[str, tuple[float, dict[str, dict]]] = {}
         self._lock = threading.RLock()
+        # Для журнала: сколько запросов ушло в Twenty и сколько из времени съел его лимит (429).
+        self.stats = {"requests": 0, "http": 0.0, "limited": 0, "limit_wait": 0.0}
 
     # --- helpers -------------------------------------------------------------
     def _send(self, method: str, path: str, **kw: Any) -> httpx.Response:
@@ -66,14 +68,20 @@ class Twenty:
             with self._lock:
                 self._cache.clear()
         for attempt in range(RETRIES_429 + 1):
+            began = time.monotonic()
             r = self._send(method, path, **kw)
+            self.stats["requests"] += 1
+            self.stats["http"] += time.monotonic() - began
             if r.status_code != 429 or attempt == RETRIES_429:
                 break
             try:
                 wait = float(r.headers.get("Retry-After") or r.json().get("retryAfterSeconds") or 1)
             except ValueError:
                 wait = 1.0
-            time.sleep(min(max(wait, 1.0), 10.0) * (1 + attempt / 2))
+            pause = min(max(wait, 1.0), 10.0) * (1 + attempt / 2)
+            self.stats["limited"] += 1
+            self.stats["limit_wait"] += pause
+            time.sleep(pause)
         if r.status_code >= 400:
             raise TwentyError(method, path, r)
         data = r.json() if r.content else None
