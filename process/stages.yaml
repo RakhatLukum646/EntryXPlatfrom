@@ -43,6 +43,9 @@ agents:
 
 # Флаги сделки: поля-галочки на сделке в CRM.
 flags:
+  salesPaperOriginals: 'Ожидаются бумажные оригиналы'
+  salesChiefIsContact: 'Начальник участка — контакт заказчика'
+  salesAdvanceOverdue: 'Аванс не оплачен'
   salesNeedsMarginApproval: 'Продажи: маржа ниже 10%'
   salesMarginApproved: 'Продажи: низкая маржа согласована'
   salesManagerReviewed: 'Продажи: менеджер изучил договор'
@@ -62,6 +65,13 @@ fields:
   customerCompany: "Заказчик по договору"
   managerLogin: "Должностной логин менеджера"
   serviceHandoverDate: "Дата сдачи объекта после монтажа для сервиса"
+  salesContactName: Имя контакта заказчика
+  salesContactPhone: Телефон контакта заказчика
+  salesTzSource: Источник ТЗ
+  salesBudget: Бюджет заказчика
+  salesDoorsChoice: Подобранные двери
+  salesReplacements: Замены для удешевления
+  salesNoAlternative: Почему нет альтернативы
   salesContact: Контакт заказчика
   salesRequirements: Требования заказчика
   salesRequestedProductionDays: Требуемый срок изготовления, дней
@@ -144,6 +154,10 @@ fields:
 
 # Документы сделки: какой файл загрузили в задаче (`upload: <ключ>`) и что открывает кнопка «Открыть» (`docs`).
 doc_types:
+  sales_render: Рендер
+  sales_design: Дизайн
+  sales_factory_spec: Спецификация выбранного завода
+  sales_our_signed: Договор с подписью нашей стороны
   sales_tz: ТЗ заказчика
   sales_factory_quotes: Просчёты заводов
   sales_calc: Калькуляция сделки
@@ -278,7 +292,7 @@ stages:
         card: П1/1
         head: Продажи · П1
         title: Проверить карточку новой сделки
-        ask: Проверить карточку новой сделки
+        ask: Проверьте тип дверей, адрес объекта, ссылку 2ГИС, имя и телефон контактного лица заказчика.
         fields:
         - key: techDoors
           label: Тип дверей
@@ -291,13 +305,16 @@ stages:
         - key: gisLink
           label: Ссылка 2ГИС
           link: true
-        - key: salesContact
-          label: Контакт заказчика
+        - key: salesContactName
+          label: 'Контактное лицо заказчика: имя'
+        - key: salesContactPhone
+          label: Телефон контакта (+7…)
         options:
-        - label: К квалификации
+        - label: 'Карточка проверена: к подготовке ТЗ'
           save: true
+        sales_workspace: true
   - key: SALES_QUALIFY
-    label: П2 · Квалификация
+    label: П2 · Подготовка ТЗ
     next: SALES_CALC
     waves:
     - - id: П2/1
@@ -305,9 +322,15 @@ stages:
         card: П2/1
         head: Продажи · П2
         title: Подготовить ТЗ для просчёта
-        ask: Заполните требования и нужный срок изготовления, загрузите ТЗ. Рендеры и дизайн можно добавить файлами
-          в чат сделки.
+        ask: Заполните требования, количество и срок. Приложите техническое задание (ТЗ); рендер и дизайн — по желанию,
+          каждый в своём слоте.
         fields:
+        - key: salesTzSource
+          label: Техническое задание
+          type: select
+          choices:
+          - От заказчика
+          - Составляю сам
         - key: salesRequirements
           label: Требования заказчика
         - key: doorsCount
@@ -318,10 +341,34 @@ stages:
           label: Требуемый срок изготовления, дней
           type: number
           min: 1
+        - key: salesBudget
+          label: Бюджет заказчика, ₸
+          required: false
+          show_when:
+            key: salesTzSource
+            value: Составляю сам
+        - key: salesDoorsChoice
+          label: Подобранные двери
+          required: false
+          show_when:
+            key: salesTzSource
+            value: Составляю сам
+        - key: salesReplacements
+          label: Что удешевили и чем заменили
+          required: false
+          show_when:
+            key: salesTzSource
+            value: Составляю сам
         options:
-        - label: Передать Юлии на просчёт
+        - label: 'Передать Юлии: нужны просчёты заводов'
           upload: sales_tz
           save: true
+          slot: true
+          multi_files: true
+        sales_workspace: true
+        optional_docs:
+        - sales_render
+        - sales_design
   - key: SALES_CALC
     label: П3 · Просчёт заводов
     next: SALES_COMPARE
@@ -331,27 +378,30 @@ stages:
         card: П3/1
         head: Продажи · П3
         title: Собрать просчёты заводов
-        ask: Запросите 2–3 альтернативы. В сводке укажите по каждому заводу цену, срок и оплату. Приложите все полученные
-          просчёты; для исключения объясните в сводке, почему нет альтернативы.
+        ask: Откройте предложения заводов. По каждому заводу укажите срок и условия оплаты, загрузите просчёт. Цена
+          берётся из файла. Нужны минимум два полученных просчёта или объяснение, почему нет альтернативы.
         docs:
         - sales_tz
+        - sales_render
+        - sales_design
         info:
         - label: Требуемый срок, дней
           value: '{salesRequestedProductionDays}'
         due_days: 3
         fields:
-        - key: salesFactoryOffers
-          label: 'Предложения заводов: цены и условия'
+        - key: salesNoAlternative
+          label: Почему нет альтернативы (если просчёт один)
+          required: false
         options:
-        - label: Передать менеджеру
-          upload: sales_factory_quotes
+        - label: 'Просчёты собраны: передать менеджеру'
           save: true
-        - label: Уточнить ТЗ
+        - label: 'Вернуть менеджеру: ТЗ неполное'
           stage: SALES_QUALIFY
           restart: true
           reason: true
+        sales_workspace: true
   - key: SALES_COMPARE
-    label: П4 · Сверка и экономика
+    label: П4 · Выбор завода и экономика сделки
     next: SALES_OFFER
     waves:
     - - id: П4/1
@@ -359,44 +409,33 @@ stages:
         card: П4/1
         head: Продажи · П4
         title: Выбрать завод и проверить экономику
-        ask: Сверьте ТЗ с предложением завода. Введите итоговую выручку и все затраты из вашего калькулятора; бот
-          рассчитает маржу. Загрузите калькуляцию.
+        ask: В рабочем столе выберите завод и сохраните калькуляцию. Условия оплаты вводит только Юлия. Сверьте техническое
+          задание со спецификацией выбранного завода и приложите её.
         docs:
         - sales_tz
         - sales_factory_quotes
         sales_rule: economics
-        fields:
-        - key: factory
-          label: Завод
-        - key: salesFactoryTerms
-          label: Условия оплаты заводу
-        - key: salesFactoryLeadDays
-          label: Срок изготовления выбранного завода, дней
-          type: number
-          min: 1
-        - key: salesRevenue
-          label: Плановая выручка, ₸
-          type: number
-          min: 0.01
-        - key: salesCost
-          label: Все плановые затраты, ₸
-          type: number
-          min: 0
+        fields: []
         options:
-        - label: Экономика проверена
-          reply: "Плановая маржа: {salesMargin}%. При марже ниже 10% дальше согласование Жени."
+        - label: 'Расчёт сходится: к КП'
+          reply: Калькуляция сохранена. При низкой марже согласование получает Женя.
           save: true
-          upload: sales_calc
-        - label: Вернуть на просчёт
+          upload: sales_factory_spec
+          slot: true
+          all_checks: true
+        - label: 'Вернуть Юлии: нужны другие просчёты'
           stage: SALES_CALC
           restart: true
           reason: true
+        sales_workspace: true
+        checks:
+        - ТЗ сверено со спецификацией выбранного завода
     - - id: П4/2
         role: zhenya
         card: П4/2
         head: Продажи · П4
-        title: Согласовать маржу ниже 10%
-        ask: Согласовать маржу ниже 10%
+        title: Согласовать калькуляцию с низкой маржой
+        ask: 'Проверьте текущую версию калькуляции и предложения заводов. Пороги: двери 10%, замки 20%.'
         when: salesNeedsMarginApproval
         docs:
         - sales_calc
@@ -407,16 +446,24 @@ stages:
           value: '{salesRevenue}'
         - label: Затраты, ₸
           value: '{salesCost}'
+        - label: Выбранный завод
+          value: '{factory}'
+        - label: Срок завода, дней
+          value: '{salesFactoryLeadDays}'
+        - label: Условия завода
+          value: '{salesFactoryTerms}'
         options:
         - label: Согласовать
           set:
             salesMarginApproved: true
-        - label: Вернуть менеджеру
+        - label: 'Вернуть Данилу: пересчитать'
           stage: SALES_COMPARE
           restart: true
           reason: true
+        sales_workspace: true
+        due_bank_days: 1
   - key: SALES_OFFER
-    label: П5 · Коммерческое предложение
+    label: П5 · КП заказчику
     next: SALES_NEGOTIATE
     waves:
     - - id: П5/1
@@ -424,8 +471,8 @@ stages:
         card: П5/1
         head: Продажи · П5
         title: Подготовить и отправить КП
-        ask: Сформируйте КП привычным инструментом, укажите дату и срок действия 10 рабочих дней, загрузите отправленную
-          версию. В прототипе рабочие дни — понедельник–пятница, без праздничного календаря.
+        ask: Возьмите позиции и суммы из последней версии калькуляции. Загрузите коммерческое предложение (КП). Срок
+          действия — 10 рабочих дней с даты КП, с учётом календаря компании.
         sales_rule: offer
         docs:
         - sales_calc
@@ -437,12 +484,14 @@ stages:
         - label: КП отправлено заказчику
           save: true
           upload: sales_offer
-        - label: Исправить расчёт
+          slot: true
+        - label: 'Вернуться к экономике: пересчитать'
           stage: SALES_COMPARE
           restart: true
           reason: true
+        sales_workspace: true
   - key: SALES_NEGOTIATE
-    label: П6 · Согласование с заказчиком
+    label: П6 · Переговоры с заказчиком
     next: SALES_SIGN
     waves:
     - - id: П6/1
@@ -450,8 +499,9 @@ stages:
         card: П6/1
         head: Продажи · П6
         title: Получить решение заказчика
-        ask: Ведите клиента и фиксируйте касание минимум раз в неделю. При изменении цены вернитесь к расчёту. Заводская
-          скидка — новый запрос Юлии.
+        ask: Раз в неделю связывайтесь с заказчиком и записывайте итог. При торге пересчитайте цену в рабочем столе,
+          сохраните версию и загрузите обновлённое КП. Сделка остаётся в переговорах. Скидку завода запрашивает Юлия
+          отдельной задачей.
         docs:
         - sales_offer
         due_days: 7
@@ -461,29 +511,32 @@ stages:
         sales_rule: customer_decision
         fields:
         - key: salesContactNote
-          label: Результат последнего касания
+          label: Результат контакта с заказчиком
         options:
-        - label: Условия согласованы
+        - label: 'Заказчик согласен: к договору'
           save: true
-        - label: Касание сделано, ждём ответ
+        - label: Связался с заказчиком, ждём ответ
           save: true
           keep: true
           stamp: salesLastContact
           reschedule_days: 7
-        - label: Нужен пересчёт
-          stage: SALES_COMPARE
-          restart: true
+          reply: Контакт записан. Следующая задача — через 7 дней; срок указан на карточке.
+        - label: 'Заказчик торгуется: пересчитать цену'
+          keep: true
           reason: true
-        - label: Запросить скидку завода
-          stage: SALES_CALC
-          restart: true
+          reply: Сделка остаётся в переговорах. Откройте рабочий стол и сохраните новую версию калькуляции и КП.
+        - label: Попросить Юлию узнать скидку у завода
+          keep: true
           reason: true
+          then: sales_discount
+          reply: Юлия получила отдельную задачу запросить скидку. Переговоры продолжаются.
         - label: Заказчик отказался
           stage: OTMENENA
           restart: true
           reason: true
+        sales_workspace: true
   - key: SALES_SIGN
-    label: П7 · Подпись с заказчиком
+    label: 'П7 · Договор: согласование и подпись'
     next: SVERKA
     waves:
     - - id: П7/1
@@ -502,15 +555,16 @@ stages:
           - Изучил
           - Не изучил
         options:
-        - label: Передать согласующим
+        - label: Отправить договор Мадине, Жене и Самал
           save: true
           upload:
           - sales_contract_draft
           - sales_spec_draft
-        - label: Вернуться к условиям
+        - label: Вернуться к переговорам с заказчиком
           stage: SALES_NEGOTIATE
           restart: true
           reason: true
+        sales_workspace: true
     - - id: П7/2
         role: madina
         card: П7/2
@@ -523,10 +577,20 @@ stages:
         - sales_spec_draft
         options:
         - label: Согласовано
-        - label: Нужны изменения
+        - label: 'Вернуть Данилу: нужны правки в договоре'
           stage: SALES_SIGN
           restart: true
           reason: true
+        sales_workspace: true
+        info:
+        - label: Сумма КП, ₸
+          value: '{salesRevenue}'
+        - label: Маржа, %
+          value: '{salesMargin}'
+        - label: Оплата после поставки, дней
+          value: '{paymentDays}'
+        - label: Аванс, ₸
+          value: '{customerAdvanceSum}'
       - id: П7/3
         role: zhenya
         card: П7/3
@@ -539,42 +603,63 @@ stages:
         - sales_spec_draft
         options:
         - label: Согласовано
-        - label: Нужны изменения
+        - label: 'Вернуть Данилу: нужны правки в договоре'
           stage: SALES_SIGN
           restart: true
           reason: true
+        sales_workspace: true
+        info:
+        - label: Сумма КП, ₸
+          value: '{salesRevenue}'
+        - label: Маржа, %
+          value: '{salesMargin}'
+        - label: Срок завода, дней
+          value: '{salesFactoryLeadDays}'
+        - label: Требуемый срок, дней
+          value: '{salesRequestedProductionDays}'
       - id: П7/4
         role: samal
         card: П7/4
         head: Продажи · П7
         title: Согласовать договор — главбух
-        ask: Согласовать договор — главбух
+        ask: Проверьте в договоре реквизиты, НДС и порядок оплаты.
         due_days: 2
         docs:
         - sales_contract_draft
         - sales_spec_draft
         options:
         - label: Согласовано
-        - label: Нужны изменения
+        - label: 'Вернуть Данилу: нужны правки в договоре'
           stage: SALES_SIGN
           restart: true
           reason: true
+        sales_workspace: true
+        info: []
     - - id: П7/5
         role: lawyer
         card: П7/5
         head: Продажи · П7
         title: Завершить юридическое согласование
-        ask: Все три согласующих завершили проверку. Проверьте договор и передайте менеджеру на подписание с заказчиком.
-          Эта кнопка фиксирует согласование, а не ЭЦП.
+        ask: Укажите номер договора и загрузите договор с подписью нашей стороны. Запись появится во внутреннем реестре.
+          Электронная подпись выполняется во внешней системе.
         docs:
         - sales_contract_draft
         - sales_spec_draft
         options:
-        - label: Передать на подписание
+        - label: 'Юридически согласовано: отправить на подписание'
+          save: true
+          upload: sales_our_signed
+          slot: true
+          group: 'Договор юридически согласован: Данил, Мадина, Женя и Самал — передан на подписание'
         - label: Нужна доработка
           stage: SALES_SIGN
           restart: true
           reason: true
+        sales_workspace: true
+        due_bank_days: 1
+        fields:
+        - key: salesContractRegistry
+          label: Номер договора (выдаёт юрист)
     - - id: П7/6
         role: manager
         card: П7/6
@@ -583,8 +668,12 @@ stages:
         ask: Подпишите документы с заказчиком через внешнюю ЭДО или на бумаге. Загрузите договор и спецификацию, подписанные
           обеими сторонами, заполните реквизиты передачи. Подписание внутри приложения пока не подключено.
         fields:
-        - key: salesContractRegistry
-          label: Номер договора в юридическом реестре
+        - key: salesChiefIsContact
+          label: Начальник участка — контакт из П1?
+          type: bool
+          choices:
+          - Да
+          - Нет
         - key: salesSignMethod
           label: Как подписан договор
           type: select
@@ -606,8 +695,16 @@ stages:
           - MCPG
         - key: siteChiefName
           label: 'Начальник участка: имя'
+          required: false
+          show_when:
+            key: salesChiefIsContact
+            value: Нет
         - key: siteChiefPhone
           label: 'Начальник участка: телефон'
+          required: false
+          show_when:
+            key: salesChiefIsContact
+            value: Нет
         - key: needCustomerAdvance
           label: Аванс заказчика
           type: bool
@@ -618,13 +715,15 @@ stages:
           label: 'Аванс заказчика: оплатить до'
           type: date
           required: false
-          show_when: {key: needCustomerAdvance, value: Нужен}
+          show_when:
+            key: needCustomerAdvance
+            value: Нужен
         - key: paymentDays
           label: Оплата, дней после поставки
           type: number
           min: 0
         options:
-        - label: Документы подписаны — в закуп
+        - label: 'Подписано обеими сторонами: передать Юлии'
           save: true
           upload:
           - contract
@@ -641,14 +740,48 @@ stages:
           head: Шаг 1 · Запуск
           title: Выставить счёт на аванс заказчику
           ask: '{deal}: Данил, выставь заказчику счёт на аванс по договору, отправь снабженцу и загрузи счёт сюда.'
-          docs: [contract]
+          docs:
+          - contract
           fields:
-          - {key: customerAdvanceSum, label: Сумма аванса, type: number, min: 1, required: false}
-          - {key: customerAdvanceDue, label: Аванс оплатить до, type: date, required: false}
+          - key: customerAdvanceSum
+            label: Сумма аванса
+            type: number
+            min: 1
+            required: false
+          - key: customerAdvanceDue
+            label: Аванс оплатить до
+            type: date
+            required: false
           options:
-          - {label: Загрузить счёт, upload: customer_invoice, slot: true, save: true, reply: Счёт на аванс в сделке.}
+          - label: Загрузить счёт
+            upload: customer_invoice
+            slot: true
+            save: true
+            reply: Счёт на аванс в сделке.
           rules:
           - 'Сверка аванс не ждёт: аванс держит только переход в «Подпись и запуск»'
+        - id: П7/оригиналы
+          sales_workspace: true
+          role: lawyer
+          card: П7/оригиналы
+          blocking: false
+          head: Договор · оригиналы
+          title: Принять оригиналы договора
+          ask: Проверьте состояние оригиналов договора. Если сканы уже есть, ожидайте оригиналы и подтвердите получение.
+          docs:
+          - contract
+          - spec
+          options:
+          - label: Оригиналы приняты
+          - label: Ожидаю оригиналы
+            keep: true
+            reschedule_days: 3
+          when: salesPaperOriginals
+        sales_workspace: true
+        info:
+        - label: Номер договора от юриста
+          value: '{salesContractRegistry}'
+        autofill: sales_customer_contract
   - key: DOGOVOR
     label: "Договор с заказчиком"
     next: SVERKA
@@ -2466,6 +2599,22 @@ option_sets:
 # Проблемные ветки: задачи, которые открывает вариант ответа (`then`). Причина из прошлого ответа попадает в текст задачи.
 # Задача ветки встаёт в текущий шаг сделки и держит переход (если не `blocking: false`).
 branches:
+  sales_discount:
+    id: П6/скидка
+    role: yulia
+    card: П6/скидка
+    head: Продажи · скидка завода
+    title: Запросить скидку у завода
+    task: Запросить скидку у завода
+    ask: Откройте предложения заводов, обновите просчёт с новой ценой и передайте менеджеру. Переговоры остаются в
+      П6.
+    sales_workspace: true
+    blocking: false
+    due_days: 3
+    options:
+    - label: Новый просчёт передан Данилу
+      group: 'Юлия обновила просчёт завода: Данилу нужно пересчитать цену'
+
   advance_remind: {role: manager, card: "1б", due_days: 1, opts: advance_remind, task: "Аванс не оплачен в срок. Напомнить заказчику об авансе (почта или WhatsApp) и внести его ответ."}
   advance_check:  {role: buh, card: "1б", due_days: 1, opts: advance_pay, head: "Шаг 1 · Запуск", title: "Проверить оплату аванса в выписке", ask: "{deal}: заказчик говорит, что оплатил аванс. Найдите оплату в выписке и загрузите платёжку.", docs: [customer_invoice], task: "Заказчик говорит, что оплатил аванс. Найти оплату в выписке и поставить отметку."}
   advance_decide: {role: zhenya, card: "1б", due_days: 1, opts: advance_decide, task: "Заказчик не оплатил аванс после напоминаний. Решить: ждём или переводим сделку в «Отложена»."}

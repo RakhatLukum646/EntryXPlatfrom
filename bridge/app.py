@@ -194,6 +194,9 @@ configure_sales(app, crm, engine, lock)
 from flow_console import configure_flow_console
 flow_console = configure_flow_console(app, crm, DB_PATH.with_name('flow-console.db'), engine=engine, lock=lock)
 
+from step_feedback import configure_step_feedback
+configure_step_feedback(app, auth, crm, engine, lock, DB_PATH)
+
 
 @app.middleware("http")
 async def prevent_callback_caching(request: Request, call_next):
@@ -610,6 +613,11 @@ async def answer_api(request: Request) -> dict:
             # Медленное распознавание до замка; engine.answer повторно сверяет факты с актуальной сделкой.
             reviewer.validate(step, opts[idx], {**(crm.get("opportunities", row[1]) or {}), **(body.get("fields") or {})},
                               files, body.get("checks") or [], task_id)
+            if step.get('sales_workspace'):
+                from sales_book import book_of
+                for name, data, kind in files:
+                    if kind not in ('sales_render', 'sales_design'):
+                        book_of(engine).read(name, data)  # OCR/model work before the shared workflow lock.
         with lock:
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
@@ -905,6 +913,7 @@ pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
 reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())
 checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env(),
                             doc_check.TruckClient.from_env())
+engine.sales_checker = checker
 reviewer = engine.document_reviewer = delivery_docs.Reviewer(engine.store, FILES_DIR, doc_reader.Vision.from_env(),
                                                            doc_check.DeliveryClient.from_env())
 from document_aliases import configure_aliases

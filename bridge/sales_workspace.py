@@ -1,0 +1,271 @@
+"""Task-scoped sales workspace; the server owns access, calculations and document checks."""
+import base64
+import json
+import os
+import re
+import io
+from datetime import date, timedelta
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from core_context import can_see_task
+from engine import PROCESS, step_of
+from sales_book import book_of
+
+
+class QuoteInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    quote_id: UUID | None = None
+    revision: UUID | None = None
+    factory: str = Field(min_length=1, max_length=200)
+    lead_days: int | None = Field(default=None, ge=1, le=3650)
+    terms: str = Field(default='', max_length=2000)
+    status: str = Field(pattern='^(received|waiting|no_response)$')
+    name: str = Field(default='', max_length=250)
+    data: str = Field(default='', max_length=36_000_000)
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    quote_id: UUID
+    revision: UUID
+
+
+class Calculation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_id: UUID
+    base_version: UUID | None = None
+    rows: list[dict] = Field(min_length=1, max_length=100)
+
+
+class OfferInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    issued: date
+    name: str = Field(min_length=1, max_length=250)
+    data: str = Field(max_length=36_000_000)
+
+
+def configure_workspace(app, crm, engine, lock):
+    book = book_of(engine)
+    def context(request, task_id, agent, write=False, roles=None):
+        login = getattr(request.state, 'user', None)
+        agents = getattr(request.state, 'agents', [])
+        if not login:
+            raise HTTPException(401, 'Войдите в приложение')
+        if agent not in PROCESS['agents'] or agents is not None and agent not in agents:
+            raise HTTPException(403, 'Роль недоступна')
+        row = engine.store.task_row(task_id)
+        if not row or row[4] not in PROCESS['agents'][agent]['roles'] or not can_see_task(engine, task_id):
+            raise HTTPException(404, 'Задача не найдена')
+        step = step_of(row) or {}
+        if not step.get('sales_workspace'):
+            raise HTTPException(404, 'Это не задача продаж')
+        if roles and row[4] not in roles:
+            raise HTTPException(403, 'Это действие выполняет другой участник процесса')
+        if write:
+            task = crm.get('tasks', task_id)
+            if not task or task.get('status') == 'DONE' or task_id not in engine.store.open_task_ids():
+                raise HTTPException(409, 'Эта задача уже закрыта. Откройте актуальный шаг.')
+        deal = crm.get('opportunities', row[1])
+        if not deal:
+            raise HTTPException(404, 'Сделка не найдена')
+        return login, row, deal
+
+    def raw(data):
+        try:
+            content = base64.b64decode(data, validate=True)
+        except ValueError:
+            raise ValueError('Файл передан с ошибкой.') from None
+        if not content or len(content) > 25 * 1024 * 1024:
+            raise ValueError('Выберите файл размером от 1 байта до 25 МБ.')
+        return content
+
+    def paths():
+        path = Path(os.getenv('FILES_DIR') or Path(os.getenv('BRIDGE_DB') or Path(__file__).with_name('bridge.db')).parent / 'files')
+        return path, os.getenv('BRIDGE_PUBLIC_URL', '').rstrip('/')
+
+    @app.get('/sales/workspace', include_in_schema=False)
+    def page(request: Request, task_id: str, agent: str):
+        context(request, task_id, agent)
+        return FileResponse(Path(__file__).with_name('static') / 'sales-workspace.html', headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/sales/workspace')
+    def workspace(request: Request, task_id: str, agent: str):
+        with lock:
+            _, row, deal = context(request, task_id, agent)
+            quotes = book.quotes(deal['id'])
+            if row[4] not in ('yulia', 'zhenya', 'madina'):
+                quotes = [{k: v for k, v in q.items() if k != 'terms'} for q in quotes]
+            selection = book.latest(deal['id'], 'selection')
+            versions = book.records(deal['id'], 'calculation')
+            return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'), 'requested_days': deal.get('salesRequestedProductionDays')},
+                    'task': {'id': row[0], 'step': (step_of(row) or {}).get('id'), 'role': row[4]},
+                    'quotes': quotes, 'selection': selection, 'versions': versions,
+                    'can_quote': row[4] == 'yulia', 'can_calculate': row[4] == 'manager' and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE'),
+                    'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',
+                    'calculator_note': 'Правила из бизнес-прототипа. НДС 16%, двери 10%, замки 20%; технические двери: растаможка 0% по формуле файла. Значения настраиваются на сервере.',
+                    'confirmed': book.latest(deal['id'], 'confirmed'), 'register': book.latest(deal['id'], 'contract_register')}
+
+    @app.get('/api/sales/workspace/offer-draft')
+    def offer_draft(request: Request, task_id: str, agent: str, issued: date):
+        from business_calendar import add_bank_days
+        from docx import Document
+        with lock:
+            _, _, deal = context(request, task_id, agent)
+            version = book.version(deal['id'])
+            if not version:
+                raise HTTPException(422, 'Сначала сохраните калькуляцию')
+            document = Document()
+            document.add_heading('Коммерческое предложение', 0)
+            document.add_paragraph(str(deal.get('name') or deal['id']))
+            document.add_paragraph('Дата: ' + issued.isoformat() + ' · версия калькуляции ' + str(version['number']))
+            table = document.add_table(rows=1, cols=4)
+            for cell, text in zip(table.rows[0].cells, ('Наименование', 'Количество', 'Цена за штуку, ₸', 'Сумма, ₸')):
+                cell.text = text
+            for row in version['rows']:
+                for cell, text in zip(table.add_row().cells, (row['name'], row['quantity'], row['unit_price'], row['contract'])):
+                    cell.text = text
+            document.add_paragraph('Итого: ' + version['contract'] + ' тенге')
+            document.add_paragraph('Срок действия: до ' + add_bank_days(issued, 10).isoformat())
+            document.add_paragraph('Перед отправкой проверьте реквизиты заказчика и условия поставки.')
+            stream = io.BytesIO(); document.save(stream)
+            return Response(stream.getvalue(), media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                            headers={'Content-Disposition': 'attachment; filename="offer-v' + str(version['number']) + '.docx"'})
+
+    @app.post('/api/sales/workspace/quotes')
+    def quote(value: QuoteInput, request: Request, task_id: str, agent: str):
+        try:
+            context(request, task_id, agent, True, ('yulia',))
+            if value.status == 'received':
+                book.read(value.name, raw(value.data))
+            with lock:
+                login, row, deal = context(request, task_id, agent, True, ('yulia',))
+                identifier = str(value.quote_id or uuid4())
+                if not value.factory.strip():
+                    raise ValueError('Укажите завод.')
+                if value.status == 'received' and (not value.terms.strip() or value.lead_days is None):
+                    raise ValueError('Для полученного просчёта укажите срок изготовления и условия оплаты.')
+                if not value.quote_id and any(' '.join(q['factory'].casefold().split()) == ' '.join(value.factory.casefold().split()) for q in book.quotes(deal['id'])):
+                    raise HTTPException(409, 'У этого завода уже есть строка. Обновите её вместо добавления новой.')
+                old = book.quote(deal['id'], identifier)
+                if old and old['id'] != str(value.revision):
+                    raise HTTPException(409, 'Просчёт уже изменён. Обновите страницу.')
+                if value.quote_id and not old:
+                    raise HTTPException(404, 'Предложение не найдено')
+                document, price, currency = None, None, None
+                if value.status == 'received':
+                    content = raw(value.data)
+                    read, price = book.verify('sales_factory_quotes', value.name, content, deal)
+                    if price is None:
+                        raise ValueError('Цена не распознана в просчёте. Загрузите файл с итоговой суммой.')
+                    from sales_book import number
+                    number(price, 'Цена из просчёта', .01)
+                    words = read['text'].lower()
+                    currency = next((key for key, pattern in [('CNY', r'\bcny\b|юан'), ('USD', r'\busd\b|доллар|\$'), ('EUR', r'\beur\b|евро|€'), ('RUB', r'\brub\b|рубл'), ('KZT', r'\bkzt\b|тенге|₸')] if re.search(pattern, words)), None)
+                    directory, public = paths()
+                    docs = engine.save_files(deal['id'], task_id, 'sales_factory_quotes', [(value.name, content)], 'yulia', directory, public)
+                    document = docs[-1]['id']
+                record = book.add(deal['id'], 'quote', {'quote_id': identifier, 'factory': value.factory.strip(),
+                    'lead_days': value.lead_days, 'terms': value.terms.strip(), 'status': value.status,
+                    'price': str(price) if price is not None else None, 'currency': currency, 'document': document,
+                    'remind_on': (date.today() + timedelta(days=3)).isoformat()}, login)
+                return record
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post('/api/sales/workspace/selection')
+    def select(value: Selection, request: Request, task_id: str, agent: str):
+        with lock:
+            login, row, deal = context(request, task_id, agent, True, ('manager',))
+            if row[2] not in ('SALES_COMPARE', 'SALES_NEGOTIATE'):
+                raise HTTPException(403, 'Завод выбирается в П4 или П6')
+            quote = book.quote(deal['id'], str(value.quote_id))
+            if not quote or quote['status'] != 'received':
+                raise HTTPException(422, 'Выберите полученный просчёт завода')
+            if quote['id'] != str(value.revision):
+                raise HTTPException(409, 'Просчёт уже обновлён. Обновите страницу.')
+            return book.add(deal['id'], 'selection', {'quote_id': quote['quote_id'], 'quote_revision': quote['id']}, login)
+
+    @app.post('/api/sales/workspace/calculations')
+    def calculation(value: Calculation, request: Request, task_id: str, agent: str):
+        try:
+            with lock:
+                login, row, deal = context(request, task_id, agent, True, ('manager',))
+                if row[2] not in ('SALES_COMPARE', 'SALES_NEGOTIATE'):
+                    raise HTTPException(403, 'Калькуляция редактируется в П4 или П6')
+                if len(json.dumps(value.rows)) > 100_000:
+                    raise ValueError('Слишком много данных в калькуляции.')
+                latest = book.version(deal['id'])
+                retry = next((v for v in book.records(deal['id'], 'calculation') if v.get('request_id') == str(value.request_id)), None)
+                if retry and retry.get('inputs') != value.rows:
+                    raise ValueError('Этот запрос уже сохранён с другими данными.')
+                if retry and latest['id'] != retry['id']:
+                    return retry  # An old network retry must not overwrite a later calculation in CRM.
+                if not retry and (latest or {}).get('id') != (str(value.base_version) if value.base_version else None):
+                    raise HTTPException(409, 'Расчёт уже обновлён. Откройте последнюю версию.')
+                directory, public = paths()
+                result = book.save_version(deal, value.rows, str(value.request_id), login, directory, public, task_id)
+                approval = book.latest(deal['id'], 'margin_approval')
+                crm.update('opportunities', deal['id'], {'salesRevenue': result['revenue'], 'salesCost': result['cost'],
+                    'salesMargin': result['margin'], 'salesNeedsMarginApproval': result['needs_approval'],
+                    'salesMarginApproved': bool(approval and approval['version'] == result['id'])})
+                book.margin_revision({**deal, 'salesRevenue': result['revenue'], 'salesCost': result['cost'], 'salesMargin': result['margin']}, result)
+                return result
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post('/api/sales/workspace/preview')
+    def preview(value: Calculation, request: Request, task_id: str, agent: str):
+        from sales_book import calculate
+        context(request, task_id, agent, True, ('manager',))
+        try:
+            return calculate(value.rows)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post('/api/sales/workspace/offer')
+    def offer(value: OfferInput, request: Request, task_id: str, agent: str):
+        from sales import sales_fields
+        try:
+            context(request, task_id, agent, True, ('manager',))
+            book.read(value.name, raw(value.data))
+            with lock:
+                _, row, deal = context(request, task_id, agent, True, ('manager',))
+                if row[2] != 'SALES_NEGOTIATE':
+                    raise HTTPException(403, 'Эта кнопка для новой версии КП в переговорах')
+                version = book.version(deal['id'])
+                if not version:
+                    raise ValueError('Сначала сохраните калькуляцию.')
+                approved = book.latest(deal['id'], 'margin_approval')
+                if version['needs_approval'] and (not approved or approved['version'] != version['id']):
+                    raise ValueError('Калькуляцию с низкой маржой должен согласовать Женя.')
+                fields = sales_fields({'sales_rule': 'offer'}, {'save': True}, {**deal, 'salesNeedsMarginApproval': False},
+                                      {'salesOfferDate': value.issued.isoformat()}, date.today())
+                content = raw(value.data)
+                book.verify('sales_offer', value.name, content, deal, version['contract'])
+                directory, public = paths()
+                saved = engine.save_files(deal['id'], task_id, 'sales_offer', [(value.name, content)], 'manager', directory, public)
+                crm.update('opportunities', deal['id'], fields)
+                book.after({'id': 'П5/1'}, {'save': True}, {**deal, **fields}, task_id, saved)
+                return {'ok': True}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get('/sales/register', include_in_schema=False)
+    def register_page(request: Request):
+        if not getattr(request.state, 'user', None) or getattr(request.state, 'agents', []) is not None:
+            raise HTTPException(403, 'Реестр доступен администратору')
+        return FileResponse(Path(__file__).with_name('static') / 'sales-register.html')
+
+    @app.get('/api/sales/register')
+    def register(request: Request):
+        if not getattr(request.state, 'user', None) or getattr(request.state, 'agents', []) is not None:
+            raise HTTPException(403, 'Реестр доступен администратору')
+        return {'contracts': [dict(json.loads(body), at=at, deal_id=deal_id) for deal_id, body, at in engine.store.db.execute(
+            "SELECT deal_id,body,at FROM sales_record WHERE kind='contract_register' ORDER BY rowid DESC LIMIT 200")],
+                'confirmed': [dict(json.loads(body), at=at, deal_id=deal_id) for deal_id, body, at in engine.store.db.execute(
+            "SELECT deal_id,body,at FROM sales_record WHERE kind='confirmed' ORDER BY rowid DESC LIMIT 200")]}

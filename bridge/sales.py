@@ -1,5 +1,5 @@
 """Small sales extension of the existing deal process, not a separate CRM."""
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, ROUND_FLOOR
 from pathlib import Path
 
@@ -27,12 +27,8 @@ def sales_fields(step, option, deal, values, today):
         if deal.get("salesNeedsMarginApproval") and not deal.get("salesMarginApproved"):
             raise ValueError("Низкая маржа ещё не согласована опердиром.")
         issued = date.fromisoformat(values["salesOfferDate"])
-        if issued > today:
-            raise ValueError("Дата отправленного КП не может быть в будущем.")
-        until, days = issued, 0
-        while days < 10:
-            until += timedelta(days=1)
-            days += until.weekday() < 5
+        from business_calendar import add_bank_days
+        until = add_bank_days(issued, 10)
         if until < today:
             raise ValueError("Срок действия КП уже истёк. Загрузите актуальное КП.")
         result["salesOfferValidUntil"] = until.isoformat()
@@ -50,6 +46,8 @@ class NewSale(BaseModel):
 
 
 def configure_sales(app, crm, engine, lock):
+    from sales_workspace import configure_workspace
+    configure_workspace(app, crm, engine, lock)
     router = APIRouter()
 
     def manager(request):
