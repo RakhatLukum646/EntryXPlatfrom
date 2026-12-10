@@ -694,7 +694,7 @@ async def answer_api(request: Request) -> dict:
         idx = int(body.get("opt") or 0)
         if 0 <= idx < len(opts):
             # Медленное распознавание до замка; engine.answer повторно сверяет факты с актуальной сделкой.
-            reviewer.validate(step, opts[idx], {**(crm.get("opportunities", row[1]) or {}), **(body.get("fields") or {})},
+            reviewer.validate(step, opts[idx], {**card_deal(row), **(body.get("fields") or {})},
                               files, body.get("checks") or [], task_id)
         with lock:
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
@@ -754,6 +754,12 @@ async def truck_api(request: Request) -> dict:
     return {"ok": True}
 
 
+def card_deal(row: tuple) -> dict:
+    """Сделка такой, какой её видит человек в карточке: у шага фуры — машина, водитель и счета всех заказов.
+    Проверки файлов и галочек сверяются с ней, иначе пункты карточки не совпадают с проверяемыми."""
+    return engine.trucks.view(crm.get("opportunities", row[1]) or {}, step_of(row) or {})
+
+
 # Здесь не тот файл закрывает шаг и двигает деньги: проверяем не только при выборе, но и при ответе.
 VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice", "customer_payment", *doc_check.OWN, *doc_check.SIGNS)
 
@@ -766,7 +772,7 @@ def verify_files(row: tuple, idx: int, files: list[tuple]) -> None:
         kind = kind or (kinds[0] if len(kinds) == 1 else "")
         if kind not in VERIFIED:
             continue
-        deal = deal or crm.get("opportunities", row[1]) or {}
+        deal = deal or card_deal(row)
         try:
             out = checker.run(name, data, kind, deal)
         except Exception as exc:  # проверка не ответила — не запираем задачу
@@ -782,7 +788,7 @@ def verify_seal(row: tuple, idx: int, files: list[tuple], checks: list[str]) -> 
     opts = options_of(step)
     if not files or not 0 <= idx < len(opts) or not opts[idx].get("seal_check"):
         return
-    left = [c for c in checks_of(step, crm.get("opportunities", row[1]) or {}) if c not in checks]
+    left = [c for c in checks_of(step, card_deal(row)) if c not in checks]
     for _, data, _ in files:
         if problem := doc_check.seal_refusal(checker.seal(doc_check.sha(data)), left, opts[idx].get("seal_strict", False)):
             raise ValueError(problem)
@@ -845,11 +851,11 @@ async def check_api(request: Request) -> dict:
         return files
     files = supplied()
     if body.get("kind") in delivery_docs.SLOTS:
-        deal = await run_in_threadpool(crm.get, "opportunities", row[1])
+        deal = await run_in_threadpool(card_deal, row)
         def review():
             reads = [reviewer.read(name, data) for name, data in files]
             read = reviewer.bundle(reads) if body["kind"] in delivery_docs.BUNDLED else reads[0]
-            return reviewer.file_review(body["kind"], read, deal or {})
+            return reviewer.file_review(body["kind"], read, deal)
         return await run_in_threadpool(review)
     try:
         data = base64.b64decode(body.get("data") or "", validate=True)
@@ -858,7 +864,7 @@ async def check_api(request: Request) -> dict:
     if len(data) > MAX_FILE:
         raise HTTPException(413, f"Файл «{body.get('name')}» больше 25 МБ.")
     try:
-        deal = await run_in_threadpool(crm.get, "opportunities", row[1])
+        deal = await run_in_threadpool(card_deal, row)
         out = await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "", deal)
         if (warn := doors_vs_deal(row[1], out)):
             out["ask"] = [*out.get("ask", []), warn]
