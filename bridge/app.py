@@ -38,7 +38,6 @@ from engine import (  # noqa: E402
     DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
     checks_of, fill, payment_rest, step_of, upload_kinds,
 )
-from trip import JOIN_STEP  # noqa: E402
 from chat_views import (  # noqa: E402
     CMD_ACTIONS, CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, CMD_PROJECTS, COMMANDS, PENDING_MARK, PUBLIC_URL, ChatViews, kick,
 )
@@ -716,31 +715,43 @@ async def answer_api(request: Request) -> dict:
             "fields": res["fields"]}
 
 
-@app.post("/api/trip")
-async def trip_api(request: Request) -> dict:
-    """Сборный рейс с карточки «Найти машину»: объединить два заказа, разъединить, поменять порядок разгрузки."""
+@app.post("/api/truck")
+async def truck_api(request: Request) -> dict:
+    """Состав фуры с карточки: положить заказ, убрать, поменять порядок выгрузки, добавить или убрать фуру."""
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
     row = own_task(request, task_id, agent)
 
-    def run() -> str:
-        step = step_of(row) or {}
+    def run() -> None:
         with lock:
-            if step.get("id") != JOIN_STEP or step.get("branch") or task_id not in engine.store.open_task_ids():
-                raise ValueError("Рейс собирают на открытой карточке «Найти машину».")
-            action = body.get("action")
-            if action == "join":
-                return engine.trips.join(row[1], str(body.get("other") or ""), str(body.get("first") or ""))
-            if action == "first":
-                return engine.trips.set_first(row[1], str(body.get("first") or ""))
-            if action == "split":
-                return engine.trips.split(row[1], f"{auth.users[request.state.user]['name']}")
-            raise ValueError("Неизвестное действие.")
+            step = step_of(row) or {}
+            trucks = engine.trucks
+            if not step.get("truck") or task_id not in engine.store.open_task_ids() or not trucks.card(step):
+                raise ValueError("Состав фуры меняют на открытой карточке фуры.")
+            truck, deal, action = step["truck"], str(body.get("deal") or ""), body.get("action")
+            if action == "up":
+                trucks.move_up(truck, deal)
+                return
+            if step.get("id") != "3/6":
+                raise ValueError("Состав меняют на карточке «Заполнить фуру».")
+            if action == "put":
+                trucks.put(truck, deal, body.get("doors"))
+            elif action == "out":
+                trucks.take_out(truck, deal)
+            elif action == "capacity":
+                trucks.set_capacity(truck, body.get("doors"))
+            elif action == "add":
+                trucks.add_truck(truck)
+            elif action == "drop":
+                trucks.drop_truck(truck)
+            else:
+                raise ValueError("Неизвестное действие.")
 
     try:
-        return {"ok": True, "reply": await run_in_threadpool(run)}
+        await run_in_threadpool(run)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
 
 
 # Здесь не тот файл закрывает шаг и двигает деньги: проверяем не только при выборе, но и при ответе.
@@ -883,7 +894,8 @@ def carrier_draft_api(request: Request, agent: str, task_id: str) -> Response:
     """Типовой черновик договора перевозки по данным сделки и реквизитам из файла Руслана (шаг 4/1)."""
     row = own_task(request, task_id, agent)
     deal = crm.get("opportunities", row[1]) or {}
-    shown = {**engine.trips.view(deal, step_of(row) or {}), **engine.suggested(step_of(row) or {}, deal)}
+    whole = engine.trucks.view(deal, step_of(row) or {})
+    shown = {**whole, **engine.suggested(step_of(row) or {}, whole)}
     return Response(carrier.contract(lambda text: fill(text, shown) or ""),
                     media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     headers={"Content-Disposition": "attachment; filename=\"carrier-contract-draft.docx\""})

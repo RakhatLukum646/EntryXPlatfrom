@@ -194,16 +194,17 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         if kind == "factory_scans" and reviewer:  # комплект из нескольких файлов показываем целиком
             docs.extend(map(doc_out, reviewer.batch(deal.get("id") or row[1])))
             continue
-        have = store.docs(deal.get("id") or row[1], kind)
+        have = views.engine.trucks.own_docs(
+            row[1], store.docs(deal.get("id") or row[1], kind), step.get("truck"))
         if have:
             docs.append(doc_out(have[-1]))  # последняя версия документа этого вида
     signed = set()
     for o in opts:
         if o.get("sign"):
             signed |= store.signed(row[1], o["sign"])
-    suggested = views.engine.suggested(step, deal)
-    trips = views.engine.trips
-    whole = trips.view(deal, step)  # общий шаг сборного рейса: текст и справка про всю фуру
+    trucks = views.engine.trucks
+    whole = trucks.view(deal, step)  # задача фуры: машина, водитель и груз — из фуры
+    suggested = views.engine.suggested(step, whole)
     shown = {**whole, **suggested}  # в справке карточки — и то, что бот подставил
     if "{managerName" in (step.get("ask") or ""):
         shown["managerName"] = task_person(views.engine, row[0], row[4])
@@ -220,14 +221,14 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "title": step["title"],
         "type": step.get("type", "act"),
         "ask": fill(step.get("ask") or "", shown) or step.get("ask") or "",
-        "checks": checks_of(step, deal) + trips.checks(deal, step),
-        # Блок «Сборный рейс» на карточке «Найти машину»: объединить, разъединить, выбрать порядок разгрузки.
-        "trip": trips.card(deal, step),
+        "checks": checks_of(step, whole) + trucks.checks(step),
+        # Блок «Состав фуры»: заполнить состав, поменять порядок выгрузки.
+        "truck": trucks.card(step),
         # Значение из чата («двери технические, 20 дней») — поверх сделки, пока карточку не отправили.
-        "fields": trips.fields(deal, step, [
+        "fields": trucks.fields(deal, step, [
             {**f, "type": f.get("type") or "text",
              **({"choices": views.engine.field_choices(f)} if f.get("choices_from") else {}),
-             "value": store.draft(row[0]).get(f["key"]) or field_value(f, deal.get(f["key"]))
+             "value": store.draft(row[0]).get(f["key"]) or field_value(f, whole.get(f["key"]))
              or suggested.get(f["key"], "")}
             for f in step.get("fields") or []]),
         "docs": docs,
@@ -238,15 +239,18 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
         # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
-        "info": trips.info(deal, step)
+        "info": trucks.info(deal, step)
         + [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
            if (v := fill(i["value"], shown))] + pto_info(views.pto, step, deal.get("id") or row[1])
         + (unload_summary(store, row[1], shown) if step.get("summary") == "unload" else [])
         + (loaders_before(row[1], views.crm.list("opportunities")) if step.get("loaders_history") else []),
         "mail": mail_preview(store, step, whole, row),
         # Готовый текст, который человек копирует и отправляет сам (водителю).
-        "message": fill(step.get("message") or "", shown) or "",
-        "message_label": step.get("message_label") or "",
+        # Письмо заводу с порядком погрузки собирается из состава фуры.
+        "message": trucks.letter(step["truck"]) if step.get("id") == "5/1" and trucks.get(step.get("truck"))
+        else fill(step.get("message") or "", shown) or "",
+        "message_label": "Письмо заводу — скопируйте и отправьте" if step.get("id") == "5/1" and step.get("truck")
+        else step.get("message_label") or "",
         "document_review": {"result": views.engine.document_reviewer.task_report(row[0], row[1])
                             if views.engine.document_reviewer else None} if step.get("document_review") else None,
         "draft": "Скачать черновик договора (Word)" if step.get("draft") == "carrier" else "",
@@ -297,7 +301,7 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
             "task_id": a["task_id"], "at": a["at"], "title": title,
             "head": step.get("head") or (f"Шаг {step['card']}" if step.get("card") else ""),
             "ask": fill(step.get("ask") or "", {
-                **views.engine.trips.view(deal, step),
+                **views.engine.trucks.view(deal, step),
                 **({"managerName": task_person(views.engine, a["task_id"], a["role"])}
                    if "{managerName" in (step.get("ask") or "") else {})}) or step.get("ask") or "",
             "label": a["label"], "reply": a["reply"], "files": a["data"].get("files") or [],
@@ -468,9 +472,12 @@ def me(views: ChatViews, agent: str) -> dict:
         body = without_title(re.sub(r"\n{3,}", "\n\n", NOISE.sub("", raw)).strip(), title)
         lab, hot = urgency(task)
         step = step_of(row) or {}
-        whole = views.engine.trips.view(deal, step)  # общий шаг рейса подписан обоими заказами
+        whole = views.engine.trucks.view(deal, step)  # общий шаг фуры подписан всеми её заказами
+        label = short_name(whole.get("name"))
+        if len(views.engine.trucks.of_deal(row[1])) > 1 and step.get("truck"):
+            label += f" · Фура {views.engine.trucks.get(step['truck'])['no']}"
         tasks.append({
-            "id": row[0], "deal_id": row[1], "deal": short_name(whole.get("name")), "deal_full": whole.get("name") or "",
+            "id": row[0], "deal_id": row[1], "deal": label, "deal_full": whole.get("name") or "",
             "color": color_of(row[1]), "letter": letter_of(deal.get("name")),
             "title": title, "body": body[:2500], "card": row[5], "person": task_person(views.engine,row[0],row[4]),
             "stage": STAGES[row[2]]["label"] if row[2] in STAGES else row[2],
@@ -508,6 +515,7 @@ def me(views: ChatViews, agent: str) -> dict:
             # Все смены этапа (их немного): строка «Бот перевёл сделку» под ответом, который её вызвал.
             "moves": moves_of(views, deal["id"]),
             "progress": progress_of(views, deal),
+            "trucks": views.engine.trucks.summary(deal["id"]),
             "log": answers_of(views, deal, roles),
             "scheduled": scheduled,
             "feed": feed_of(views, deal),

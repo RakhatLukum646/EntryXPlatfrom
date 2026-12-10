@@ -111,7 +111,8 @@ fields:
   launchRemindDays: "Напомнить заводу через, дней"
   launchRemindOn: "Напомнить заводу о запуске"
   registryLink: "Реестр платежей"
-  tripInfo: "Сборный рейс"
+  tripInfo: "Фуры"
+  trucksPlanned: "Сколько фур"
 
   brigadeName: "Бригада"
   brigadeVolume: "Объём, дверей"
@@ -145,7 +146,10 @@ fields:
 
 # Сборный рейс (bridge/trip.py): два заказа в одной фуре. Эти шаги делаются один раз на рейс —
 # ответ, файлы и поля попадают в оба заказа. Остальные шаги у каждого заказа свои.
-trip_steps: ['3/2', '3/5', '4/1', '4/3', '4/7', '4/4', '5/1', '5/2', '5/5', '5/8', '6/2', '8/1', '8/5']
+truck:  # фуры (bridge/trucks.py)
+  shared: ['3/6', '3/2', '3/5', '4/1', '4/3', '4/7', '4/4', '5/1', '5/2', '5/5', '5/8', '6/2', '8/1', '8/5']  # один раз на фуру
+  cargo: ['5/9', '5/10', '5/18', '5/19', '7/1', '7/3', '10/1', '10/2', '10/6', '10/8', '10/10', '10/12',
+          '11/1', '11/2', '11/9', '11/5', '11/4', '11/7', '11/10', '11/11']  # у каждого заказа в каждой фуре свои
 
 # Документы сделки: какой файл загрузили в задаче (`upload: <ключ>`) и что открывает кнопка «Открыть» (`docs`).
 doc_types:
@@ -1172,9 +1176,16 @@ stages:
         - key: cargoDescription
           label: Груз
           type: text
+        - key: trucksPlanned
+          label: Сколько фур нужно найти
+          type: number
+          min: 1
+          required: false
+          hint: '1'
         - key: truckCount
-          label: Количество и тип машин
+          label: Тип машин
           type: text
+          required: false
         - key: objectAddress
           label: Куда
           type: text
@@ -1191,7 +1202,16 @@ stages:
         - key: ourCompany
           label: Наша ТОО
           type: text
-    - - role: ruslan
+    - - role: yulia
+        card: '3'
+        id: 3/6
+        head: Шаг 3 · Заявка и машина
+        title: Заполнить фуру
+        ask: '{deal}: Юль, заполни состав фуры: какие заказы, по сколько дверей и кого выгружаем первым.'
+        options:
+        - label: Состав готов
+          reply: Состав записал. Заводу уйдёт порядок погрузки, обратный выгрузке.
+      - role: ruslan
         card: '3'
         id: 3/2
         head: Шаг 3 · Заявка и машина
@@ -2403,11 +2423,10 @@ option_sets:
     - {label: "Везём", set: {moneyReady: true}}
     - {label: "Везём под гарантийное письмо", then: money_guarantee}
     - {label: "Ждём — в «Отложена»", reason: true, stage: OTLOZHENA}
-  # Развилка сборного рейса: деньги объекта решает Женя.
-  money_decide_trip:
-    - {label: "Везём оба", set: {moneyReady: true}}
-    - {label: "Этот ждёт, второй едет один", reason: true, stage: OTLOZHENA, trip: drop}
-    - {label: "Оба ждут", reason: true, stage: OTLOZHENA, trip: wait}
+  # Нет денег у объекта, а в фуре едут и чужие заказы: решает Женя.
+  money_decide_truck:
+    - {label: "Везём всё равно", set: {moneyReady: true}}
+    - {label: "Убрать заказ из фуры", reason: true, stage: OTLOZHENA, drop_from_truck: true}
   truck:
     - {label: "Машина найдена, комплект в сделке"}
     # Замечание босса: Жене — уведомление, а не задача; логист продолжает искать (задача остаётся у него).

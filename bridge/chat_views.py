@@ -93,7 +93,7 @@ class ChatViews:
         ).fetchall()
         from core_context import can_see_task
         # Общий шаг сборного рейса показываем один раз — карточкой первого заказа.
-        return [row for row in rows if can_see_task(self.engine,row[0]) and not self.engine.trips.hidden(row)]
+        return [row for row in rows if can_see_task(self.engine,row[0]) and not self.engine.trucks.hidden(row)]
 
     def find_row(self, agent: str, query: str) -> tuple | None:
         m = ID_RE.search(query or "")

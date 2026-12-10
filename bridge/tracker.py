@@ -124,7 +124,7 @@ def all_tasks(crm: Twenty, engine: Engine) -> dict:
             task = crm.get("tasks", task_id)
         except RuntimeError:
             continue
-        if not task or task.get("status") == "DONE" or engine.trips.hidden(tuple(row)):
+        if not task or task.get("status") == "DONE" or engine.trucks.hidden(tuple(row)):
             continue
         step = step_of(tuple(row)) or {}
         planned = None if engine.available(step, deal) else engine.available_on(step, deal)

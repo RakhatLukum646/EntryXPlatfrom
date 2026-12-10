@@ -14,8 +14,26 @@ from delivery_docs import Reviewer
 from engine import BUSINESS_TZ, PROCESS, checks_of, options_of, step_of, upload_kinds
 
 
-def run_scenario(customer_advance=False, factory_advance=False, trip=False):
-    """`trip=True` — два заказа: с поиска машины едут одной фурой (bridge/trip.py)."""
+A, B = "project1", "project2"
+
+
+def fill_truck(case, row):
+    """Юля заполняет состав: заказ B едет первой фурой вместе с заказом A."""
+    trucks = case.engine.trucks
+    truck = trucks.get(step_of(row)["truck"])
+    cargo = {c["deal_id"] for c in trucks.cargo(truck["id"])}
+    if truck["no"] == 1 and B not in cargo:
+        if case.crm.get("opportunities", A)["doorsCount"] == "120":  # большой заказ: 60 в первой фуре, 60 во второй
+            trucks.put(truck["id"], B, 40)
+            trucks.put(truck["id"], A, 60)
+        else:
+            trucks.put(truck["id"], B, 30)
+    elif truck["no"] == 2 and A not in cargo:
+        trucks.put(truck["id"], A, 60)
+
+
+def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
+    """`trucks`: None — один заказ в одной фуре; "shared" — два заказа в одной; "split" — ещё и большой на двух."""
     case = flow.TargetFlowTests()
     case.setUp()
     try:
@@ -24,33 +42,35 @@ def run_scenario(customer_advance=False, factory_advance=False, trip=False):
             "driverName": "Иванов Иван Иванович", "invoiceNumber": "1656"})
         reviewer = case.engine.document_reviewer = Reviewer(case.store, Path(case.temp.name) / "files")
         case.engine.doc_text = lambda deal_id, kind: (reviewer.saved(deal_id, kind) or {}).get("text", "")
-        deals = ["project1"]
-        if trip:
-            case.crm.data["opportunities"]["project2"] = {**case.crm.get("opportunities", "project1"),
-                                                         "id": "project2", "name": "ЖК Бриз · ENX-153"}
-            deals.append("project2")
+        doors, deals = {A: "10"}, [A]
+        if trucks:
+            doors = {A: "120" if trucks == "split" else "60", B: "40" if trucks == "split" else "30"}
+            deals.append(B)
+            case.crm.data["opportunities"][B] = {**case.crm.get("opportunities", A), "id": B, "name": "ЖК Бриз · ENX-153"}
+            for deal_id in deals:
+                case.crm.update("opportunities", deal_id, {"doorsCount": doors[deal_id], "factory": "Гладиум"})
         for deal_id in deals:
             case.engine.on_deal(case.crm.get("opportunities", deal_id))
-        trips = case.engine.trips
-        trace, answered = [], {d: [] for d in deals}
-        for _ in range(180 * len(deals)):
-            for deal_id in deals:  # как опрос моста: сделка, ждавшая вторую, идёт дальше
+        trace, answered, history = [], {d: [] for d in deals}, []
+        for _ in range(200 * len(deals)):
+            for deal_id in deals:  # как опрос моста: сделка, ждавшая другую, идёт дальше
                 case.engine.on_deal(case.crm.get("opportunities", deal_id))
-            rows = case.open_rows()
+            rows = [r for r in case.open_rows() if not case.engine.trucks.hidden(r)]
             if not rows:
                 break
-            row = next((r for r in rows if not trips.hidden(r)
-                        and case.engine.available(step_of(r), case.crm.get("opportunities", r[1]))
-                        and not trips.wait_reason(r[1], r[2], step_of(r))), None)
+            # Второй заказ идёт вперёд до своей заявки на логистику: её не подаёт — его берут в фуру первого.
+            if trucks and not case.engine.trucks.loaded_in(B):
+                ahead = [r for r in rows if r[1] == B and step_of(r)["id"] != "3/1"]
+                rows = ahead + [r for r in rows if r[1] == A]
+            row = next((r for r in rows if case.engine.available(step_of(r), case.crm.get('opportunities', r[1]))), None)
             if row is None:
                 raise AssertionError(('No task is available to continue the handoff',
-                                      [(r[1], step_of(r).get("id")) for r in rows]))
+                                      [(r[1], step_of(r)["id"], r[2]) for r in case.open_rows()],
+                                      {d: case.store.deal(d) for d in deals}))
             deal_id = row[1]
-            if trip and step_of(row).get("id") == "3/2" and not trips.of(deal_id):
-                trips.join("project1", "project2")
-                if trips.hidden(row):
-                    continue
             step = step_of(row)
+            if trucks and step["id"] == "3/6":
+                fill_truck(case, row)
             screen = step["id"]
             agent = PROCESS["roles"][row[4]]["agent"]
             visible = {item[3][0] for item in case.views.live_items(agent)}
@@ -76,9 +96,12 @@ def run_scenario(customer_advance=False, factory_advance=False, trip=False):
                       "salesRevenue": "1000000", "salesCost": "800000",
                       "salesOfferDate": datetime.now(BUSINESS_TZ).date().isoformat(),
                       "needCustomerAdvance": "Нужен" if customer_advance else "Не нужен"}
+            stable.update({"doorsCount": doors[deal_id], "trucksPlanned": "2" if trucks == "split" else "1",
+                           "factory": "Гладиум"})
             values.update({k: v for k, v in stable.items() if k in values})
-            if trips.of(deal_id) and screen == "8/1":
-                values["tripReady"] = values["readyDate"]
+            if screen == "8/1":
+                for item in case.engine.trucks.cargo(step["truck"]):
+                    values["ready:" + item["deal_id"]] = values["readyDate"]
             payloads = {
                 "contract": "Договор №1\nСтоимость договора 125 000 тенге.\nТОО «ENTRYX» и заказчик.",
                 "spec": "Спецификация №1\n" + TABLE,
@@ -105,7 +128,10 @@ def run_scenario(customer_advance=False, factory_advance=False, trip=False):
             before = set(case.store.open_task_ids())
             stage = case.crm.get("opportunities", deal_id)["stage"]
             answered[deal_id].append(screen)
-            outcome = case.engine.answer(row[0], opt, checks=checks_of(step, case.crm.get("opportunities", deal_id)),
+            history.append((deal_id, screen, step.get("truck")))
+            shown = case.engine.trucks.view(case.crm.get("opportunities", deal_id), step)
+            outcome = case.engine.answer(row[0], opt,
+                                         checks=checks_of(step, shown) + case.engine.trucks.checks(step),
                                          fields=values, files=files, files_dir=reviewer.files_dir, public_url="http://test")
             if not outcome.get("kept"):
                 case.engine.on_task_done(row[0])
@@ -120,10 +146,16 @@ def run_scenario(customer_advance=False, factory_advance=False, trip=False):
                                        "agent": PROCESS["roles"][r[4]]["agent"]} for r in created]})
         stages = {d: case.crm.get("opportunities", d)["stage"] for d in deals}
         if set(stages.values()) != {"OPLACHENO"} or case.open_rows():
-            raise AssertionError({"stages": stages, "open": [step_of(r) for r in case.open_rows()]})
+            raise AssertionError({"stages": stages,
+                                  "open": [(r[1], step_of(r).get("id"), r[2]) for r in case.open_rows()],
+                                  "held": {d: case.store.deal(d) for d in deals}})
         if len(case.crm.list("opportunities")) != len(deals):
             raise AssertionError("Handoff created a duplicate deal")
-        return {"stages": stages, "answered": answered} if trip else trace
+        if trucks:
+            return {"stages": stages, "answered": answered, "history": history,
+                    "deals": {d: case.crm.get("opportunities", d) for d in deals},
+                    "trucks": {d: case.engine.trucks.summary(d) for d in deals}}
+        return trace
     finally:
         case.tearDown()
 

@@ -169,12 +169,17 @@ def poa(text, summary, deal, kind, model=None, today=None):
         ref = r"сч[её]т\w*(?:\s+на\s+(?:оплату|аванс))?\s*(?:№|N)?\s*"
         if not invoice:
             unknown.append("В сделке нет номера счёта для сверки.")
-        elif not re.search(ref + re.escape(str(invoice)) + r"(?![\w/-])", text, re.I):
+        else:
+            # В одной фуре несколько заказов: в доверенности на водителя должны быть номера всех их счетов,
+            # в том числе перечнем («счета №1656, 1657»).
+            listed = r"(?:[\w/-]+\s*(?:,|и)\s*(?:№\s*)?)*"
+            missing = [n.strip() for n in str(invoice).split(",") if n.strip()
+                       and not re.search(ref + listed + re.escape(n.strip()) + r"(?![\w/-])", text, re.I)]
             # Другой номер счёта — расхождение; номера не видно совсем — смотрит человек.
-            if re.search(r"сч[её]т\w*(?:\s+на\s+(?:оплату|аванс))?\s*(?:№|N)\s*\d", text, re.I):
-                problems.append(f"Не найден счёт №{invoice} из сделки.")
-            else:
-                unknown.append(f"Номер счёта {invoice} в доверенности не распознан.")
+            if missing and re.search(r"сч[её]т\w*(?:\s+на\s+(?:оплату|аванс))?\s*(?:№|N)\s*\d", text, re.I):
+                problems.append(f"Не найден счёт №{', '.join(missing)} из сделки.")
+            elif missing:
+                unknown.append(f"Номер счёта {', '.join(missing)} в доверенности не распознан.")
     else:
         company = deal.get("ourCompanyName") or deal.get("ourCompany")
         if not company:
