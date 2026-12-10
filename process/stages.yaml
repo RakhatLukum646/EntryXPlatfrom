@@ -583,10 +583,6 @@ stages:
           reason: true
         sales_workspace: true
         info:
-        - label: Сумма КП, ₸
-          value: '{salesRevenue}'
-        - label: Маржа, %
-          value: '{salesMargin}'
         - label: Оплата после поставки, дней
           value: '{paymentDays}'
         - label: Аванс, ₸
@@ -609,10 +605,6 @@ stages:
           reason: true
         sales_workspace: true
         info:
-        - label: Сумма КП, ₸
-          value: '{salesRevenue}'
-        - label: Маржа, %
-          value: '{salesMargin}'
         - label: Срок завода, дней
           value: '{salesFactoryLeadDays}'
         - label: Требуемый срок, дней

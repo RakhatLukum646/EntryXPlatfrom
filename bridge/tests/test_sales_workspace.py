@@ -167,3 +167,16 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.assertEqual(self.flow.crm.get('opportunities','sale')['stage'],'SVERKA')
         self.flow.finish('П7/оригиналы')
         self.assertEqual(self.flow.book.latest('sale','contract_register')['originals'],'Оригиналы сданы юристу')
+
+    def test_contract_approvers_see_offer_total_once_and_revenue_separately(self):
+        from types import SimpleNamespace
+        from appdata import card_of
+        from engine import step_of
+        self.ready();self.flow.finish('П4/1');self.flow.finish('П5/1');self.flow.finish('П6/1');self.flow.finish('П7/1')
+        deal=self.flow.crm.get('opportunities','sale')
+        views=SimpleNamespace(engine=self.flow.engine,crm=self.flow.crm,pto=None)
+        for key in ('П7/2','П7/3'):
+            row=self.flow.row(key)
+            card=card_of(views,step_of(row),deal,row)
+            self.assertEqual([i['value'] for i in card['info'] if i['label']=='Сумма КП, ₸'],['116000.00'])
+            self.assertEqual([i['value'] for i in card['info'] if i['label']=='Выручка без НДС, ₸'],['100000.00'])
