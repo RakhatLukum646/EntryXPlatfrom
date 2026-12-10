@@ -24,6 +24,7 @@ import yaml
 import carrier
 import doc_check
 import logistics
+from trip import DEPARTURE_STAGE, Trips
 from twenty import Twenty
 
 log = logging.getLogger("entryx.engine")
@@ -217,6 +218,7 @@ def fill(text: str, deal: dict) -> str | None:
     """
     ours = str(deal.get("ourCompany") or "").strip()
     values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal),
+              "managerName": deal.get("managerName"),  # имя менеджера этого заказа: подставляет тот, кто показывает текст
               "paymentRest": payment_rest(deal), "overdueDays": overdue_days(deal),
               "contractPaymentDue": deal.get("contractPaymentDue") or deal.get("paymentDue"),
               "ourRequisites": (PROCESS.get("requisites") or {}).get(ours) or "",
@@ -671,6 +673,7 @@ class Engine:
 
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
+        self.trips = Trips(self)  # сборные рейсы: два заказа в одной фуре
         self.draft_pool = ThreadPoolExecutor(max_workers=len(PROCESS["roles"]))
         self.default_member = os.getenv("TWENTY_DEFAULT_MEMBER_ID") or None
         if not self.default_member:
@@ -961,9 +964,22 @@ class Engine:
             self.open_wave(deal, stage_key, wave + 1)  # задачи волны закрыты, а следующая не открылась
 
     def on_task_done(self, task_id: str) -> None:
+        twin = self.trips.twin_of(task_id)
         row = self.store.mark_done(task_id)
         if not row:
             return
+        self._task_done(task_id, row)
+        if twin:  # общий шаг сборного рейса: во втором заказе он тоже сделан
+            self.close_twin(twin, "Общий шаг сборного рейса сделан в карточке второго заказа.")
+            self.on_task_done(twin)
+
+    def close_twin(self, task_id: str, why: str) -> None:
+        task = self.crm.get("tasks", task_id) or {}
+        if task.get("id") and task.get("status") != "DONE":
+            body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
+            self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {"markdown": f"{body}\n\n**Сборный рейс:** {why}"}})
+
+    def _task_done(self, task_id: str, row: tuple) -> None:
         deal_id, stage_key, wave = row
         role, card = self.store.db.execute("select role, card from task where id=?", (task_id,)).fetchone()
         person = PROCESS["roles"][role]["person"]
@@ -1082,6 +1098,12 @@ class Engine:
                 self.store.set_deal(deal["id"], stage_key, wave, held=gate["message"])
                 self.store.log(deal["id"], "held", f"Стоит: {gate['message']}")
             return
+        if stage_key == DEPARTURE_STAGE and (message := self.trips.departure_wait(deal["id"])):
+            _, wave, held = self.store.deal(deal["id"])
+            if held != message:
+                self.store.set_deal(deal["id"], stage_key, wave, held=message)
+                self.store.log(deal["id"], "held", f"Стоит: {message}")
+            return
         if self.waits(deal, stage_key):
             return  # ждём даты (`leave_on`): следующий опрос повторит попытку
         while nxt and not self.needed(deal, STAGES[nxt]):
@@ -1094,6 +1116,9 @@ class Engine:
         deal = {**deal, "stage": nxt}
         self.open_wave(deal, nxt, 0)
         self.repeat_weekly(deal)
+        if stage_key == DEPARTURE_STAGE and (partner := self.trips.partner(deal["id"])) \
+                and partner.get("stage") == stage_key and self.store.deal(partner["id"])[2]:
+            self.try_advance(partner, stage_key)  # второй заказ ждал этот: фура выезжает с обоими
 
     def fill_from_docs(self) -> int:
         """Сделки в работе: завод и количество дверей из прочитанных раньше документов — только в пустые поля."""
@@ -1241,6 +1266,18 @@ class Engine:
                 deal = {**deal, "orderNumber": number}
                 draft = Agents._template(step, deal)
         role = PROCESS["roles"][step["role"]]
+        person = self.accounts.resolve(step['role'],deal) if getattr(self,'accounts',None) else None
+        person_name=(person or {}).get('name') or role['person']
+        # Общий шаг рейса: текст про всю фуру; задача второго заказа людям не показывается.
+        partner = self.trips.partner(deal["id"]) if self.trips.shared(step) else None
+        hidden = bool(partner) and self.trips.of(deal["id"])["b"] == deal["id"]
+        by_name = "{managerName" in (step.get("ask") or "")
+        if step.get("title") and not draft["by_agent"] and (partner or by_name):
+            draft = Agents._template(step, {**self.trips.view(deal, step), **({"managerName": person_name} if by_name else {})})
+        if partner:
+            name = self.trips.name(partner)
+            extra += (f"**Сборный рейс:** отвечать в карточке заказа «{name}».\n\n" if hidden else
+                      f"**Сборный рейс** с «{name}»: ответ засчитается обоим заказам.\n\n")
         opts = options_of(step)
         if len(opts) > 1:
             extra += "**Варианты ответа:** " + " / ".join(o["label"] for o in opts) + "\n\n"
@@ -1256,8 +1293,6 @@ class Engine:
                 f"{extra}Ответ — кнопкой варианта в чате агента («Что на мне сегодня») или отметкой задачи выполненной. "
                 f"{'Когда закрыты все задачи этапа, сделка перейдёт дальше.' if step.get('blocking', True) else 'Задача не держит переход этапа.'}"
             )
-        person = self.accounts.resolve(step['role'],deal) if getattr(self,'accounts',None) else None
-        person_name=(person or {}).get('name') or role['person']
         payload: dict = {
             "title": f"[{person_name}] {step['card']} · {draft['title']}"[:200],
             "bodyV2": {"markdown": body},
@@ -1279,7 +1314,7 @@ class Engine:
         self.store.add_task(task["id"], deal["id"], stage["key"], wave, step, payload.get("dueAt"))
         if person:
             self.accounts.assign(task['id'],deal['id'],step['role'],person['login'],'system')
-        self.store.log(deal["id"], "task", f"Задача для {person_name}: {draft['title']}")
+        self.store.log(deal["id"], "info" if hidden else "task", f"Задача для {person_name}: {draft['title']}")
         log.info("task for %s: %s", role["person"], payload["title"])
         return task["id"]
 
@@ -1375,6 +1410,9 @@ class Engine:
             raise ValueError('Сначала подтвердите готовность участка и договорённость с грузчиками: '+', '.join(self.pending_before(step,deal)))
         if not self.available(step, deal):
             raise ValueError(f"Эта задача запланирована на {self.available_on(step, deal).strftime('%d.%m.%Y')}.")
+        partner = self.trips.partner(deal_id) if self.trips.shared(step) else None
+        if partner and not opt.get("keep") and (why := self.trips.wait_reason(deal_id, stage_key, step)):
+            raise ValueError(why)
         problem = bool(opt.get("then") or opt.get("reason") or opt.get("stage"))
         files, checks = files or [], checks or []
         # Что человек написал текстом в чате — под полями формы: форма уже показывала эти значения.
@@ -1494,6 +1532,11 @@ class Engine:
             from sales import sales_fields
             stored = sales_fields(step, opt, deal, stored, datetime.now(BUSINESS_TZ).date())
 
+        theirs, truck_total = {}, ""  # что из ответа записать во второй заказ рейса
+        if partner and opt.get("save"):
+            stored, theirs, truck_total = self.trips.split_values(deal, step, stored, fields)
+            if truck_total:
+                shown["transportCost"] = money(stored["transportCost"])
         if opt.get("save"):
             validate_schedule(deal, stored, self.store.loaded_on(deal_id))
 
@@ -1502,6 +1545,8 @@ class Engine:
         # Повторная загрузка счёта обновляет его реквизиты; старый авансовый счёт остаётся отдельным видом.
         stored.update(extracted)
         shown.update(extracted)
+        if partner:
+            theirs.update(extracted)
 
         if len(kinds) > 1:
             saved = []
@@ -1526,6 +1571,11 @@ class Engine:
         if (values and opt.get("save")) or extracted:
             self.crm.update("opportunities", deal_id, stored)
             deal = {**deal, **stored}
+            if theirs:
+                self.crm.update("opportunities", partner["id"], theirs)
+                partner = {**partner, **theirs}
+        if truck_total:
+            self.trips.set_total(deal_id, truck_total)
         if step.get('id')=='5/2' and opt.get('save'):
             from core_context import identity
             self.store.save_factory_contact(deal.get('factory'),deal.get('pickupAddress'),deal.get('factoryContact'),identity.get() or role)
@@ -1622,7 +1672,36 @@ class Engine:
         if res.get("kept"):  # задача осталась открытой: нажатие и ответ бота всё равно видны в ленте
             data["kept"] = True
         self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
+        if partner:
+            self.copy_to_partner(partner, step, task_id, role, opt, reply, data, theirs, files_dir, public_url)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"], "next": following}
+
+    def copy_to_partner(self, partner: dict, step: dict, task_id: str, role: str, opt: dict, reply: str, data: dict,
+                        theirs: dict, files_dir: Path | None, public_url: str) -> None:
+        """Ответ на общий шаг рейса — и во второй заказ: файлы, статусы в группу и запись в чате сделки."""
+        deal_id, partner_id = self.store.task_row(task_id)[1], partner["id"]
+        twin = self.trips.twin(partner_id, step["id"])
+        kinds = {d["id"]: d["kind"] for d in self.store.docs(deal_id)}
+        copies = []
+        for doc in data.get("files") or []:
+            path = next(((files_dir or Path("files")) / deal_id).glob(f"{doc['id']}_*"), None)
+            if path:
+                copies += self.save_files(partner_id, twin or "", kinds.get(doc["id"], "other"),
+                                          [(doc["name"], path.read_bytes())], role, files_dir, public_url)
+        groups = opt.get("group") or []
+        posted = [fill(g, partner) or g for g in ([groups] if isinstance(groups, str) else groups)]
+        for title in posted:
+            self.store.log(partner_id, "group", f"В группу: {title}")
+        if not twin:
+            return
+        fields = dict(data.get("fields") or {})
+        for key in fields.keys() & theirs.keys():  # у второго заказа своя доля цены и своя дата разгрузки
+            fields[key] = money(theirs[key]) if key in PROCESS.get("money_fields", []) else theirs[key]
+        copy = {**data, "files": copies, "fields": fields}
+        if posted:
+            copy["posted"] = posted
+            copy["snapshot"] = {k: partner[k] for k in ["name", *PROCESS["fields"]] if partner.get(k)}
+        self.store.save_answer(twin, partner_id, role, opt["label"], reply, copy)
 
     def open_branch(self, deal_id: str, name: str) -> dict | None:
         """Открытая задача проблемной ветки `name` по сделке."""
@@ -1822,6 +1901,8 @@ class Engine:
             self.before_apply(row, idx)  # может отказать (ValueError): например, ПТО ещё не закончил
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
+        if not opt.get("keep") and (why := self.trips.wait_reason(deal_id, stage_key, step_of(row))):
+            raise ValueError(why)
         from core_context import task_person
         person = task_person(self,task_id,role)
         if opt.get("set"):
@@ -1845,6 +1926,8 @@ class Engine:
             waiting=any(json.loads(s or '{}').get('branch')==key for (s,) in self.store.db.execute('select spec from task where deal_id=? and done=0',(deal_id,)).fetchall())
             if waiting or cur_stage not in STAGES:continue
             created = {**BRANCHES[key], 'branch':key}
+            if key == 'money_decide' and self.trips.partner(deal_id):
+                created['opts'] = 'money_decide_trip'
             if key==opt.get('then'):branch=created
             # «Откуда задача» приложение прячет как служебную строку, поэтому причину пишем отдельно: она нужна в карточке.
             why = f"**Причина:** {reason}\n\n" if reason else ""
@@ -1879,9 +1962,22 @@ class Engine:
                     "stage": stage_key, "wave": wave, "card": card, "forecast": "", "kept": True}
         if opt.get("back"):
             self.store.drop(task_id)  # done=2: это не согласование, цепочку от этой задачи не продолжаем
+        twin = self.trips.twin_of(task_id)
         self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {"markdown": body}})
+        if twin:
+            self.close_twin(twin, f"общий шаг сделан: {note}")
+            self.store.log(self.store.task_row(twin)[1], "answer", note)
         if opt.get("stage"):
+            partner = self.trips.partner(deal_id) if opt.get("trip") else None
             self.move(deal, opt["stage"], note)
+            if opt.get("trip") == "drop" and self.trips.of(deal_id):
+                self.trips.split(deal_id, note, force=True)
+            if opt.get("trip") == "wait" and partner:  # оба ждут: второй заказ откладываем вместе с этим
+                for (old_id,) in self.store.db.execute(
+                        "select id from task where deal_id=? and done=0", (partner["id"],)).fetchall():
+                    self.close_twin(old_id, f"рейс ждёт: {note}")
+                    self.store.drop(old_id)
+                self.move(partner, opt["stage"], note)
             if opt.get("restart"):
                 # A sales revision starts a fresh task cycle, including same-stage contract returns.
                 # Old parallel approvals must not count towards the replacement document package.

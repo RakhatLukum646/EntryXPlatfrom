@@ -489,6 +489,32 @@ function posHTML(t, wait) {
   return `<div class="pos"><b>${title}</b>${mark ? '<span class="hint">Проверьте каждую и отметьте те, которых нет в Нацкаталоге.</span>' : ""}<ol>${rows.map((r, i) => `<li>${mark ? `<label class="ck"><input type="checkbox" data-pos="${t.id}:${i}"${S.draft[`pos:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${i + 1}. ${esc(posName(r))}</span></label>` : `${i + 1}. ${esc(posName(r))}`}</li>`).join("")}</ol></div>`;
 }
 const missing = t => t.positions && t.positions.mode === "mark" ? t.positions.rows.filter((r, i) => S.draft[`pos:${t.id}:${i}`]) : [];
+// «Сборный рейс» на карточке «Найти машину»: взять второй заказ в ту же фуру, выбрать порядок разгрузки.
+function tripHTML(t, wait) {
+  const r = t.trip, off = wait ? " disabled" : "", pick = S.draft["trip:" + t.id] || "", first = S.draft["tripfirst:" + t.id] || "";
+  const options = (list, chosen) => list.map(d => `<option value="${esc(d.id)}"${d.id === chosen ? " selected" : ""}>${esc(d.name)}</option>`).join("");
+  if (!r.joined) {
+    const other = r.candidates.find(d => d.id === pick);
+    return `<div class="fld"><label class="fld-r"><span class="fld-l">Сборный рейс: второй заказ в эту же фуру</span><select data-k="trip:${t.id}" data-redraw="1"${off}><option value="">Едет один</option>${options(r.candidates, pick)}</select></label>${other
+      ? `<label class="fld-r"><span class="fld-l">Кого разгружаем первым</span><select data-k="tripfirst:${t.id}"${off}>${options([r.deal, other], first || r.deal.id)}</select></label><div class="btns"><button class="btn" data-trip="${t.id}" data-do="join"${off}>Объединить в один рейс</button></div>` : ""}</div>`;
+  }
+  return `<div class="fld"><label class="fld-r"><span class="fld-l">Сборный рейс. Кого разгружаем первым</span><select data-k="tripfirst:${t.id}" data-trip-first="${t.id}"${off}>${options(r.orders, first || r.first)}</select></label><div class="btns"><button class="btn sm" data-trip="${t.id}" data-do="split"${off}>Разъединить рейс</button></div></div>`;
+}
+async function tripAct(id, action) {
+  const t = S.me.tasks.find(x => x.id === id);
+  if (!t || !t.trip || S.picked[id]) return;
+  const body = {agent: S.agent, task_id: id, action, other: S.draft["trip:" + id] || "", first: S.draft["tripfirst:" + id] || ""};
+  S.picked[id] = "Сборный рейс"; delete S.err[id]; renderPhone();
+  try {
+    const r = await fetch("/api/trip", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
+    delete S.draft["trip:" + id]; delete S.draft["tripfirst:" + id];
+    toast(esc(d.reply));
+    await loadMe();
+  } catch (e) { S.err[id] = e.message; }
+  delete S.picked[id]; renderPhone();
+}
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
@@ -507,6 +533,7 @@ function v5HTML(t) {
     h += `<div class="fcard"><b>Сверка накладной со спецификацией</b>${r ? `<span class="hint${r.status === "verified" ? "" : " bad"}">${esc(r.status === "verified" ? "Позиции, количества и суммы совпадают. Проверьте результат и подтвердите." : r.message)}</span>${r.status === "verified" ? "" : '<span class="hint">Частичная отгрузка или другое написание — отметьте все пункты и нажмите «Совпадает». Ошибка завода — «Есть ошибка».</span>'}` : '<span class="hint">Нажмите, чтобы проверить позиции, количества и суммы перед подтверждением.</span>'}<button class="btn" data-review="${t.id}"${wait ? " disabled" : ""}>Проверить документы</button><a class="btn" href="/document-aliases?task_id=${encodeURIComponent(t.id)}&agent=zakupka">Справочник названий</a></div>`;
   }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
+  if (t.trip) h += tripHTML(t, wait);
   if (t.positions) h += posHTML(t, wait);
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
@@ -1042,6 +1069,7 @@ document.addEventListener("click", e => {
   }
   if (ds.pto) { const tk = S.me && S.me.tasks.find(x => x.id === ds.pto); if (tk) clickPto(tk); return; }
   if (ds.rsnx) { delete S.draft["rsn:" + ds.rsnx]; renderPhone(); return; }
+  if (ds.trip) { tripAct(ds.trip, ds.do); return; }
   if (ds.attach) {
     if (S.scr !== "pchat") { toast("Документ прикладывается в чате сделки: откройте проект и нажмите «+»."); return; }
     const ups = uploadTask(S.pid);
@@ -1058,6 +1086,9 @@ document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
   if (e.target.dataset && e.target.dataset.pos) { S.draft["pos:" + e.target.dataset.pos] = e.target.checked; return; }
   if (!ck) {
+    const ds = e.target.dataset || {};
+    if (ds.tripFirst) { S.draft[ds.k] = e.target.value; tripAct(ds.tripFirst, "first"); return; }
+    if (ds.redraw) { S.draft[ds.k] = e.target.value; renderPhone(); return; }
     if (e.target.type === "date") showDateWarn(e.target);
     const [kind, tid] = (e.target.dataset && e.target.dataset.k || "").split(":");
     const task = kind === "fld" && (S.me ? S.me.tasks : []).find(x => x.id === tid);

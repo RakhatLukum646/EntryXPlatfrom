@@ -20,6 +20,7 @@ ROSTER = [
     ('admin', 'Администратор', ['admin']),
     ('coo', 'Женя', ['zhenya']), ('cfo', 'Мадина', ['madina']), ('procurement', 'Юлия', ['yulia']),
     ('manager1', 'Данил', ['manager']), ('manager2', 'Гульбану', ['manager']), ('manager3', 'Влад', ['manager']),
+    ('manager4', 'Максим', ['manager']),
     ('accountant1', 'Светлана', ['sveta','buh','samal']), ('accountant2', 'Анара', ['anara']),
     ('logistics', 'Руслан', ['ruslan']), ('warehouse', 'Ерканат', ['erkanat']),
     ('installation', 'Александр', ['alex']), ('engineering', 'Султан', ['sultan']),

@@ -92,7 +92,8 @@ class ChatViews:
             f"select id, deal_id, stage, wave, role, card, blocking, spec from task where done=0 and role in ({marks})", roles
         ).fetchall()
         from core_context import can_see_task
-        return [row for row in rows if can_see_task(self.engine,row[0])]
+        # Общий шаг сборного рейса показываем один раз — карточкой первого заказа.
+        return [row for row in rows if can_see_task(self.engine,row[0]) and not self.engine.trips.hidden(row)]
 
     def find_row(self, agent: str, query: str) -> tuple | None:
         m = ID_RE.search(query or "")
