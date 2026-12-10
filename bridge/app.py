@@ -16,6 +16,7 @@ import json
 import re
 import logging
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -61,7 +62,49 @@ log = logging.getLogger("entryx.bridge")
 crm = Twenty(os.getenv("TWENTY_URL", "http://localhost:3000"), os.environ["TWENTY_API_KEY"])
 DB_PATH = Path(os.getenv("BRIDGE_DB") or Path(__file__).with_name("bridge.db"))
 engine = Engine(crm, Agents(os.getenv("DIFY_API", "http://localhost/v1")), Store(DB_PATH))
-lock = threading.Lock()
+class TimedLock:
+    """Общий замок моста. Если кто-то ждёт его дольше SLOW_WAIT или держит дольше SLOW_HOLD секунд —
+    пишем в журнал, кто именно (цикл синхронизации, ответ из карточки, вебхук Twenty…): так видно, что тормозит."""
+
+    SLOW_WAIT, SLOW_HOLD = 1.0, 3.0
+
+    def __init__(self) -> None:
+        self._lock, self._held = threading.Lock(), {}
+        self._count, self._waiting = threading.Lock(), 0
+
+    def let_waiting_go(self, limit: float = 5.0) -> None:
+        """Фоновый обход зовёт это перед очередной сделкой: сначала замок получают те, кто уже ждёт.
+        Без этого обход, отпустив замок, тут же забирал бы его снова."""
+        until = time.monotonic() + limit
+        while self._waiting and time.monotonic() < until:
+            time.sleep(0.005)
+
+    def __enter__(self) -> "TimedLock":
+        who = sys._getframe(1).f_code.co_name
+        asked = time.monotonic()
+        with self._count:
+            self._waiting += 1
+        try:
+            self._lock.acquire()
+        finally:
+            with self._count:
+                self._waiting -= 1
+        got = time.monotonic()
+        self._held[threading.get_ident()] = (who, got)
+        if got - asked > self.SLOW_WAIT:
+            log.warning("lock: %s ждал замок %.1f с", who, got - asked)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        who, got = self._held.pop(threading.get_ident(), ("?", time.monotonic()))
+        held = time.monotonic() - got
+        self._lock.release()
+        if held > self.SLOW_HOLD:
+            log.warning("lock: %s держал замок %.1f с", who, held)
+
+
+lock = TimedLock()
+sync_pass = threading.Lock()  # обходы CRM идут по одному; замок моста внутри обхода берётся на каждую сделку отдельно
 app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
@@ -91,6 +134,9 @@ async def require_login(request: Request, call_next):
             return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
         return JSONResponse({"detail": "Войдите в приложение"}, status_code=401)
     agents = auth.agents_of(login)
+    # Адреса для Dify и Twenty из браузера: менять процесс может только админ, читать — каждый только свою роль.
+    if path in INTERNAL and agents is not None and (path in {'/sync','/twenty/webhook'} or request.query_params.get('agent') not in agents):
+        return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
     if auth.users[login].get('service_role') and not agents:
         if not (path.startswith('/api/service/') or path.startswith('/service') or
                 path in {'/app','/','/api/agents','/api/whoami','/api/logout'}):
@@ -116,9 +162,11 @@ async def require_login(request: Request, call_next):
     if agents is not None and agent and not is_service(agent) and agent not in agents:
         return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     request.state.user, request.state.agents = login, agents
-    token=core_identity.set(login if auth.users[login].get('account_id') else None)
+    # Сотрудник видит только назначенное ему; у администратора ограничения по исполнителю нет.
+    employee = bool(auth.users[login].get('account_id')) and agents is not None
+    token=core_identity.set(login if employee else None)
     try:
-        if auth.users[login].get('account_id'):
+        if employee:
             identifiers=dict(request.query_params)
             if request.method=='POST' and request.headers.get('content-type','').startswith('application/json'):
                 try:
@@ -141,6 +189,15 @@ def check_agent(request: Request, agent: str) -> None:
         raise HTTPException(403, "Эта роль вам недоступна")
 
 
+def own_task(request: Request, task_id: str, agent: str) -> tuple:
+    """Открыть и менять можно только задачу своей роли, назначенную этому человеку."""
+    check_agent(request, agent)
+    row = engine.store.task_row(task_id)
+    if not row or not can_see_task(engine, task_id) or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    return row
+
+
 def _secure(request: Request) -> bool:
     return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
 
@@ -153,16 +210,16 @@ def login_page() -> FileResponse:
 @app.post("/api/login")
 async def login_api(request: Request) -> JSONResponse:
     body = await request.json()
-    ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "")
+    login = str(body.get("login") or "")
     try:
-        ok = auth.check(str(body.get("login") or ""), str(body.get("password") or ""), ip)
+        ok = auth.check(login, str(body.get("password") or ""), auth.client_ip(request))
     except PermissionError as exc:
         raise HTTPException(429, str(exc)) from exc
     if not ok:
         raise HTTPException(401, "Неверный логин или пароль")
     res = JSONResponse({"ok": True, "next": "/app"})
     res.delete_cookie(ROLE_COOKIE, path="/")
-    res.set_cookie(COOKIE, auth.issue(str(body["login"]).strip()), max_age=SESSION_DAYS * 86400, httponly=True,
+    res.set_cookie(COOKIE, auth.issue(auth.find(login)), max_age=SESSION_DAYS * 86400, httponly=True,
                    samesite="lax", secure=_secure(request), path="/")
     return res
 
@@ -207,53 +264,82 @@ async def prevent_callback_caching(request: Request, call_next):
 
 
 def sync_once() -> dict:
-    with lock:
-        try:
-            engine.upgrade()  # старые сделки — на карточки нового вида (после переноса шагов в процессе)
-        except Exception:
-            log.exception("upgrade of old tasks failed")
-        deals = crm.list("opportunities")
-        assign_staff_tasks()
-        service_desk.business.sync_core(deals)
-        for deal in deals:
+    """Обход CRM. Общий замок берётся на каждую сделку и задачу отдельно, чтобы ответы людей не ждали весь обход.
+    Пока замок был отпущен, человек мог изменить сделку, поэтому под замком читаем её заново."""
+    with sync_pass:
+        marks = [("старт", time.monotonic())]
+        lock.let_waiting_go()
+        with lock:
             try:
-                engine.on_deal(deal)
+                engine.upgrade()  # старые сделки — на карточки нового вида (после переноса шагов в процессе)
             except Exception:
-                log.exception("sync failed for deal %s", deal["id"])
+                log.exception("upgrade of old tasks failed")
+        lock.let_waiting_go()
+        with lock:
+            deals = crm.list("opportunities")
+            assign_staff_tasks()
+            service_desk.business.sync_core(deals)
+        marks.append(("подготовка", time.monotonic()))
+        for deal in deals:
+            lock.let_waiting_go()
+            with lock:
+                try:
+                    if fresh := crm.get("opportunities", deal["id"]):
+                        engine.on_deal(fresh)
+                except Exception:
+                    log.exception("sync failed for deal %s", deal["id"])
+        marks.append(("сделки", time.monotonic()))
         closed = 0
         deal_ids = {d["id"] for d in deals}
         for task_id in engine.store.open_task_ids():
             row = engine.store.task_row(task_id)
             if not row or row[1] not in deal_ids:
                 continue
-            try:
-                task = crm.get("tasks", task_id)
-            except (RuntimeError, httpx.HTTPError):
-                continue
-            if task and task.get("status") == "DONE":
+            lock.let_waiting_go()
+            with lock:
                 try:
-                    engine.on_task_done(task_id)
-                    closed += 1
-                except Exception:
-                    log.exception("sync failed for task %s", task_id)
+                    task = crm.get("tasks", task_id)
+                except (RuntimeError, httpx.HTTPError):
+                    continue
+                if task and task.get("status") == "DONE":
+                    try:
+                        engine.on_task_done(task_id)  # уже закрытую человеком задачу второй раз не проведёт
+                        closed += 1
+                    except Exception:
+                        log.exception("sync failed for task %s", task_id)
+        marks.append(("задачи", time.monotonic()))
         # Поля бота в карточке сделки: обновляем, только если что-то изменилось.
         for deal in deals:
-            try:
-                fields = engine.crm_fields(deal["id"], deal)
-                if fields and any((deal.get(k) or "") != v for k, v in fields.items()):
-                    crm.update("opportunities", deal["id"], fields)
-            except Exception:
-                log.exception("failed to update status for deal %s", deal["id"])
+            lock.let_waiting_go()
+            with lock:
+                try:
+                    if not (fresh := crm.get("opportunities", deal["id"])):
+                        continue
+                    fields = engine.crm_fields(deal["id"], fresh)
+                    if fields and any((fresh.get(k) or "") != v for k, v in fields.items()):
+                        crm.update("opportunities", deal["id"], fields)
+                except Exception:
+                    log.exception("failed to update status for deal %s", deal["id"])
+        marks.append(("поля", time.monotonic()))
+        if marks[-1][1] - marks[0][1] > 3:
+            log.warning("sync: по частям: %s", ", ".join(f"{name} {t - marks[i][1]:.1f} с" for i, (name, t) in enumerate(marks[1:])))
         return {"deals": len(deals), "tasks_closed": closed}
 
 
 def poll_forever() -> None:
     interval = int(os.getenv("POLL_SECONDS", "10"))
     while True:
+        began, before = time.monotonic(), dict(getattr(crm, "stats", {}))
         try:
             sync_once()
         except Exception:
             log.exception("sync failed")
+        if (spent := time.monotonic() - began) > 3:
+            log.warning("sync: проход занял %.1f с", spent)
+            if before:
+                d = {k: crm.stats[k] - v for k, v in before.items()}
+                log.warning("sync: запросов в Twenty %d за %.1f с, отказов по лимиту %d, ожидание %.1f с",
+                            d["requests"], d["http"], d["limited"], d["limit_wait"])
         try:
             pto.poll()  # вне lock: ПТО может отвечать долго, а карточки должны работать
         except Exception:
@@ -460,7 +546,8 @@ def inbox_page() -> FileResponse:
 
 
 @app.get("/api/inbox")
-def inbox_api(agent: str = "manager") -> dict:
+def inbox_api(request: Request, agent: str = "manager") -> dict:
+    check_agent(request, agent)
     return inbox(crm, engine, agent)
 
 
@@ -497,9 +584,10 @@ def app_css() -> FileResponse:
 @app.get("/api/me")
 def me_api(agent: str, request: Request) -> dict:
     """Экраны приложения: мои дела с вариантами ответа, мои проекты, на ком шаг, журнал сделки."""
+    check_agent(request, agent)
     data=appdata.me(views,agent)
     person=auth.users[request.state.user]
-    if person.get('account_id'):data['people']=[person['name']]
+    if person.get('account_id') and request.state.agents is not None:data['people']=[person['name']]
     data['alerts']=[a for a in service_desk.business.alerts() if request.state.agents is None or
                     a.get('owner','').casefold() in {request.state.user.casefold(),person['name'].casefold()}]
     return {**data, 'can_open_today': request.state.agents is None}
@@ -511,7 +599,8 @@ def agents_api(request: Request) -> list[dict]:
 
 
 @app.get("/api/history")
-def history_api(agent: str, conversation_id: str = "", scope: str = "") -> dict:
+def history_api(request: Request, agent: str, conversation_id: str = "", scope: str = "") -> dict:
+    check_agent(request, agent)
     try:
         return webchat.history(agent, conversation_id, scope)
     except KeyError as exc:
@@ -571,7 +660,7 @@ async def chat_api(request: Request) -> StreamingResponse:
                                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     return StreamingResponse(
         webchat.stream(agent, query, body.get("conversation_id") or "", body.get("scope") or "",
-                       access=auth.context_token(request.state.user,agent) if auth.users[request.state.user].get('account_id') else ''),
+                       access=auth.context_token(request.state.user,agent) if request.state.agents is not None and auth.users[request.state.user].get('account_id') else ''),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -590,10 +679,7 @@ async def answer_api(request: Request) -> dict:
     """Ответ из карточки задачи: кнопка, отметки, поля, файлы (base64). Следующая задача создаётся сразу."""
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or not can_see_task(engine,task_id) or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     files = []
     if len(body.get("files") or []) > 20:
         raise HTTPException(400, "Выберите не больше 20 файлов.")
@@ -711,10 +797,7 @@ async def check_api(request: Request) -> dict:
     """Файл выбран в слоте карточки: что это за документ, подходит ли он и что из него подставить в поля."""
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     def supplied():
         items = body.get("files") or [{"name": body.get("name"), "data": body.get("data")}]
         if not isinstance(items, list) or not 1 <= len(items) <= 20:
@@ -766,10 +849,7 @@ async def check_api(request: Request) -> dict:
 async def document_review_api(request: Request) -> dict:
     body = await request.json()
     agent, task_id = body.get("agent") or "", body.get("task_id") or ""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     if (step_of(row) or {}).get("document_review") != "invoice_spec":
         raise HTTPException(400, "На этом шаге сверка документов не предусмотрена.")
     try:
@@ -781,10 +861,7 @@ async def document_review_api(request: Request) -> dict:
 @app.get("/api/carrier-draft")
 def carrier_draft_api(request: Request, agent: str, task_id: str) -> Response:
     """Типовой черновик договора перевозки по данным сделки и реквизитам из файла Руслана (шаг 4/1)."""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     deal = crm.get("opportunities", row[1]) or {}
     shown = {**deal, **engine.suggested(step_of(row) or {}, deal)}
     return Response(carrier.contract(lambda text: fill(text, shown) or ""),
@@ -795,10 +872,7 @@ def carrier_draft_api(request: Request, agent: str, task_id: str) -> Response:
 @app.get("/api/seal")
 def seal_api(request: Request, agent: str, task_id: str, sha: str) -> dict:
     """Карточка ждёт проверку подписи и печати договора (модель отвечает десятки секунд)."""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     return checker.seal(sha)
 
 
@@ -809,9 +883,11 @@ async def docs_api(request: Request) -> dict:
     agent, deal_id, task_id = body.get("agent") or "", body.get("deal_id") or "", body.get("task_id") or ""
     check_agent(request, agent)
     roles = PROCESS["agents"].get(agent, {}).get("roles", [])
-    row = engine.store.task_row(task_id) if task_id else None
-    if task_id and (not row or row[4] not in roles or row[1] != deal_id):
+    row = own_task(request, task_id, agent) if task_id else None
+    if row and row[1] != deal_id:
         raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    if not can_see_deal(engine, deal_id):
+        raise HTTPException(404, "Эта сделка не ваша: в ней нет ваших задач.")
     mine = engine.store.db.execute(
         f"select role from task where deal_id=? and role in ({','.join('?' * len(roles)) or 'null'})", (deal_id, *roles)
     ).fetchone()
@@ -835,10 +911,7 @@ async def pto_api(request: Request) -> dict:
     """Кнопка «…в ПТО» в карточке: отправить файлы сделки в сервис. Результат заберёт опрос."""
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     files = []
     for f in body.get("files") or []:
         try:
@@ -946,6 +1019,8 @@ def doc_model(deal_id: str, kind: str) -> dict:
 engine.doc_text, engine.doc_model = doc_text, doc_model
 engine.mailer, engine.registry = Mailer.from_env(), Registry.from_env()
 CONTRACT_IN_CONTEXT = 6000
+from password_reset import configure_password_reset
+configure_password_reset(app, auth, lambda: engine.mailer, PUBLIC_URL)
 
 
 def auto_answer(task_id: str, idx: int) -> None:

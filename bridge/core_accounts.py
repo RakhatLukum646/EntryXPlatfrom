@@ -1,13 +1,23 @@
 """Persistent job logins, credential versions, actor history and task assignments."""
+import hashlib
 import json
+import re
+import secrets
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 from service_accounts import password_hash
 
+ADMIN_ROLE = 'admin'  # не роль процесса: видит все сделки и управляет сотрудниками
+RESET_SECONDS = 30 * 60
+RESET_PAUSE = 60
+EMAIL = re.compile(r'^[^@\s,;|]+@[^@\s,;|]+\.[^@\s,;|]+$')
+
 ROSTER = [
+    ('admin', 'Администратор', ['admin']),
     ('coo', 'Женя', ['zhenya']), ('cfo', 'Мадина', ['madina']), ('procurement', 'Юлия', ['yulia']),
     ('manager1', 'Данил', ['manager']), ('manager2', 'Гульбану', ['manager']), ('manager3', 'Влад', ['manager']),
     ('accountant1', 'Светлана', ['sveta','buh','samal']), ('accountant2', 'Анара', ['anara']),
@@ -28,6 +38,9 @@ class CoreAccounts:
             db.execute('CREATE TABLE IF NOT EXISTS core_account_history(id TEXT PRIMARY KEY,login TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL,body TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS core_assignments(task_id TEXT PRIMARY KEY,deal_id TEXT NOT NULL,role TEXT NOT NULL,login TEXT NOT NULL,at TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS core_assignment_history(id TEXT PRIMARY KEY,task_id TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL,body TEXT NOT NULL)')
+            if 'email' not in {r['name'] for r in db.execute('PRAGMA table_info(core_accounts)')}:
+                db.execute('ALTER TABLE core_accounts ADD COLUMN email TEXT')
+            db.execute('CREATE TABLE IF NOT EXISTS core_password_resets(token_hash TEXT PRIMARY KEY,login TEXT NOT NULL,version INTEGER NOT NULL,created REAL NOT NULL,expires REAL NOT NULL)')
             for prefix, name, roles in ROSTER:
                 db.execute('INSERT OR IGNORE INTO core_accounts(login,id,name,roles,created_at) VALUES(?,?,?,?,?)',
                            (prefix+'@entryx.kz', str(uuid4()), name, json.dumps(roles), now()))
@@ -54,11 +67,12 @@ class CoreAccounts:
     def users(self, process):
         with self.connect() as db:
             return {r['login']: {'encoded_password': r['password_hash'], 'name': r['name'], 'roles': json.loads(r['roles']),
-                                'agents': sorted({process['roles'][role]['agent'] for role in json.loads(r['roles']) if role in process['roles']}),
+                                'agents': None if ADMIN_ROLE in json.loads(r['roles']) else
+                                          sorted({process['roles'][role]['agent'] for role in json.loads(r['roles']) if role in process['roles']}),
                                 'session_version': str(r['version']), 'account_id': r['id']}
                     for r in db.execute('SELECT * FROM core_accounts WHERE active=1 AND password_hash IS NOT NULL')}
 
-    def save(self, login, name, roles, actor, *, active=False, twenty_member_id=None, password=None):
+    def save(self, login, name, roles, actor, *, active=False, twenty_member_id=None, password=None, email=None):
         login = login.strip().lower()
         if not login or any(c in login for c in '|\r\n') or len(login)>160:
             raise ValueError('Некорректный должностной логин')
@@ -69,14 +83,62 @@ class CoreAccounts:
         with self.connect() as db:
             old = db.execute('SELECT * FROM core_accounts WHERE login=?', (login,)).fetchone()
             encoded = password_hash(password) if password else old['password_hash'] if old else None
+            # None — почту не меняли; пустая строка — убрали.
+            email = (old['email'] if old else None) if email is None else email.strip().lower() or None
+            if email and (len(email) > 160 or not EMAIL.match(email)):
+                raise ValueError('Почта должна быть вида name@company.kz')
+            if email and db.execute('SELECT 1 FROM core_accounts WHERE login!=? AND (email=? OR login=?)', (login, email, email)).fetchone():
+                raise ValueError('Эта почта уже указана у другого сотрудника')
             if active and not encoded:
                 raise ValueError('Сначала выдайте сотруднику пароль')
             data = (login, old['id'] if old else str(uuid4()), name.strip(), json.dumps(sorted(set(roles))), encoded,
                     old['version']+1 if old else 1, int(active), twenty_member_id or None, old['created_at'] if old else now())
-            db.execute('INSERT INTO core_accounts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(login) DO UPDATE SET name=excluded.name,roles=excluded.roles,password_hash=excluded.password_hash,version=excluded.version,active=excluded.active,twenty_member_id=excluded.twenty_member_id', data)
-            body = {'before': self.public(old) if old else None, 'after': {'name': name.strip(), 'roles': roles, 'active': active}, 'password_reset': bool(password)}
+            db.execute('INSERT INTO core_accounts(login,id,name,roles,password_hash,version,active,twenty_member_id,created_at,email) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(login) DO UPDATE SET name=excluded.name,roles=excluded.roles,password_hash=excluded.password_hash,version=excluded.version,active=excluded.active,twenty_member_id=excluded.twenty_member_id,email=excluded.email', (*data, email))
+            body = {'before': self.public(old) if old else None, 'after': {'name': name.strip(), 'roles': roles, 'active': active, 'email': email}, 'password_reset': bool(password)}
             db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)', (str(uuid4()),login,actor,now(),json.dumps(body,ensure_ascii=False)))
         return next(r for r in self.list() if r['login']==login)
+
+    def login_by_email(self, email):
+        with self.connect() as db:
+            row = db.execute('SELECT login FROM core_accounts WHERE email=?', (email.strip().lower(),)).fetchone()
+            return row['login'] if row else None
+
+    def start_reset(self, identifier):
+        """(почта, имя, одноразовый токен) или None. В базе лежит только хеш токена; новая ссылка отменяет прежнюю."""
+        value, now_ts = identifier.strip().lower(), time.time()
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM core_accounts WHERE active=1 AND password_hash IS NOT NULL AND email IS NOT NULL AND (login=? OR email=?)',
+                             (value, value)).fetchone()
+            if not row or db.execute('SELECT 1 FROM core_password_resets WHERE login=? AND created>?', (row['login'], now_ts - RESET_PAUSE)).fetchone():
+                return None
+            token = secrets.token_urlsafe(32)
+            db.execute('DELETE FROM core_password_resets WHERE login=? OR expires<=?', (row['login'], now_ts))
+            db.execute('INSERT INTO core_password_resets VALUES(?,?,?,?,?)',
+                       (self._token_hash(token), row['login'], row['version'], now_ts, now_ts + RESET_SECONDS))
+        return row['email'], row['name'], token
+
+    @staticmethod
+    def _token_hash(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def finish_reset(self, token, password):
+        """Меняет пароль по ссылке из письма. Версия учётки растёт, поэтому прежние сессии перестают действовать."""
+        if len(password) < 12:
+            raise ValueError('Пароль должен содержать не меньше 12 символов')
+        encoded, key = password_hash(password), self._token_hash(token)
+        expired = ValueError('Ссылка недействительна или устарела. Запросите новую.')
+        with self.connect() as db:
+            reset = db.execute('SELECT * FROM core_password_resets WHERE token_hash=? AND expires>?', (key, time.time())).fetchone()
+            # DELETE — замок на ссылку: из двух одновременных запросов пароль сменит только один.
+            if not reset or db.execute('DELETE FROM core_password_resets WHERE token_hash=?', (key,)).rowcount != 1:
+                raise expired
+            changed = db.execute('UPDATE core_accounts SET password_hash=?,version=version+1 WHERE login=? AND version=? AND active=1',
+                                 (encoded, reset['login'], reset['version'])).rowcount
+            if not changed:
+                raise expired
+            db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)',
+                       (str(uuid4()), reset['login'], reset['login'], now(), json.dumps({'password_reset': 'по ссылке из письма'}, ensure_ascii=False)))
+        return reset['login']
 
     def history(self, login):
         with self.connect() as db:

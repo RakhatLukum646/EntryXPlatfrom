@@ -30,7 +30,7 @@ class RoleNavigation:
         allowed = user.get('agents', [])
         rows = [{**r, 'section':'core', 'url':'/app?agent='+quote(r['key'],safe='')}
                 for r in self.core_agents() if allowed is None or r['key'] in allowed]
-        if user.get('account_id'):
+        if user.get('account_id') and allowed is not None:
             for row in rows:
                 row['people'] = [user['name']]
         if allowed is None or user.get('service_role') == 'lead':

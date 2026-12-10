@@ -22,6 +22,13 @@ import httpx
 CACHE_SECONDS = 5
 SNAPSHOT_SECONDS = 8
 RETRIES_429 = 8
+# Сколько помним, что записи в CRM нет (удалена). Без этого мост спрашивал про задачи удалённых сделок на каждом
+# проходе, упирался в лимит Twenty и ждал по полминуты, держа общий замок.
+MISSING_SECONDS = 3600
+# Twenty отказал по лимиту (429), а данные не старше STALE_SECONDS есть — отдаём их сразу, а не заставляем экран ждать.
+# Список после отказа заново не спрашиваем LIMITED_PAUSE секунд, чтобы не тратить лимит на новые отказы.
+STALE_SECONDS = 120
+LIMITED_PAUSE = 5
 PAGE = 200
 # Что держим в снимке: объект -> фильтр REST. Задачи — только открытые: закрытых со временем тысячи.
 SNAPSHOT = {"opportunities": None, "tasks": "status[neq]:DONE"}
@@ -45,6 +52,10 @@ class Twenty:
         self._cache: dict[str, tuple[float, Any]] = {}
         self._snap: dict[str, tuple[float, dict[str, dict]]] = {}
         self._lock = threading.RLock()
+        self._missing: dict[tuple[str, str], float] = {}
+        self._paused: dict[str, float] = {}
+        # Для журнала: сколько запросов ушло в Twenty и сколько из времени съел его лимит (429).
+        self.stats = {"requests": 0, "http": 0.0, "limited": 0, "limit_wait": 0.0}
 
     # --- helpers -------------------------------------------------------------
     def _send(self, method: str, path: str, **kw: Any) -> httpx.Response:
@@ -54,8 +65,8 @@ class Twenty:
             # Соединение из пула закрыто сервером (простой, перезапуск Twenty) — один повтор.
             return self.http.request(method, path, **kw)
 
-    def _req(self, method: str, path: str, cache: bool = True, **kw: Any) -> Any:
-        key = ""
+    def _req(self, method: str, path: str, cache: bool = True, wait_limit: bool = True, **kw: Any) -> Any:
+        key, hit = "", None
         if method == "GET" and cache:
             key = path + "?" + json.dumps(kw.get("params") or {}, sort_keys=True)
             with self._lock:
@@ -66,14 +77,23 @@ class Twenty:
             with self._lock:
                 self._cache.clear()
         for attempt in range(RETRIES_429 + 1):
+            began = time.monotonic()
             r = self._send(method, path, **kw)
-            if r.status_code != 429 or attempt == RETRIES_429:
+            self.stats["requests"] += 1
+            self.stats["http"] += time.monotonic() - began
+            if r.status_code != 429 or attempt == RETRIES_429 or not wait_limit:
                 break
+            if hit and time.monotonic() - hit[0] < STALE_SECONDS:
+                self.stats["limited"] += 1
+                return copy.deepcopy(hit[1])
             try:
                 wait = float(r.headers.get("Retry-After") or r.json().get("retryAfterSeconds") or 1)
             except ValueError:
                 wait = 1.0
-            time.sleep(min(max(wait, 1.0), 10.0) * (1 + attempt / 2))
+            pause = min(max(wait, 1.0), 10.0) * (1 + attempt / 2)
+            self.stats["limited"] += 1
+            self.stats["limit_wait"] += pause
+            time.sleep(pause)
         if r.status_code >= 400:
             raise TwentyError(method, path, r)
         data = r.json() if r.content else None
@@ -92,14 +112,14 @@ class Twenty:
             return next(iter(data.values()))
         return data
 
-    def _fetch_all(self, plural: str, params: dict | None, cache: bool = True) -> list[dict]:
+    def _fetch_all(self, plural: str, params: dict | None, cache: bool = True, wait_limit: bool = True) -> list[dict]:
         out: list[dict] = []
         cursor = None
         while True:
             q = {"limit": 60, **(params or {})}
             if cursor:
                 q["starting_after"] = cursor
-            payload = self._req("GET", f"/rest/{plural}", cache=cache, params=q)
+            payload = self._req("GET", f"/rest/{plural}", cache=cache, wait_limit=wait_limit, params=q)
             items = self._unwrap(payload) or []
             out.extend(items)
             info = payload.get("pageInfo") or {}
@@ -113,8 +133,18 @@ class Twenty:
             hit = self._snap.get(plural)
             if hit and time.monotonic() - hit[0] < SNAPSHOT_SECONDS:
                 return hit[1]
+            old = hit if hit and time.monotonic() - hit[0] < STALE_SECONDS else None
+            if old and time.monotonic() < self._paused.get(plural, 0):
+                return old[1]
             params = {"limit": PAGE, **({"filter": SNAPSHOT[plural]} if SNAPSHOT[plural] else {})}
-            snap = {r["id"]: r for r in self._fetch_all(plural, params, cache=False)}
+            try:
+                snap = {r["id"]: r for r in self._fetch_all(plural, params, cache=False, wait_limit=old is None)}
+            except TwentyError as exc:
+                if old is None or exc.status_code != 429:
+                    raise
+                self.stats["limited"] += 1
+                self._paused[plural] = time.monotonic() + LIMITED_PAUSE
+                return old[1]  # время снимка не обновляем: старше STALE_SECONDS он не станет
             self._snap[plural] = (time.monotonic(), snap)
             return snap
 
@@ -149,12 +179,16 @@ class Twenty:
                 rec = self._snapshot(plural).get(record_id)
                 if rec is not None:
                     return copy.deepcopy(rec)
+            gone = self._missing.get((plural, record_id))
+            if gone is not None and time.monotonic() - gone < MISSING_SECONDS:
+                return {}
             rec = self._unwrap(self._req("GET", f"/rest/{plural}/{record_id}"))
             if plural == "opportunities":
                 self._remember(plural, rec)  # новая сделка, которой ещё нет в снимке
             return rec
         except TwentyError as exc:
             if exc.status_code == 404:
+                self._missing[(plural, record_id)] = time.monotonic()
                 return {}
             raise
 

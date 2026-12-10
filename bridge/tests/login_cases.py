@@ -1,0 +1,218 @@
+"""Настоящее приложение моста с подставной CRM. Запускается из test_logins.py отдельным процессом:
+импорт app читает настройки из окружения (в том числе bridge/.env), и в общий процесс тестов их тащить нельзя."""
+import re
+import time
+import unittest
+from unittest.mock import patch
+
+import twenty
+
+twenty.Twenty.list = lambda self, plural, params=None: []  # при импорте мост спрашивает у CRM сотрудников
+
+import app  # noqa: E402
+import auth as auth_module  # noqa: E402
+import password_reset  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+DEALS = {i: {"id": i, "name": f"Объект {i}", "stage": "SALES_NEW"} for i in ("deal-a", "deal-b")}
+app.crm.list = lambda plural, params=None: [dict(d) for d in DEALS.values()] if plural == "opportunities" else []
+app.crm.get = lambda plural, key: dict(DEALS.get(key, {})) if plural == "opportunities" else {}
+app.crm.open_tasks = lambda: []
+app.crm.update = lambda *a, **k: None
+password_reset.in_background = lambda job: job()  # письмо «уходит» сразу, чтобы тест его увидел
+
+PASSWORD = "employee-test-password"
+MANAGER, OTHER, ACCOUNTANT, ADMIN = ("manager1@entryx.kz", "manager2@entryx.kz", "accountant2@entryx.kz",
+                                     "admin@entryx.kz")
+OUTSIDE = {"x-forwarded-for": "203.0.113.7"}  # запрос из интернета через nginx
+
+
+class Outbox:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, to, subject, body, files):
+        self.sent.append((to, body))
+
+    def token(self):
+        return re.search(r"https://entryx\.test/reset#token=(\S+)", self.sent[-1][1]).group(1)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        auth_module._fails.clear()
+        accounts = app.auth.accounts
+        with accounts.connect() as db:
+            db.execute("DELETE FROM core_password_resets")
+            db.execute("DELETE FROM core_assignments")
+        for login, name, roles in ((MANAGER, "Данил", ["manager"]), (OTHER, "Гульбану", ["manager"]),
+                                   (ACCOUNTANT, "Анара", ["anara"]), (ADMIN, "Администратор", ["admin"])):
+            accounts.save(login, name, roles, "test", active=True, password=PASSWORD,
+                          email=login.replace("@entryx.kz", "@mail.test"))
+        app.auth.refresh()
+        app.engine.mailer = self.mail = Outbox()
+        # Новый ограничитель на каждый тест не нужен: у каждого теста свой «IP».
+        Base.counter = getattr(Base, "counter", 0) + 1
+        self.ip = {"x-forwarded-for": f"198.51.100.{Base.counter}"}
+
+    def client(self, login=None, password=PASSWORD):
+        client = TestClient(app.app, headers=self.ip)
+        if login:
+            response = client.post("/api/login", json={"login": login, "password": password})
+            self.assertEqual(response.status_code, 200, response.text)
+        return client
+
+
+class OtherRolesAreClosed(Base):
+    def setUp(self):
+        super().setUp()
+        for task_id, deal_id, login in (("task-mine", "deal-a", MANAGER), ("task-other", "deal-b", OTHER)):
+            app.engine.store.add_task(task_id, deal_id, "SALES_NEW", 0, {"role": "manager", "card": "C"})
+            app.auth.accounts.assign(task_id, deal_id, "manager", login, "test")
+
+    def test_without_login_nothing_opens(self):
+        client = TestClient(app.app, headers=OUTSIDE)
+        for path in ("/api/me?agent=manager", "/api/tracker", "/api/admin/staff", "/context?agent=manager"):
+            self.assertEqual(client.get(path, follow_redirects=False).status_code, 401, path)
+        for path in ("/sync", "/twenty/webhook"):
+            self.assertEqual(client.post(path, json={}).status_code, 401, path)
+        self.assertEqual(client.get("/app", follow_redirects=False).status_code, 303)
+
+    def test_employee_cannot_open_screens_of_another_role(self):
+        client = self.client(ACCOUNTANT)
+        for path in ("/app?agent=manager", "/api/me?agent=manager", "/api/me?agent=", "/api/inbox?agent=manager",
+                     "/api/inbox", "/api/history?agent=manager", "/chat?agent=manager", "/context?agent=manager",
+                     "/context", "/api/tracker", "/api/tasks", "/tasks", "/status", "/staff", "/api/admin/staff",
+                     "/api/admin/assignments", "/flow-console", "/api/flow-console/live", "/sales/new"):
+            self.assertEqual(client.get(path, follow_redirects=False).status_code, 403, path)
+        self.assertEqual([a["key"] for a in client.get("/api/agents").json()],
+                         [app.PROCESS["roles"]["anara"]["agent"]])
+
+    def test_employee_cannot_act_as_another_role(self):
+        client = self.client(ACCOUNTANT)
+        body = {"agent": "manager", "task_id": "task-mine", "deal_id": "deal-a", "query": "готово"}
+        for path in ("/api/answer", "/api/chat", "/api/check", "/api/docs", "/api/pto", "/api/document-review"):
+            # 404 — задачу отсёк общий фильтр исполнителя, 403 — проверка роли. Обе — отказ.
+            self.assertIn(client.post(path, json=body).status_code, (403, 404), path)
+            self.assertEqual(client.post(path, json={"agent": "manager"}).status_code, 403, path)
+        self.assertEqual(client.post("/api/sales/deals", json={"name": "Чужая"}).status_code, 403)
+        self.assertEqual(client.post("/api/admin/staff", json={"login": ACCOUNTANT, "name": "Анара",
+                                                               "roles": ["admin"], "active": True}).status_code, 403)
+
+    def test_employee_cannot_touch_a_colleagues_task_in_the_same_role(self):
+        client = self.client(MANAGER)
+        body = {"agent": "manager", "task_id": "task-other", "deal_id": "deal-b"}
+        for path in ("/api/answer", "/api/check", "/api/pto", "/api/document-review", "/api/docs"):
+            self.assertEqual(client.post(path, json=body).status_code, 404, path)
+            # Без заголовка JSON проверка в общем фильтре не срабатывает — её делает сам адрес.
+            raw = client.post(path, content=__import__("json").dumps(body), headers={"content-type": "text/plain"})
+            self.assertEqual(raw.status_code, 404, path)
+        for path in ("/api/seal?agent=manager&task_id=task-other&sha=x",
+                     "/api/carrier-draft?agent=manager&task_id=task-other"):
+            self.assertEqual(client.get(path).status_code, 404, path)
+        self.assertEqual(client.get("/api/seal?agent=manager&task_id=task-mine&sha=x").status_code, 200)
+
+    def test_employee_cannot_drive_the_process_through_internal_addresses(self):
+        client = self.client(MANAGER)
+        self.assertEqual(client.post("/sync").status_code, 403)
+        done = {"eventName": "task.updated", "record": {"id": "task-other", "status": "DONE"}}
+        self.assertEqual(client.post("/twenty/webhook", json=done).status_code, 403)
+
+    def test_admin_account_sees_every_deal_and_role(self):
+        client = self.client(ADMIN)
+        self.assertTrue(client.get("/api/whoami").json()["admin"])
+        tracker = client.get("/api/tracker")
+        self.assertEqual(tracker.status_code, 200)
+        for deal in DEALS.values():
+            self.assertIn(deal["name"], tracker.text)
+        for path in ("/api/me?agent=manager", "/api/me?agent=anara", "/api/inbox?agent=manager", "/api/tasks",
+                     "/api/admin/staff", "/api/seal?agent=manager&task_id=task-other&sha=x"):
+            self.assertEqual(client.get(path).status_code, 200, path)
+
+
+class Passwords(Base):
+    def test_only_hashes_are_stored(self):
+        with app.auth.accounts.connect() as db:
+            dump = "\n".join(db.iterdump())
+        self.assertNotIn(PASSWORD, dump)
+        self.assertIn("pbkdf2_sha256$", dump)
+
+    def test_login_by_email(self):
+        client = self.client("Manager1@mail.test")
+        self.assertEqual(client.get("/api/whoami").json()["login"], MANAGER)
+
+    def test_email_belongs_to_one_account(self):
+        with self.assertRaises(ValueError):
+            app.auth.accounts.save(OTHER, "Гульбану", ["manager"], "test", active=True, email="manager1@mail.test")
+
+    def test_forged_forwarded_header_does_not_reset_the_lockout(self):
+        codes = [TestClient(app.app).post("/api/login", json={"login": MANAGER, "password": "wrong"},
+                                          headers={"x-forwarded-for": f"10.0.0.{i}, 192.0.2.9"}).status_code
+                 for i in range(7)]
+        self.assertEqual(codes[-1], 429)
+
+    def ask(self, login):
+        return self.client().post("/api/password/forgot", json={"login": login})
+
+    def reset(self, token, password="brand-new-password"):
+        return self.client().post("/api/password/reset", json={"token": token, "password": password})
+
+    def test_reset_link_works_once_and_ends_old_sessions(self):
+        old_session = self.client(MANAGER)
+        self.assertEqual(self.ask(MANAGER).status_code, 200)
+        self.assertEqual(self.mail.sent[-1][0], "manager1@mail.test")
+        token = self.mail.token()
+        with app.auth.accounts.connect() as db:
+            self.assertNotIn(token, "\n".join(db.iterdump()))
+        self.assertEqual(self.reset(token, "short").status_code, 400)  # короткий пароль ссылку не тратит
+        self.assertEqual(self.reset(token).status_code, 200)
+        self.assertEqual(self.reset(token, "yet-another-password").status_code, 400)
+        self.assertEqual(old_session.get("/api/whoami").status_code, 401)
+        self.client(MANAGER, "brand-new-password")
+        self.assertEqual(self.client().post("/api/login", json={"login": MANAGER, "password": PASSWORD}).status_code, 401)
+
+    def test_reset_link_expires(self):
+        self.ask("manager1@mail.test")
+        token = self.mail.token()
+        with patch("core_accounts.time.time", return_value=time.time() + 30 * 60 + 1):
+            self.assertEqual(self.reset(token).status_code, 400)
+        self.client(MANAGER)  # пароль прежний
+
+    def test_new_link_cancels_the_previous_one(self):
+        self.ask(MANAGER)
+        first = self.mail.token()
+        with patch("core_accounts.time.time", return_value=time.time() + 61):
+            self.ask(MANAGER)
+        self.assertEqual(len(self.mail.sent), 2)
+        self.assertEqual(self.reset(first).status_code, 400)
+
+    def test_repeated_requests_send_one_letter(self):
+        self.ask(MANAGER)
+        self.ask(MANAGER)
+        self.assertEqual(len(self.mail.sent), 1)
+
+    def test_account_change_by_admin_cancels_the_link(self):
+        self.ask(MANAGER)
+        app.auth.accounts.save(MANAGER, "Новый человек", ["manager"], "test", active=False)
+        self.assertEqual(self.reset(self.mail.token()).status_code, 400)
+
+    def test_answer_does_not_reveal_whether_the_account_exists(self):
+        app.auth.accounts.save(OTHER, "Гульбану", ["manager"], "test", active=True, email="")
+        known, unknown, no_email = self.ask(MANAGER), self.ask("nobody@mail.test"), self.ask(OTHER)
+        self.assertEqual(known.json(), unknown.json())
+        self.assertEqual(known.json(), no_email.json())
+        self.assertEqual(len(self.mail.sent), 1)
+
+    def test_requests_are_limited_and_mail_must_be_configured(self):
+        self.assertEqual([self.ask("nobody").status_code for _ in range(6)][-1], 429)
+        app.engine.mailer = None
+        self.ip = {"x-forwarded-for": "192.0.2.200"}
+        self.assertEqual(self.ask(MANAGER).status_code, 503)
+
+    def test_pages_open_without_login(self):
+        for path in ("/login", "/forgot", "/reset"):
+            self.assertEqual(self.client().get(path).status_code, 200, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

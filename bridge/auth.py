@@ -1,10 +1,12 @@
 """Вход в приложение Entryx: логин и пароль на своей странице /login вместо Basic Auth в nginx.
 
-Пользователи пока — один админ из .env (APP_ADMIN_LOGIN, APP_ADMIN_PASSWORD): видит все роли.
+У каждого сотрудника своя учётная запись (core_accounts.py): должностной логин или почта и пароль, в базе только хеш.
+Администратор видит все сделки. Админ из .env (APP_ADMIN_LOGIN, APP_ADMIN_PASSWORD) — запасной: через него
+заводят первые учётки, им же деплой проверяет, что приложение пускает.
 Сессия — подписанная cookie (HttpOnly, SameSite=Lax, Secure за HTTPS) на SESSION_DAYS дней.
 Пароль в .env хранится как есть, в памяти — только хеш PBKDF2; сравнение — постоянное по времени.
 
-Без входа открыты только /health и страница входа. Адреса для Dify и Twenty (/context, /chat, вебхук, /sync)
+Без входа открыты только /health, страница входа и сброс пароля. Адреса для Dify и Twenty (/context, /chat, вебхук, /sync)
 открыты лишь для запросов изнутри сервера: с внутреннего адреса и без заголовков прокси (X-Forwarded-For и т.п.).
 Всё, что пришло через nginx, проходит проверку входа — поэтому nginx должен передавать X-Forwarded-For.
 """
@@ -27,7 +29,8 @@ log = logging.getLogger("entryx.auth")
 
 COOKIE = "entryx_session"
 SESSION_DAYS = 30
-PUBLIC = {"/health", "/login", "/api/login", "/app.css"}
+PUBLIC = {"/health", "/login", "/api/login", "/app.css",
+          "/forgot", "/reset", "/api/password/forgot", "/api/password/reset"}
 INTERNAL = {"/context", "/chat", "/twenty/webhook", "/sync"}  # зовут Dify и Twenty изнутри сервера
 PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
 MAX_FAILS, LOCK_SECONDS = 5, 300
@@ -85,14 +88,24 @@ class Auth:
         self._core_logins = set(core)
 
     # --- пароль и блокировка перебора -------------------------------------------------
-    def check(self, login: str, password: str, ip: str) -> bool:
+    def find(self, identifier: str) -> str:
+        """Логин по тому, что человек ввёл: сам логин или его почта."""
         self.refresh()
+        value = identifier.strip()
+        if value in self.users:
+            return value
+        if value.lower() in self._core_logins:
+            return value.lower()
+        return self.accounts.login_by_email(value) or value
+
+    def check(self, login: str, password: str, ip: str) -> bool:
+        login = self.find(login)
         now = time.time()
         fails = [t for t in _fails.get(ip, []) if now - t < LOCK_SECONDS]
         if len(fails) >= MAX_FAILS:
             _fails[ip] = fails
             raise PermissionError("Слишком много попыток. Подождите 5 минут.")
-        user = self.users.get(login.strip())
+        user = self.users.get(login)
         ok = bool(user) and (check_password(password, user['encoded_password']) if user.get('encoded_password')
                              else hmac.compare_digest(user["hash"], _hash(password)))
         if not user:
@@ -148,6 +161,12 @@ class Auth:
         return None
 
     # --- откуда запрос -----------------------------------------------------------------
+    @staticmethod
+    def client_ip(request) -> str:
+        """Последний адрес в X-Forwarded-For дописывает nginx; первые присылает сам клиент, им верить нельзя."""
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+        return forwarded or (request.client.host if request.client else "")
+
     @staticmethod
     def internal(client_host: str | None, headers) -> bool:
         """Запрос изнутри сервера (Dify, Twenty): внутренний адрес и не через прокси."""

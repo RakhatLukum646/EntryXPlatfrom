@@ -5,3 +5,5 @@ services:
     environment:
       IS_MULTIWORKSPACE_ENABLED: "false"
       SIGN_IN_PREFILLED: "false"
+      # Запросов по API в минуту. Стандартных 100 мосту не хватает: экраны и опрос ждали отказы (429).
+      API_RATE_LIMITING_LONG_LIMIT: "1000"
