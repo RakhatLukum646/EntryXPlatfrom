@@ -70,11 +70,25 @@ class TimedLock:
 
     def __init__(self) -> None:
         self._lock, self._held = threading.Lock(), {}
+        self._count, self._waiting = threading.Lock(), 0
+
+    def let_waiting_go(self, limit: float = 5.0) -> None:
+        """Фоновый обход зовёт это перед очередной сделкой: сначала замок получают те, кто уже ждёт.
+        Без этого обход, отпустив замок, тут же забирал бы его снова."""
+        until = time.monotonic() + limit
+        while self._waiting and time.monotonic() < until:
+            time.sleep(0.005)
 
     def __enter__(self) -> "TimedLock":
         who = sys._getframe(1).f_code.co_name
         asked = time.monotonic()
-        self._lock.acquire()
+        with self._count:
+            self._waiting += 1
+        try:
+            self._lock.acquire()
+        finally:
+            with self._count:
+                self._waiting -= 1
         got = time.monotonic()
         self._held[threading.get_ident()] = (who, got)
         if got - asked > self.SLOW_WAIT:
@@ -90,6 +104,7 @@ class TimedLock:
 
 
 lock = TimedLock()
+sync_pass = threading.Lock()  # обходы CRM идут по одному; замок моста внутри обхода берётся на каждую сделку отдельно
 app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
@@ -232,21 +247,30 @@ async def prevent_callback_caching(request: Request, call_next):
 
 
 def sync_once() -> dict:
-    with lock:
+    """Обход CRM. Общий замок берётся на каждую сделку и задачу отдельно, чтобы ответы людей не ждали весь обход.
+    Пока замок был отпущен, человек мог изменить сделку, поэтому под замком читаем её заново."""
+    with sync_pass:
         marks = [("старт", time.monotonic())]
-        try:
-            engine.upgrade()  # старые сделки — на карточки нового вида (после переноса шагов в процессе)
-        except Exception:
-            log.exception("upgrade of old tasks failed")
-        deals = crm.list("opportunities")
-        assign_staff_tasks()
-        service_desk.business.sync_core(deals)
+        lock.let_waiting_go()
+        with lock:
+            try:
+                engine.upgrade()  # старые сделки — на карточки нового вида (после переноса шагов в процессе)
+            except Exception:
+                log.exception("upgrade of old tasks failed")
+        lock.let_waiting_go()
+        with lock:
+            deals = crm.list("opportunities")
+            assign_staff_tasks()
+            service_desk.business.sync_core(deals)
         marks.append(("подготовка", time.monotonic()))
         for deal in deals:
-            try:
-                engine.on_deal(deal)
-            except Exception:
-                log.exception("sync failed for deal %s", deal["id"])
+            lock.let_waiting_go()
+            with lock:
+                try:
+                    if fresh := crm.get("opportunities", deal["id"]):
+                        engine.on_deal(fresh)
+                except Exception:
+                    log.exception("sync failed for deal %s", deal["id"])
         marks.append(("сделки", time.monotonic()))
         closed = 0
         deal_ids = {d["id"] for d in deals}
@@ -254,25 +278,31 @@ def sync_once() -> dict:
             row = engine.store.task_row(task_id)
             if not row or row[1] not in deal_ids:
                 continue
-            try:
-                task = crm.get("tasks", task_id)
-            except (RuntimeError, httpx.HTTPError):
-                continue
-            if task and task.get("status") == "DONE":
+            lock.let_waiting_go()
+            with lock:
                 try:
-                    engine.on_task_done(task_id)
-                    closed += 1
-                except Exception:
-                    log.exception("sync failed for task %s", task_id)
+                    task = crm.get("tasks", task_id)
+                except (RuntimeError, httpx.HTTPError):
+                    continue
+                if task and task.get("status") == "DONE":
+                    try:
+                        engine.on_task_done(task_id)  # уже закрытую человеком задачу второй раз не проведёт
+                        closed += 1
+                    except Exception:
+                        log.exception("sync failed for task %s", task_id)
         marks.append(("задачи", time.monotonic()))
         # Поля бота в карточке сделки: обновляем, только если что-то изменилось.
         for deal in deals:
-            try:
-                fields = engine.crm_fields(deal["id"], deal)
-                if fields and any((deal.get(k) or "") != v for k, v in fields.items()):
-                    crm.update("opportunities", deal["id"], fields)
-            except Exception:
-                log.exception("failed to update status for deal %s", deal["id"])
+            lock.let_waiting_go()
+            with lock:
+                try:
+                    if not (fresh := crm.get("opportunities", deal["id"])):
+                        continue
+                    fields = engine.crm_fields(deal["id"], fresh)
+                    if fields and any((fresh.get(k) or "") != v for k, v in fields.items()):
+                        crm.update("opportunities", deal["id"], fields)
+                except Exception:
+                    log.exception("failed to update status for deal %s", deal["id"])
         marks.append(("поля", time.monotonic()))
         if marks[-1][1] - marks[0][1] > 3:
             log.warning("sync: по частям: %s", ", ".join(f"{name} {t - marks[i][1]:.1f} с" for i, (name, t) in enumerate(marks[1:])))
