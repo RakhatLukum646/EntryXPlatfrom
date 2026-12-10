@@ -22,6 +22,9 @@ import httpx
 CACHE_SECONDS = 5
 SNAPSHOT_SECONDS = 8
 RETRIES_429 = 8
+# Сколько помним, что записи в CRM нет (удалена). Без этого мост спрашивал про задачи удалённых сделок на каждом
+# проходе, упирался в лимит Twenty и ждал по полминуты, держа общий замок.
+MISSING_SECONDS = 3600
 PAGE = 200
 # Что держим в снимке: объект -> фильтр REST. Задачи — только открытые: закрытых со временем тысячи.
 SNAPSHOT = {"opportunities": None, "tasks": "status[neq]:DONE"}
@@ -45,6 +48,7 @@ class Twenty:
         self._cache: dict[str, tuple[float, Any]] = {}
         self._snap: dict[str, tuple[float, dict[str, dict]]] = {}
         self._lock = threading.RLock()
+        self._missing: dict[tuple[str, str], float] = {}
         # Для журнала: сколько запросов ушло в Twenty и сколько из времени съел его лимит (429).
         self.stats = {"requests": 0, "http": 0.0, "limited": 0, "limit_wait": 0.0}
 
@@ -157,12 +161,16 @@ class Twenty:
                 rec = self._snapshot(plural).get(record_id)
                 if rec is not None:
                     return copy.deepcopy(rec)
+            gone = self._missing.get((plural, record_id))
+            if gone is not None and time.monotonic() - gone < MISSING_SECONDS:
+                return {}
             rec = self._unwrap(self._req("GET", f"/rest/{plural}/{record_id}"))
             if plural == "opportunities":
                 self._remember(plural, rec)  # новая сделка, которой ещё нет в снимке
             return rec
         except TwentyError as exc:
             if exc.status_code == 404:
+                self._missing[(plural, record_id)] = time.monotonic()
                 return {}
             raise
 
