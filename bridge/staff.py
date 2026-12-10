@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from core_accounts import ADMIN_ROLE
 
 class StaffChange(BaseModel):
     login: str = Field(min_length=1, max_length=160)
@@ -13,6 +14,7 @@ class StaffChange(BaseModel):
     active: bool = False
     twenty_member_id: UUID | None = None
     issue_password: bool = False
+    email: str | None = Field(default=None, max_length=160)
 
 class Assignment(BaseModel):
     login: str
@@ -41,7 +43,9 @@ def configure_staff(app, auth, engine, crm, process):
     @app.get('/api/admin/staff')
     def people(request:Request):
         admin(request)
-        return {'items':auth.accounts.list(), 'roles':{k:{'name':r['name'],'agent':r['agent']} for k,r in process['roles'].items()}}
+        roles={k:{'name':r['name'],'agent':r['agent']} for k,r in process['roles'].items()}
+        roles[ADMIN_ROLE]={'name':'Администратор (видит все сделки)','agent':None}
+        return {'items':auth.accounts.list(), 'roles':roles}
 
     @app.get('/api/admin/staff/members')
     def members(request:Request):
@@ -51,7 +55,7 @@ def configure_staff(app, auth, engine, crm, process):
     @app.post('/api/admin/staff')
     def save(change:StaffChange,request:Request):
         actor = admin(request)
-        if any(role not in process['roles'] for role in change.roles):
+        if any(role not in process['roles'] and role != ADMIN_ROLE for role in change.roles):
             raise HTTPException(422,'Выберите роли процесса')
         login = change.login.strip().lower()
         if login in auth.users and login not in auth._core_logins:
@@ -61,7 +65,7 @@ def configure_staff(app, auth, engine, crm, process):
             raise HTTPException(422,'Участник CRM не найден')
         try:
             person = auth.accounts.save(login,change.name,change.roles,actor,active=change.active,
-                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password)
+                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password,email=change.email)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
         auth.refresh()

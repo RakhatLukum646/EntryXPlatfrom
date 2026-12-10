@@ -134,6 +134,9 @@ async def require_login(request: Request, call_next):
             return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
         return JSONResponse({"detail": "Войдите в приложение"}, status_code=401)
     agents = auth.agents_of(login)
+    # Адреса для Dify и Twenty из браузера: менять процесс может только админ, читать — каждый только свою роль.
+    if path in INTERNAL and agents is not None and (path in {'/sync','/twenty/webhook'} or request.query_params.get('agent') not in agents):
+        return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
     if auth.users[login].get('service_role') and not agents:
         if not (path.startswith('/api/service/') or path.startswith('/service') or
                 path in {'/app','/','/api/agents','/api/whoami','/api/logout'}):
@@ -159,9 +162,11 @@ async def require_login(request: Request, call_next):
     if agents is not None and agent and not is_service(agent) and agent not in agents:
         return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     request.state.user, request.state.agents = login, agents
-    token=core_identity.set(login if auth.users[login].get('account_id') else None)
+    # Сотрудник видит только назначенное ему; у администратора ограничения по исполнителю нет.
+    employee = bool(auth.users[login].get('account_id')) and agents is not None
+    token=core_identity.set(login if employee else None)
     try:
-        if auth.users[login].get('account_id'):
+        if employee:
             identifiers=dict(request.query_params)
             if request.method=='POST' and request.headers.get('content-type','').startswith('application/json'):
                 try:
@@ -184,6 +189,15 @@ def check_agent(request: Request, agent: str) -> None:
         raise HTTPException(403, "Эта роль вам недоступна")
 
 
+def own_task(request: Request, task_id: str, agent: str) -> tuple:
+    """Открыть и менять можно только задачу своей роли, назначенную этому человеку."""
+    check_agent(request, agent)
+    row = engine.store.task_row(task_id)
+    if not row or not can_see_task(engine, task_id) or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
+        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    return row
+
+
 def _secure(request: Request) -> bool:
     return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
 
@@ -196,16 +210,16 @@ def login_page() -> FileResponse:
 @app.post("/api/login")
 async def login_api(request: Request) -> JSONResponse:
     body = await request.json()
-    ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "")
+    login = str(body.get("login") or "")
     try:
-        ok = auth.check(str(body.get("login") or ""), str(body.get("password") or ""), ip)
+        ok = auth.check(login, str(body.get("password") or ""), auth.client_ip(request))
     except PermissionError as exc:
         raise HTTPException(429, str(exc)) from exc
     if not ok:
         raise HTTPException(401, "Неверный логин или пароль")
     res = JSONResponse({"ok": True, "next": "/app"})
     res.delete_cookie(ROLE_COOKIE, path="/")
-    res.set_cookie(COOKIE, auth.issue(str(body["login"]).strip()), max_age=SESSION_DAYS * 86400, httponly=True,
+    res.set_cookie(COOKIE, auth.issue(auth.find(login)), max_age=SESSION_DAYS * 86400, httponly=True,
                    samesite="lax", secure=_secure(request), path="/")
     return res
 
@@ -529,7 +543,8 @@ def inbox_page() -> FileResponse:
 
 
 @app.get("/api/inbox")
-def inbox_api(agent: str = "manager") -> dict:
+def inbox_api(request: Request, agent: str = "manager") -> dict:
+    check_agent(request, agent)
     return inbox(crm, engine, agent)
 
 
@@ -566,9 +581,10 @@ def app_css() -> FileResponse:
 @app.get("/api/me")
 def me_api(agent: str, request: Request) -> dict:
     """Экраны приложения: мои дела с вариантами ответа, мои проекты, на ком шаг, журнал сделки."""
+    check_agent(request, agent)
     data=appdata.me(views,agent)
     person=auth.users[request.state.user]
-    if person.get('account_id'):data['people']=[person['name']]
+    if person.get('account_id') and request.state.agents is not None:data['people']=[person['name']]
     data['alerts']=[a for a in service_desk.business.alerts() if request.state.agents is None or
                     a.get('owner','').casefold() in {request.state.user.casefold(),person['name'].casefold()}]
     return {**data, 'can_open_today': request.state.agents is None}
@@ -580,7 +596,8 @@ def agents_api(request: Request) -> list[dict]:
 
 
 @app.get("/api/history")
-def history_api(agent: str, conversation_id: str = "", scope: str = "") -> dict:
+def history_api(request: Request, agent: str, conversation_id: str = "", scope: str = "") -> dict:
+    check_agent(request, agent)
     try:
         return webchat.history(agent, conversation_id, scope)
     except KeyError as exc:
@@ -640,7 +657,7 @@ async def chat_api(request: Request) -> StreamingResponse:
                                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     return StreamingResponse(
         webchat.stream(agent, query, body.get("conversation_id") or "", body.get("scope") or "",
-                       access=auth.context_token(request.state.user,agent) if auth.users[request.state.user].get('account_id') else ''),
+                       access=auth.context_token(request.state.user,agent) if request.state.agents is not None and auth.users[request.state.user].get('account_id') else ''),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -659,10 +676,7 @@ async def answer_api(request: Request) -> dict:
     """Ответ из карточки задачи: кнопка, отметки, поля, файлы (base64). Следующая задача создаётся сразу."""
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or not can_see_task(engine,task_id) or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     files = []
     if len(body.get("files") or []) > 20:
         raise HTTPException(400, "Выберите не больше 20 файлов.")
@@ -775,10 +789,7 @@ async def check_api(request: Request) -> dict:
     """Файл выбран в слоте карточки: что это за документ, подходит ли он и что из него подставить в поля."""
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     def supplied():
         items = body.get("files") or [{"name": body.get("name"), "data": body.get("data")}]
         if not isinstance(items, list) or not 1 <= len(items) <= 20:
@@ -830,10 +841,7 @@ async def check_api(request: Request) -> dict:
 async def document_review_api(request: Request) -> dict:
     body = await request.json()
     agent, task_id = body.get("agent") or "", body.get("task_id") or ""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     if (step_of(row) or {}).get("document_review") != "invoice_spec":
         raise HTTPException(400, "На этом шаге сверка документов не предусмотрена.")
     try:
@@ -845,10 +853,7 @@ async def document_review_api(request: Request) -> dict:
 @app.get("/api/carrier-draft")
 def carrier_draft_api(request: Request, agent: str, task_id: str) -> Response:
     """Типовой черновик договора перевозки по данным сделки и реквизитам из файла Руслана (шаг 4/1)."""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     deal = crm.get("opportunities", row[1]) or {}
     shown = {**deal, **engine.suggested(step_of(row) or {}, deal)}
     return Response(carrier.contract(lambda text: fill(text, shown) or ""),
@@ -859,10 +864,7 @@ def carrier_draft_api(request: Request, agent: str, task_id: str) -> Response:
 @app.get("/api/seal")
 def seal_api(request: Request, agent: str, task_id: str, sha: str) -> dict:
     """Карточка ждёт проверку подписи и печати договора (модель отвечает десятки секунд)."""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     return checker.seal(sha)
 
 
@@ -873,9 +875,11 @@ async def docs_api(request: Request) -> dict:
     agent, deal_id, task_id = body.get("agent") or "", body.get("deal_id") or "", body.get("task_id") or ""
     check_agent(request, agent)
     roles = PROCESS["agents"].get(agent, {}).get("roles", [])
-    row = engine.store.task_row(task_id) if task_id else None
-    if task_id and (not row or row[4] not in roles or row[1] != deal_id):
+    row = own_task(request, task_id, agent) if task_id else None
+    if row and row[1] != deal_id:
         raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    if not can_see_deal(engine, deal_id):
+        raise HTTPException(404, "Эта сделка не ваша: в ней нет ваших задач.")
     mine = engine.store.db.execute(
         f"select role from task where deal_id=? and role in ({','.join('?' * len(roles)) or 'null'})", (deal_id, *roles)
     ).fetchone()
@@ -899,10 +903,7 @@ async def pto_api(request: Request) -> dict:
     """Кнопка «…в ПТО» в карточке: отправить файлы сделки в сервис. Результат заберёт опрос."""
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
-    check_agent(request, agent)
-    row = engine.store.task_row(task_id)
-    if not row or row[4] not in PROCESS["agents"].get(agent, {}).get("roles", []):
-        raise HTTPException(404, "Не нашёл эту задачу среди ваших.")
+    row = own_task(request, task_id, agent)
     files = []
     for f in body.get("files") or []:
         try:
@@ -1009,6 +1010,8 @@ def doc_model(deal_id: str, kind: str) -> dict:
 engine.doc_text, engine.doc_model = doc_text, doc_model
 engine.mailer, engine.registry = Mailer.from_env(), Registry.from_env()
 CONTRACT_IN_CONTEXT = 6000
+from password_reset import configure_password_reset
+configure_password_reset(app, auth, lambda: engine.mailer, PUBLIC_URL)
 
 
 def auto_answer(task_id: str, idx: int) -> None:
