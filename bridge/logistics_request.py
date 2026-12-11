@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from core_context import can_see_deal
-from payments import company_key
+from payments import factory_key
 from trucks import REQUEST_STEP, VEHICLES, number
 
 log = logging.getLogger("entryx.logistics_request")
@@ -167,10 +167,10 @@ class LogisticsRequests:
         # Вторым заводом заказа может быть тот, чьих заказов сейчас никто не ждёт: берём заводы всех сделок.
         for d in [mine, *deals, *self.crm.list("opportunities")]:
             if d.get("factory"):
-                factories.setdefault(company_key(d["factory"]), str(d["factory"]))
+                factories.setdefault(factory_key(d["factory"]), str(d["factory"]))
         for d in deals:  # «ТОО Гладиум» и «Гладиум» — один завод: в форме одно название
             if d["factory"]:
-                d["factory"] = factories[company_key(d["factory"])]
+                d["factory"] = factories[factory_key(d["factory"])]
         return {"origin": origin, "others": len(deals) - 1, "factories": list(factories.values()),
                 "deals": sorted(deals, key=lambda d: d["name"]),
                 "vehicles": [{"key": k, "label": v} for k, v in VEHICLES.items()],
@@ -197,7 +197,7 @@ class LogisticsRequests:
         points, used, factories = [], {}, set()
         for index, point in enumerate(draft.get("points") or [], 1):
             factory = str(point.get("factory") or "").strip()
-            key = company_key(factory)
+            key = factory_key(factory)
             if not factory:
                 errors.append(f"Точка погрузки {index}: выберите завод.")
             elif key in factories:
@@ -222,8 +222,8 @@ class LogisticsRequests:
         if not used:
             errors.append("Добавьте в заявку хотя бы один заказ.")
         # Заказ можно грузить на нескольких заводах, но часть его — обязательно у своего поставщика.
-        supplier = {d: company_key(str(waiting[d].get("factory") or "")) for d in used}
-        at_home = {r["deal"] for p in points for r in p["rows"] if company_key(p["factory"]) == supplier[r["deal"]]}
+        supplier = {d: factory_key(str(waiting[d].get("factory") or "")) for d in used}
+        at_home = {r["deal"] for p in points for r in p["rows"] if factory_key(p["factory"]) == supplier[r["deal"]]}
         for point in points:
             for row in point["rows"]:
                 if point["factory"] and row["deal"] not in at_home:

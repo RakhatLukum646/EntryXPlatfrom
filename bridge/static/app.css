@@ -1139,3 +1139,20 @@ a.btn{text-decoration:none;color:var(--ink)}
 .lg-cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .lg-cols ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px}
 @media(max-width:700px){.lg-scheme,.lg-cols{grid-template-columns:minmax(0,1fr)}.lg-arrow{transform:rotate(90deg);justify-self:center}.lg-dialog{padding:18px}}
+/* Узкие телефоны: слова не рвём, место под название берём у ручки, числа и крестика. */
+.lg-name{overflow-wrap:break-word}
+@media(max-width:380px){
+  .lg-row,.lg-stop{gap:4px;padding-right:2px}
+  .lg-grip{width:22px}
+  .lg-qty{width:58px}
+  .lg-of{min-width:0}
+  .lg-x{width:28px}
+  .lg-point-h{gap:6px}
+  .lg-box{padding:12px}
+}
+@media(max-width:380px){
+  .lg-dialog{width:calc(100% - 12px);max-width:none;padding:14px}
+  .lg-dialog h2{font-size:19px}
+  .lg-scheme .lg-card dl{grid-template-columns:minmax(0,1fr);gap:2px}
+  .lg-scheme .lg-card dd{margin:0 0 6px;text-align:left}
+}

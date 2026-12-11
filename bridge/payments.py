@@ -9,6 +9,11 @@ BOUNDARY = re.compile(r'(?im)\b(?:банк|иик|бин|иин|инн|бик|ib
 def company_key(value):
     return ' '.join(LEGAL.sub(' ', re.sub(r'[^а-яa-z0-9]+', ' ', str(value or '').lower().replace('ё', 'е'))).split())
 
+def factory_key(value):
+    """Один завод пишут и «Гладиум», и «Завод Гладиум»."""
+    key = company_key(value)
+    return re.sub(r'^завод ', '', key) or key
+
 def same_company(actual, expected):
     a, e = company_key(actual), company_key(expected)
     return bool(e and re.search(r'(?<!\w)' + re.escape(e) + r'(?!\w)', a))

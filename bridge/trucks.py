@@ -26,7 +26,7 @@ import os
 from datetime import datetime, timezone
 
 from deal_names import short_name
-from payments import company_key
+from payments import factory_key
 
 log = logging.getLogger("entryx.trucks")
 
@@ -205,8 +205,12 @@ class Trucks:
                 continue
             deals = [self.deal(r["deal"]) for r in rows]
             # В сделке записаны почта и адрес её поставщика: другому заводу, где она тоже грузится, они не подходят.
-            known = {**self.store.factory_contact(point["factory"]),
-                     **{k: d[k] for d in deals if self._supplies(point["factory"], d) for k in FACTORY_FIELDS if d.get(k)}}
+            own = [d for d in deals if self._supplies(point["factory"], d)]
+            known = {}
+            # Адрес завода могли сохранить под другим написанием его названия.
+            for name in [*(d.get("factory") for d in own), point["factory"]]:
+                known.update(self.store.factory_contact(name or ""))
+            known.update({k: d[k] for d in own for k in FACTORY_FIELDS if d.get(k)})
             info = {short: saved.get(point["factory"], {}).get(short) or str(known.get(key) or "")
                     for key, short in FACTORY_FIELDS.items()}
             out.append({"factory": point["factory"], "rows": rows, "deals": deals, **info})
@@ -214,7 +218,7 @@ class Trucks:
 
     @staticmethod
     def _supplies(factory: str, deal: dict) -> bool:
-        return not deal.get("factory") or company_key(deal["factory"]) == company_key(factory)
+        return not deal.get("factory") or factory_key(deal["factory"]) == factory_key(factory)
 
     def many(self, truck_id: str | None) -> list[dict]:
         """Заводы заявки, только если их несколько: тогда у каждого свои поля и письма."""
@@ -463,12 +467,12 @@ class Trucks:
     def candidates(self, truck_id: str) -> list[dict]:
         """Заказы того же завода, у которых остались неразложенные двери."""
         truck = self.get(truck_id)
-        factory = company_key(truck["factory"])
+        factory = factory_key(truck["factory"])
         inside = {c["deal_id"] for c in self.cargo(truck_id)}
         out = []
         for deal in self.crm.list("opportunities"):
             home = deal["id"] == truck["home"]
-            if deal["id"] in inside or not (home or (factory and company_key(deal.get("factory") or "") == factory)):
+            if deal["id"] in inside or not (home or (factory and factory_key(deal.get("factory") or "") == factory)):
                 continue
             if not home and deal.get("stage") not in JOINABLE:
                 continue

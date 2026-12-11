@@ -132,6 +132,15 @@ class FormTests(RequestCase):
         self.assertTrue(self.requests.check(self.task(), self.draft())["can_send"])
         self.assertEqual(len(self.rows("3/1", GK2)), 1, "задача заявки на месте")
 
+    def test_factory_spelled_with_and_without_the_word_is_one_factory(self):
+        self.crm.update("opportunities", GK2, {"factory": "Завод Гладиум"})
+        form = self.requests.form(self.task())
+        self.assertEqual([f for f in form["factories"] if "Гладиум" in f], ["Гладиум"])
+        self.assertEqual({d["factory"] for d in form["deals"] if d["id"] in (GK1, GK2)}, {"Гладиум"})
+        self.assertTrue(self.requests.check(self.task(), self.draft())["can_send"])
+        twice = self.draft(points=points(("Гладиум", (GK1, 200)), ("Завод Гладиум", (GK2, 100))))
+        self.assertIn("уже есть в другой точке", " ".join(self.requests.check(self.task(), twice)["errors"]))
+
     def test_form_rules(self):
         cases = [
             ({"vehicle": ""}, "Выберите тип машины"),
