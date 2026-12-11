@@ -191,6 +191,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     docs = []
     reviewer = views.engine.document_reviewer
     for kind in step.get("docs") or []:
+        if kind in ('sales_factory_quotes', 'sales_render', 'sales_design'):
+            docs.extend(map(doc_out, store.docs(deal.get('id') or row[1], kind)))
+            continue
         if kind == "factory_scans" and reviewer:  # комплект из нескольких файлов показываем целиком
             docs.extend(map(doc_out, reviewer.batch(deal.get("id") or row[1])))
             continue
@@ -216,6 +219,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
             shown["positionsCount"] = str(len(positions))
     return {
         "v5": True,
+        "sales_workspace": bool(step.get('sales_workspace')),
         "service": card_service(views.pto, row[0], step, deal),
         "head": step.get("head") or f"Шаг {row[5]}",
         "title": step["title"],
@@ -243,7 +247,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         + [{"label": i["label"], "value": v, "link": bool(i.get("link"))} for i in step.get("info") or []
            if (v := fill(i["value"], shown))] + pto_info(views.pto, step, deal.get("id") or row[1])
         + (unload_summary(store, row[1], shown) if step.get("summary") == "unload" else [])
-        + (loaders_before(row[1], views.crm.list("opportunities")) if step.get("loaders_history") else []),
+        + (loaders_before(row[1], views.crm.list("opportunities")) if step.get("loaders_history") else [])
+        + (__import__('sales_book').book_of(views.engine).info(row[1], row[4]) if step.get('sales_workspace') else []),
         "mail": mail_preview(store, step, whole, row),
         # Готовый текст, который человек копирует и отправляет сам (водителю).
         # Письмо заводу с порядком погрузки собирается из состава фуры.

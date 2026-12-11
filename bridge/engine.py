@@ -790,6 +790,8 @@ class Engine:
 
     # --- entry points --------------------------------------------------------
     def on_deal(self, deal: dict) -> None:
+        from sales_book import book_of
+        book_of(self).poll(deal)
         stage_key = deal.get("stage")
         if stage_key not in STAGES:
             return
@@ -1329,6 +1331,10 @@ class Engine:
             payload["assigneeId"] = member
         if step.get("due_days"):
             payload["dueAt"] = (datetime.now(timezone.utc) + timedelta(days=step["due_days"])).isoformat()
+        if step.get('due_bank_days'):
+            now = datetime.now(BUSINESS_TZ)
+            day = add_bank_days(now.date(), int(step['due_bank_days']))
+            payload['dueAt'] = datetime.combine(day, now.time(), tzinfo=BUSINESS_TZ).isoformat()
         if step.get("due_today"):  # дело дня погрузки: срок — сегодня до 18:00 по Астане
             payload["dueAt"] = datetime.now(BUSINESS_TZ).replace(hour=18, minute=0, second=0, microsecond=0).isoformat()
         if due := self.due_from_field(step, deal):
@@ -1345,7 +1351,9 @@ class Engine:
         return task["id"]
 
     def suggested(self, step: dict, deal: dict) -> dict:
-        """Чем заполнить пустые поля карточки (`autofill: logistics`) из сделки и её документов."""
+        """Чем заполнить пустые поля карточки из сделки и её документов."""
+        if step.get('autofill') == 'sales_customer_contract':
+            return {k: deal[k] for k in ('customerAdvanceDue', 'paymentDays', 'ourCompany') if deal.get(k)}
         if step.get("autofill") == "carrier":
             facts = self.carrier_facts(deal.get("id"))
             if warning := carrier.name_conflict(facts.get("carrierFileName"), deal.get("carrierName")):
@@ -1503,7 +1511,8 @@ class Engine:
         values = {k: str(fields.get(k) if k in fields else field_value(f, deal.get(k)) or suggested.get(k) or "").strip()
                   for k, f in field_defs.items()}
         if opt.get("save") and any(not values[f["key"]] for f in step.get("fields") or [] if f.get("required", True)):
-            raise ValueError("Заполните все поля.")
+            missing = [f['label'] for f in step.get('fields') or [] if f.get('required', True) and not values[f['key']]]
+            raise ValueError('Не заполнено: ' + ', '.join(missing) + '.' if step.get('sales_workspace') else 'Заполните все поля.')
         for key in opt.get("need") or []:  # поле, обязательное только для этой кнопки («Нет» → через сколько дней)
             if key in field_defs and not values.get(key):
                 raise ValueError(f"Заполните поле «{field_defs[key]['label']}».")
@@ -1553,9 +1562,15 @@ class Engine:
         stored = {k: (v == field_defs[k]["choices"][0]) if field_defs[k].get("type") == "bool" else v
                   for k, v in values.items()}
 
+        sales_book = None
+        if step.get('sales_workspace'):
+            from sales_book import book_of
+            sales_book = book_of(self)
+            stored = sales_book.prepare(step, opt, deal, stored, files, task_id, checks, files_dir)
         if step.get("sales_rule"):
             from sales import sales_fields
-            stored = sales_fields(step, opt, deal, stored, datetime.now(BUSINESS_TZ).date())
+            if not (sales_book and step.get('sales_rule') == 'economics'):
+                stored = sales_fields(step, opt, deal, stored, datetime.now(BUSINESS_TZ).date())
 
         if opt.get("save"):
             validate_schedule(deal, stored, self.store.loaded_on(deal_id))
@@ -1590,7 +1605,7 @@ class Engine:
                                          role, files_dir, public_url)
         if "siteChiefName" in stored or "siteChiefPhone" in stored:  # письма и справки читают единый «имя, телефон»
             stored["siteChief"] = ", ".join(x for x in (stored.get("siteChiefName"), stored.get("siteChiefPhone")) if x)
-        if (values and opt.get("save")) or extracted:
+        if ((values or stored) and opt.get("save")) or extracted:
             if stored:
                 self.crm.update("opportunities", deal_id, stored)
             deal = self.trucks.view({**deal, **stored}, step)
@@ -1674,6 +1689,8 @@ class Engine:
             self.store.log(deal_id, "problem", conflict)
         if reason and (key := opt.get("append_reason")) and values.get(key):  # дата — прямо в задачу следующему
             reason = f"{reason.rstrip('. ')}. {field_defs[key]['label']}: {fill('{' + key + '}', deal)}"
+        if sales_book:
+            sales_book.after(step, opt, deal, task_id, saved, files_dir, public_url)
         res = self.apply_option(task_id, idx, reason, "\n\n".join(lines))
         reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
         if registry_link:

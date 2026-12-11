@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Entryx · Сообщения о проблемах</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5f2;color:#181b1e;font:15px Inter,Arial,sans-serif}header,main{max-width:1100px;margin:auto;padding:24px}header{display:flex;justify-content:space-between;align-items:center;gap:20px}a{color:inherit}h1{font-size:28px;margin:12px 0}h2{font-size:19px;line-height:1.4;margin:8px 0 16px}.hint{font-size:13px;color:#737773}.report{padding:24px;border-radius:22px;background:white;margin:16px 0}.context{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:13px;color:#646b62}.tag{font-size:12px;color:#4666bd;margin:14px 0 8px}.answer{display:grid;grid-template-columns:1fr 1fr;gap:24px}.answer b{font-size:13px}.answer p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin:8px 0}.pages{display:flex;justify-content:space-between;align-items:center;gap:12px}button{border:1px solid #d9ddd5;background:white;border-radius:12px;padding:12px 18px;font:inherit;cursor:pointer}button:disabled{opacity:.4;cursor:default}#error{color:#a13722;white-space:pre-wrap}#retry{margin-bottom:12px}@media(max-width:600px){header,main{padding:16px}.answer{grid-template-columns:1fr;gap:12px}.report{padding:20px}h1{font-size:24px}}
+</style></head><body><header><a href="/app">← В приложение</a><a href="/">Трекер</a></header><main>
+<h1>Сообщения о проблемах</h1><p class="hint">Обратная связь сотрудников по шагам процесса. Новые сообщения сверху.</p>
+<div id="error" role="alert" hidden></div><button id="retry" hidden>Повторить загрузку</button><div id="reports" aria-live="polite"></div>
+<div class="pages"><button id="previous" disabled>Назад</button><span id="count"></span><button id="next" disabled>Далее</button></div>
+</main><script>
+(() => {
+const $ = id => document.getElementById(id), limit = 30;
+let offset = 0, total = 0;
+function node(tag, content, cls) { const el = document.createElement(tag); el.textContent = content || ''; if(cls) el.className = cls; return el; }
+async function load() {
+  $('previous').disabled = true; $('next').disabled = true; $('retry').hidden = true; $('error').hidden = true;
+  try {
+    const response = await fetch('/api/step-feedback?limit=' + limit + '&offset=' + offset);
+    if (!response.ok) throw Error(response.status === 403 ? 'Просмотр доступен только администратору.' : response.status === 401 ? 'Войдите в приложение.' : 'Не удалось загрузить сообщения.');
+    const data = await response.json(); total = data.total;
+    $('reports').replaceChildren();
+    if (!total) $('reports').append(node('p', 'Сообщений пока нет.', 'hint'));
+    for (const r of data.items) {
+      const card = node('article', '', 'report'), context = node('div', '', 'context');
+      context.append(node('span', r.employee_name + ' · ' + r.employee_login + ' · ' + r.role_name), node('time', new Date(r.created_at).toLocaleString('ru-RU')));
+      card.append(context, node('p', r.deal_name + ' · ' + r.process + ' · ' + r.stage_label + ' · шаг ' + (r.step_id || r.card), 'tag'), node('h2', r.step_title));
+      const answers = node('div', '', 'answer');
+      for (const [label, value] of [['Что не так?', r.problem], ['Что нужно сделать?', r.expected]]) { const part = node('div'); part.append(node('b', label), node('p', value)); answers.append(part); }
+      card.append(answers); $('reports').append(card);
+    }
+    $('count').textContent = total ? (offset+1) + '–' + Math.min(offset+limit,total) + ' из ' + total : '0 сообщений';
+    $('previous').disabled = offset === 0; $('next').disabled = offset+limit >= total;
+  } catch(e) { $('error').textContent = e.message; $('error').hidden = false; $('retry').hidden = false; }
+}
+$('previous').onclick = () => { offset = Math.max(0,offset-limit); load(); };
+$('next').onclick = () => { offset += limit; load(); };
+$('retry').onclick = load;
+load();
+})();
+</script></body></html>

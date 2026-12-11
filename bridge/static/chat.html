@@ -9,7 +9,7 @@
 <!-- Шрифт как в макете: Inter (в app.css он только назван — без загрузки iPhone показывал системный). -->
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app.css?v=task-actions-3">
 <style>
   /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px — экран «режется», нужен зум-аут. */
   .cin input, .askbar input, .rsn, .fld-r input { font-size: 16px; }
@@ -46,6 +46,20 @@
   .dp-steps .dp-me { margin-left: 4px; font-size: 11px; font-weight: 600; color: var(--blue); text-transform: uppercase; letter-spacing: .04em; }
   .dp-cap { font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--mut); margin: 10px 0 6px; }
   .pr-row.done b { color: var(--mut); }
+  .feedback-sheet { border: 0; border-radius: 24px; padding: 0; width: min(520px, calc(100% - 24px)); max-height: calc(100dvh - 24px); color: var(--ink); background: #fff; box-shadow: 0 20px 80px #0003; }
+  .feedback-sheet::backdrop { background: #16181d66; }
+  .feedback-sheet [hidden] { display: none !important; }
+  .feedback-sheet form { padding: 24px; display: grid; gap: 12px; }
+  .feedback-sheet h2 { font-size: 22px; margin: 0; }
+  .feedback-sheet p { margin: 0; font-size: 13px; color: var(--mut); line-height: 1.5; }
+  .feedback-sheet label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; }
+  .feedback-sheet textarea, .feedback-sheet select { font: inherit; font-size: 16px; font-weight: 400; border: 1px solid var(--line); border-radius: 14px; padding: 12px; width: 100%; min-width: 0; background: #fff; color: var(--ink); }
+  .feedback-sheet textarea { resize: vertical; min-height: 100px; }
+  .feedback-sheet .feedback-actions { display: flex; gap: 10px; margin-top: 4px; }
+  .feedback-sheet .feedback-actions button { flex: 1; justify-content: center; }
+  .feedback-sheet [role=alert] { color: #ad3b27; font-size: 14px; line-height: 1.5; }
+  .feedback-sheet .handle { width: 36px; height: 5px; background: var(--line); border-radius: 5px; margin: 0 auto 4px; }
+  @media(max-width: 600px) { .feedback-sheet { margin: auto auto 0; width: 100%; max-height: calc(100dvh - 16px); border-radius: 24px 24px 0 0; } .feedback-sheet form { padding: 14px 20px max(20px, env(safe-area-inset-bottom)); } }
 </style>
 <link rel="manifest" href="/entryx.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -59,6 +73,18 @@
 </main>
 <div class="toast" id="toast" role="status" hidden></div>
 <input type="file" id="file" multiple hidden aria-hidden="true" tabindex="-1">
+<dialog id="step-feedback-dialog" class="feedback-sheet" aria-labelledby="feedback-title" aria-describedby="feedback-context">
+  <form id="step-feedback-form">
+    <div class="handle" aria-hidden="true"></div><h2 id="feedback-title">Сообщить о проблеме</h2>
+    <p id="feedback-context"></p>
+    <label id="feedback-step-label" hidden>Шаг процесса<select id="feedback-step"></select></label>
+    <label for="feedback-problem">Что не так?<textarea id="feedback-problem" required maxlength="6000" rows="3" placeholder="Опишите проблему на этом шаге"></textarea></label>
+    <label for="feedback-expected">Что нужно сделать?<textarea id="feedback-expected" required maxlength="6000" rows="3" placeholder="Как, по вашему мнению, должен работать этот шаг?"></textarea></label>
+    <p>Сообщение сохранится вместе с вашим именем, сделкой и шагом. Работа по задаче продолжится.</p>
+    <div id="feedback-error" role="alert" hidden></div>
+    <div class="feedback-actions"><button type="button" class="btn" id="feedback-cancel">Отмена</button><button type="submit" class="btn pri" id="feedback-send">Отправить</button></div>
+  </form>
+</dialog>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -79,6 +105,7 @@ const P = {
   today: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>',
   pin: '<path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3H7l3-3z"/>',
   chat: '<path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.2A8 8 0 1 1 20 12z"/>',
+  report: '<path d="m10.3 3.9-8.1 14a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3l-8.1-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/>',
   mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/>',
   sig: '<path d="M3 18h2.5v-3H3zM8 18h2.5v-6H8zM13 18h2.5V9H13zM18 18h2.5V6H18z" fill="currentColor" stroke="none"/>',
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.8 12.4a9.5 9.5 0 0 1 12.4 0"/><path d="M9.2 15.8a4.8 4.8 0 0 1 5.6 0"/>',
@@ -238,7 +265,7 @@ function shown(q) {
 const avatar = (a, i, cls = "cav") => `<span class="${cls}" style="background:${NC[i % NC.length]}" aria-hidden="true">${esc((a.people[0] || a.title || "?")[0])}</span>`;
 function renderTop() {
   const a = meAgent(), i = S.agents.indexOf(a), n = S.me ? S.me.tasks.length : 0;
-  const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.isAdmin?`<a class="pop-i" href="/staff">Сотрудники и назначения</a>`:""}${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}<button class="pop-i" role="menuitem" data-logout="1"><span class="t"><b>Выйти</b><small>${esc(S.who || "")}</small></span></button></div>` : "";
+  const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.isAdmin?`<a class="pop-i" href="/staff">Сотрудники и назначения</a><a class="pop-i" href="/step-feedback">Сообщения о проблемах</a><a class="pop-i" href="/sales/register">Сводная продаж и реестр</a>`:""}${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}<button class="pop-i" role="menuitem" data-logout="1"><span class="t"><b>Выйти</b><small>${esc(S.who || "")}</small></span></button></div>` : "";
   $("top").innerHTML = `<div class="brand"><span class="logo">${ic("spark", 18, 2.2)}</span><div><b>Entryx AI <small class="ver">v1</small></b><span class="sub">Процесс ENTRYX v4 · сделки из CRM, агенты ролей в Dify</span></div></div>
   <div class="top-r"><button class="tbtn" type="button" onclick="location.reload()">${ic("refresh", 16)}Обновить</button>${S.isAdmin?`<a class="tbtn" href="/tasks">${ic("panel", 16)}Задачи</a><a class="tbtn" href="/">${ic("panel", 16)}Трекер проектов</a>`:""}<div class="rel"><button class="rolebtn" data-pop="1" aria-haspopup="true" aria-expanded="${S.pop}">${avatar(a, Math.max(i, 0))}<span><b>${esc(a.people.join(", "))}</b><small>${esc(a.roles.join(", "))}</small></span>${n ? `<span class="badge">${n}</span>` : ""}</button>${pop}</div></div>`;
   document.title = (n ? `(${n}) ` : "") + (a.people.join(", ") || "Entryx") + " · Entryx AI";
@@ -553,6 +580,7 @@ function v5HTML(t) {
   }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
   if (t.truck) h += truckHTML(t, wait);
+  if (t.sales_workspace) h += `<div class="btns"><a class="btn" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">Просчёты, калькулятор и версии</a></div>`;
   if (t.positions) h += posHTML(t, wait);
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
@@ -778,10 +806,65 @@ function messageHTML(m, key) {
 function composerHTML(key, placeholder) {
   return `<div class="comp"><form class="comp-row" data-form="${esc(key)}"><button type="button" class="ib round" data-attach="1" aria-label="Прикрепить документ">${ic("plus", 20)}</button><button type="button" class="ib round" data-voice="${esc(key)}" aria-label="Записать голосовое сообщение" title="Голосовой ввод"${S.busy ? " disabled" : ""}>${ic("mic", 20)}</button><div class="cin"><label class="sr" for="in-${esc(key)}">Сообщение</label><input id="in-${esc(key)}" data-k="${esc(key)}" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(S.draft[key] || "")}"><button class="send" aria-label="Отправить"${S.busy ? " disabled" : ""}>${ic("send", 16, 2.2)}</button></div></form></div>`;
 }
+/* Step feedback lives outside #screen so refreshes preserve form text and focus. */
+const feedback = {tasks: [], agent: '', drafts: {}, pending: false};
+function feedbackUUID() {
+  const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+}
+function feedbackDraft() {
+  return feedback.drafts[feedback.agent + ':' + $('feedback-step').value] ||= {problem: '', expected: '', request: null, body: ''};
+}
+function feedbackFields() {
+  const task = feedback.tasks.find(t => t.id === $('feedback-step').value), draft = feedbackDraft();
+  $('feedback-context').textContent = task ? `${task.deal_full || task.deal} · ${task.stage || ''} · ${task.title}` : '';
+  $('feedback-problem').value = draft.problem; $('feedback-expected').value = draft.expected;
+  $('feedback-error').hidden = true;
+}
+function openStepFeedback() {
+  const p = projectOf(S.pid);
+  feedback.tasks = tasksOf(S.pid).concat((p && p.scheduled || []).filter(t => t.id && !tasksOf(S.pid).some(x => x.id === t.id)).map(t => ({...t, deal: p.name, stage: p.stage})));
+  if (!feedback.tasks.length) { toast('У этой сделки сейчас нет доступного вам шага для сообщения.'); return; }
+  feedback.agent = S.agent;
+  const options = feedback.tasks.map(t => new Option(t.title, t.id));
+  $('feedback-step').replaceChildren(...options);
+  const selected = S.draft['active:' + S.pid];
+  $('feedback-step').value = feedback.tasks.some(t => t.id === selected) ? selected : (feedback.tasks.find(t => t.holds) || feedback.tasks[0]).id;
+  $('feedback-step-label').hidden = feedback.tasks.length < 2;
+  feedbackFields(); $('step-feedback-dialog').showModal();
+}
+$('feedback-step').addEventListener('change', feedbackFields);
+for (const key of ['problem', 'expected']) $('feedback-' + key).addEventListener('input', e => { feedbackDraft()[key] = e.target.value; });
+$('feedback-cancel').addEventListener('click', () => { if (!feedback.pending) $('step-feedback-dialog').close(); });
+$('step-feedback-dialog').addEventListener('cancel', e => { if (feedback.pending) e.preventDefault(); });
+$('step-feedback-form').addEventListener('submit', async e => {
+  e.preventDefault(); e.stopPropagation();
+  if (feedback.pending) return;
+  const draft = feedbackDraft(), problem = $('feedback-problem').value.trim(), expected = $('feedback-expected').value.trim();
+  if (!problem || !expected) { $('feedback-error').textContent = 'Заполните оба поля.'; $('feedback-error').hidden = false; return; }
+  const body = JSON.stringify({task_id: $('feedback-step').value, agent: feedback.agent, problem, expected});
+  if (draft.body !== body) { draft.request = feedbackUUID(); draft.body = body; }
+  feedback.pending = true;
+  ['feedback-send', 'feedback-cancel', 'feedback-step', 'feedback-problem', 'feedback-expected'].forEach(id => { $(id).disabled = true; });
+  $('feedback-send').textContent = 'Отправляю…'; $('feedback-error').hidden = true;
+  try {
+    const response = await fetch('/api/step-feedback', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...JSON.parse(body), request_id: draft.request})});
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(typeof result.detail === 'string' ? result.detail : 'Не удалось сохранить сообщение. Попробуйте ещё раз.');
+    delete feedback.drafts[feedback.agent + ':' + $('feedback-step').value];
+    $('step-feedback-dialog').close(); toast('Сообщение о проблеме сохранено.');
+  } catch (error) { $('feedback-error').textContent = error.message; $('feedback-error').hidden = false; }
+  finally {
+    feedback.pending = false;
+    ['feedback-send', 'feedback-cancel', 'feedback-step', 'feedback-problem', 'feedback-expected'].forEach(id => { $(id).disabled = false; });
+    $('feedback-send').textContent = 'Отправить';
+  }
+});
 function pchatHTML() {
   const p = projectOf(S.pid), now = Date.now();
   const name = p ? p.name : "Сделка";
-  const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div><button class="ib" data-progress="1" aria-label="Ход сделки" title="Ход сделки">${ic("panel", 22, 1.8)}</button><button class="ib" data-go="achat" aria-label="Ассистент">${ic("chat", 22, 1.8)}</button></div>`;
+  const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div><button class="ib" data-progress="1" aria-label="Ход сделки" title="Ход сделки">${ic("panel", 22, 1.8)}</button><button class="ib" data-feedback="1" aria-label="Сообщить о проблеме" title="Сообщить о проблеме">${ic("report", 22, 1.8)}</button></div>`;
   // Закреплённая плашка со списком шагов заменена одной кнопкой (правка Юсупа): по нажатию — к текущему шагу в чате.
   // Ход сделки целиком остаётся за кнопкой в шапке.
   const progOpen = !!S.prog;
@@ -1026,6 +1109,7 @@ document.addEventListener("click", e => {
   const t = e.target.closest("button, a");
   if (!t) { if (S.pop) { S.pop = false; renderTop(); } return; }
   const ds = t.dataset;
+  if (ds.feedback) { openStepFeedback(); return; }
   if (ds.review) {
     t.disabled = true; t.textContent = "Проверяю…";
     (async () => {

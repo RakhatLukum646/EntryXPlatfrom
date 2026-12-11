@@ -1,6 +1,8 @@
 """Sales P1–P7 uses the existing cards and flows into the existing purchasing process."""
 import sys
 import tempfile
+import json
+from decimal import Decimal
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -9,6 +11,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "bridge"), str(Path(__
 from engine import Engine, Store, STAGES, PROCESS, step_of, options_of, BUSINESS_TZ
 from sales import sales_fields
 from test_target_flow import MemoryCRM
+from sales_book import book_of
 
 
 class SalesFlowTests(unittest.TestCase):
@@ -19,6 +22,18 @@ class SalesFlowTests(unittest.TestCase):
         self.store = Store(Path(self.tmp.name) / "bridge.db")
         self.addCleanup(self.store.db.close)
         self.engine = Engine(self.crm, None, self.store)
+        self.addCleanup(self.engine.draft_pool.shutdown, wait=True, cancel_futures=True)
+        self.book = book_of(self.engine)
+        self.store.db.execute('CREATE TABLE IF NOT EXISTS doc_seal(sha TEXT PRIMARY KEY,status TEXT,result TEXT,error TEXT,at TEXT)')
+        class Signatures:
+            seal_client = True
+            def start_seal(checker, name, data, both):
+                from doc_check import sha
+                self.store.db.execute('INSERT OR REPLACE INTO doc_seal VALUES(?,?,?,?,?)',
+                    (sha(data),'done',json.dumps({'supplier_signature':'yes','customer_signature':'yes'}),'','now'))
+                self.store.db.commit()
+            def seal(checker, digest):return {'status':'done','ok':True}
+        self.engine.sales_checker = Signatures()
         self.engine.on_deal(self.crm.get("opportunities", "sale"))
 
     def row(self, screen):
@@ -37,10 +52,29 @@ class SalesFlowTests(unittest.TestCase):
                                 date.today().isoformat() if f.get("type") == "date" else
                                 str(max(f.get("min", 0), 10)) if f.get("type") == "number" else "Тест")
         values.update(fields or {})
+        if screen == 'П1/1':
+            values.update(gisLink='https://2gis.kz/astana/geo/123456', salesContactName='Иван', salesContactPhone='+77000000000')
+        if screen == 'П3/1':
+            for factory in ('Завод А','Завод Б'):
+                self.book.add('sale','quote',{'quote_id':factory,'factory':factory,'lead_days':30,'terms':'Без аванса','status':'received','price':'100000','document':'fixture'})
+        if screen == 'П4/1' and option == 0:
+            quote=self.book.quotes('sale')[0]
+            self.book.add('sale','selection',{'quote_id':quote['quote_id'],'quote_revision':quote['id']})
+            revenue=Decimal((fields or {}).get('salesRevenue','100000'));cost=Decimal((fields or {}).get('salesCost','80000'))
+            self.book.save_version(self.crm.get('opportunities','sale'),[{'name':'Двери','kind':'apartment','quantity':10,
+                'factory_price':str(cost/10),'currency':'KZT','rate':1,'markup':str((revenue/cost-1)*100),'sez':False}],
+                str(__import__('uuid').uuid4()),'manager',Path(self.tmp.name)/'files','http://test',row[0])
         upload = options_of(step)[option].get("upload") or []
         upload = [upload] if isinstance(upload, str) else upload
-        attachments = [(kind + ".txt", b"test document", kind) for kind in upload] if files else []
-        result = self.engine.answer(row[0], option, fields=values, files=attachments, reason=reason,
+        total=(self.book.version('sale') or {}).get('contract','116000')
+        content={'sales_tz':'Техническое задание заказчика. Двери квартирные. Количество 10 шт.',
+                 'sales_factory_spec':'Спецификация № 1. Двери 10 шт. Итого '+total,
+                 'sales_offer':'Коммерческое предложение. Двери 10 шт. Итого '+total,
+                 'sales_spec_draft':'Спецификация № 1. Двери 10 шт. Итого '+total,
+                 'spec':'Спецификация № 1. Двери 10 шт. Итого '+total}
+        contract='Договор поставки № 1\nПоставщик ТОО ENTRYX и Покупатель ТОО Тест. Предмет договора: поставка дверей.\nСумма договора: '+total+' тенге.\nИтого '+total
+        attachments = [(kind + '.txt',content.get(kind,contract).encode('utf-8'),kind) for kind in upload] if files else []
+        result = self.engine.answer(row[0], option, checks=step.get('checks',[]) if option==0 else [], fields=values, files=attachments, reason=reason,
                                     files_dir=Path(self.tmp.name) / "files", public_url="http://test")
         if not result.get("kept"):
             self.engine.on_task_done(row[0])
@@ -143,7 +177,8 @@ class SalesFlowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'КП истекло'):
             self.finish('П6/1')
         self.finish('П6/1', option=2, reason='Обновить цену')
-        self.assertIsNotNone(self.row('П4/1'))
+        self.assertIsNotNone(self.row('П6/1'))
+        self.assertEqual(self.crm.get('opportunities','sale')['stage'], 'SALES_NEGOTIATE')
 
     def test_manager_must_review_contract_and_signed_files_are_required(self):
         self.to_sign()
@@ -166,7 +201,7 @@ class SalesFlowTests(unittest.TestCase):
         out = sales_fields({'sales_rule':'economics'}, {'save':True}, {}, {'salesRevenue':'100','salesCost':'90'}, date.today())
         self.assertFalse(out['salesNeedsMarginApproval'])
         out = sales_fields({'sales_rule':'offer'}, {'save':True}, {}, {'salesOfferDate':'2026-12-04'}, date(2026,12,4))
-        self.assertEqual(out['salesOfferValidUntil'], '2026-12-18')
+        self.assertEqual(out['salesOfferValidUntil'], '2026-12-21')
 
 
 if __name__ == '__main__':

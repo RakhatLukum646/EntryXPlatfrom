@@ -915,6 +915,11 @@ ul.need{margin:6px 0 8px;padding-left:20px;font-size:14px;line-height:1.45}
 .fl small{font-size:11px;color:var(--mut);background:var(--card);border-radius:5px;padding:0 5px}
 .fl.on small{background:#fff}
 .btns .btn{white-space:normal;text-align:center}
+/* Task actions share a full-width size; long labels grow together without clipping. */
+.task>.btns{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:1fr;align-items:stretch}
+.task>.btns>.btn{width:100%;height:100%;min-height:56px;padding:12px 16px;justify-content:center;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
+.task>.cks{margin:12px 0 8px}
+.task>.cks+.doc-list{margin:8px 0 16px}
 .g-card.pre{background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;font-size:14px}
 .g-card.pre p{margin:0;color:var(--mut);white-space:pre-line}
 .pill.act svg{margin-right:4px;vertical-align:-1px}

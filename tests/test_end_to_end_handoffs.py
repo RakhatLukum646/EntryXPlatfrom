@@ -7,11 +7,14 @@ import json
 import unittest
 from datetime import datetime
 from pathlib import Path
+from decimal import Decimal
+from uuid import uuid4
 
 import test_target_flow as flow
 from test_delivery_docs import docx_bytes, TABLE, PACKET, POA
 from delivery_docs import Reviewer
 from engine import BUSINESS_TZ, PROCESS, checks_of, options_of, step_of, upload_kinds
+from sales_book import book_of
 
 
 A, B = "project1", "project2"
@@ -41,6 +44,16 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
             "stage": "SALES_NEW", "ourCompany": "Entryx", "doorsCount": "10",
             "driverName": "Иванов Иван Иванович", "invoiceNumber": "1656"})
         reviewer = case.engine.document_reviewer = Reviewer(case.store, Path(case.temp.name) / "files")
+        book = book_of(case.engine)
+        case.store.db.execute('CREATE TABLE IF NOT EXISTS doc_seal(sha TEXT PRIMARY KEY,status TEXT,result TEXT,error TEXT,at TEXT)')
+        class Signatures:
+            seal_client=True
+            def start_seal(self,name,data,both):
+                from doc_check import sha
+                case.store.db.execute('INSERT OR REPLACE INTO doc_seal VALUES(?,?,?,?,?)',(sha(data),'done',json.dumps({'customer_signature':'yes','supplier_signature':'yes'}),'','now'))
+                case.store.db.commit()
+            def seal(self,digest):return {'status':'done','ok':True}
+        case.engine.sales_checker=Signatures()
         case.engine.doc_text = lambda deal_id, kind: (reviewer.saved(deal_id, kind) or {}).get("text", "")
         doors, deals = {A: "10"}, [A]
         if trucks:
@@ -102,8 +115,19 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
             if screen == "8/1":
                 for item in case.engine.trucks.cargo(step["truck"]):
                     values["ready:" + item["deal_id"]] = values["readyDate"]
+            if screen=='П1/1':
+                values.update(gisLink='https://2gis.kz/astana/geo/123',salesContactName='Иван',salesContactPhone='+77000000000')
+            if screen=='П3/1':
+                for name in ('Завод А','Завод Б'):
+                    book.add(deal_id,'quote',{'quote_id':str(uuid4()),'factory':name,'lead_days':30,'terms':'Без аванса','status':'received','price':'80000','document':'fixture'})
+            if screen=='П4/1':
+                quote=book.quotes(deal_id)[0]
+                book.add(deal_id,'selection',{'quote_id':quote['quote_id'],'quote_revision':quote['id']})
+                book.save_version(case.crm.get('opportunities',deal_id),[{'name':'Двери','kind':'apartment','quantity':10,'factory_price':8000,
+                    'currency':'KZT','markup':str((Decimal('125000')/(Decimal('80000')*Decimal('1.16'))-1)*100),'sez':False}],
+                    str(uuid4()),'fixture',reviewer.files_dir,'http://test',row[0])
             payloads = {
-                "contract": "Договор №1\nСтоимость договора 125 000 тенге.\nТОО «ENTRYX» и заказчик.",
+                "contract": "Договор поставки №1\nПредмет договора: поставка дверей. Стоимость договора 125 000 тенге.\nТОО «ENTRYX» и заказчик.",
                 "spec": "Спецификация №1\n" + TABLE,
                 "spec_final": "Спецификация №1\n" + TABLE,
                 "driver_poa": POA, "customer_poa": POA,
@@ -112,6 +136,9 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
                 "shipment_customer_invoice": "Счёт на оплату №70\nИтого: 125 000",
                 "customer_invoice": "Счёт на аванс №A70\nИтого: 125 000",
             }
+            payloads.update(sales_tz='Техническое задание заказчика: двери, 10 шт.',
+                sales_factory_spec=payloads['spec'],sales_offer='Коммерческое предложение. Итого 125 000 тенге.',
+                sales_contract_draft=payloads['contract'],sales_spec_draft=payloads['spec'],sales_our_signed=payloads['contract'])
             files = [(kind + (".pdf" if kind == "signed_invoices" else ".docx"), docx_bytes(payloads.get(kind, "Документ " + kind)), kind)
                      for kind in upload_kinds(option)]
             if screen == "11/5":
