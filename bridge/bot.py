@@ -859,8 +859,12 @@ class Bot:
             start, end = store.db.execute(
                 "select min(at), max(at) from event where deal_id=? and kind in ('stage','manual')", (o["id"],)).fetchone()
             if start and end and start != end:
-                cycles.append((datetime.fromisoformat(end) - datetime.fromisoformat(start)).days)
-        average = round(sum(cycles) / len(cycles)) if cycles else None
+                cycles.append((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 86400)
+        average = sum(cycles) / len(cycles) if cycles else None
+        short = average is not None and average < 1
+        if average is not None:
+            average = round(average)
+        span = "меньше дня" if short else count(average, 'день', 'дня', 'дней') if cycles else ""
         moves = tasks = problems = docs = 0
         for deal_id, kind, value in store.db.execute("select deal_id, kind, text from event"):
             if deal_id in ctx.deals:
@@ -869,12 +873,12 @@ class Bot:
                 problems += kind == "problem"
         for deal_id in ctx.deals:
             docs += len(store.docs(deal_id))
-        head = (f"Заказ идёт в среднем {count(average, 'день', 'дня', 'дней')} (закрытых заказов — {len(cycles)}). "
+        head = (f"Заказ идёт в среднем {span} (закрытых заказов — {len(cycles)}). "
                 if average is not None else "Закрытых заказов пока нет, средний цикл посчитаю после первого. ")
         head += (f"По вашим проектам Entryx AI поставил {count(tasks, 'задачу', 'задачи', 'задач')} и сам перевёл этапы "
                  f"{count(moves, 'раз', 'раза', 'раз')}.")
         return reply(text(head), {"t": "tiles", "items": [
-            {"v": average if average is not None else "—", "l": "дней цикл"}, {"v": len(closed), "l": "закрыто"},
+            {"v": "<1" if short else average if cycles else "—", "l": "дней цикл"}, {"v": len(closed), "l": "закрыто"},
             {"v": problems, "l": "проблем за всё время"}, {"v": docs, "l": "документов в проектах"}]})
 
     def do_people_load(self, ctx: Context, ask: Ask) -> dict:

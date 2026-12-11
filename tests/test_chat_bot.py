@@ -206,6 +206,17 @@ class AnswerTests(BotCase):
         rows = self.blocks(answer, "orders")[0]["rows"]
         self.assertEqual([(r["name"], r["pill"]) for r in rows], [("ЖК Атлант", "Просрочено")])
 
+    def test_cycle_shorter_than_a_day_is_not_zero(self):
+        for days, expected, tile in ((0.1, "в среднем меньше дня", "<1"), (3, "в среднем 3 дня", 3)):
+            with self.subTest(days):
+                self.store.db.execute("delete from event")
+                for at in (datetime(2026, 12, 1, 9), datetime(2026, 12, 1, 9) + timedelta(days=days)):
+                    self.store.db.execute("insert into event (deal_id, kind, text, at) values (?,?,?,?)",
+                                          ("dostyk00", "stage", "этап", at.isoformat()))
+                answer = self.ask("Аналитика", agent="rukovoditel")
+                self.assertIn(expected, answer["blocks"][0]["text"])
+                self.assertEqual(self.blocks(answer, "tiles")[0]["items"][0]["v"], tile)
+
     def test_money_does_not_invent_missing_sums(self):
         self.crm.data["opportunities"]["severn00"]["customerContractSum"] = ""
         self.assertIn("Сумма договора не вписана в 1 заказе", self.flat(self.ask("На какую сумму заказы?", agent="rukovoditel")))
