@@ -54,6 +54,7 @@ from mailer import Mailer  # noqa: E402
 from registry import Registry  # noqa: E402
 import webchat  # noqa: E402
 import chat_docs  # noqa: E402
+from bot import ERRANDS, Bot  # noqa: E402
 import delivery_docs  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -577,6 +578,11 @@ def chat_page(request: Request):
 
 
 
+@app.get("/bot.js", include_in_schema=False)
+def bot_js() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("static") / "bot.js", media_type="text/javascript")
+
+
 @app.get("/logistics.js", include_in_schema=False)
 def logistics_js() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "logistics.js", media_type="text/javascript")
@@ -592,6 +598,8 @@ def me_api(agent: str, request: Request) -> dict:
     """Экраны приложения: мои дела с вариантами ответа, мои проекты, на ком шаг, журнал сделки."""
     check_agent(request, agent)
     data=appdata.me(views,agent)
+    with lock:
+        data['errands']=assistant.inbox(agent,request.state.user)
     person=auth.users[request.state.user]
     if person.get('account_id') and request.state.agents is not None:data['people']=[person['name']]
     data['alerts']=[a for a in service_desk.business.alerts() if request.state.agents is None or
@@ -607,12 +615,22 @@ def agents_api(request: Request) -> list[dict]:
 @app.get("/api/history")
 def history_api(request: Request, agent: str, conversation_id: str = "", scope: str = "") -> dict:
     check_agent(request, agent)
+    login = request.state.user
+    if conversation_id == "new" and not scope:
+        assistant.clear(agent, login)  # «Новый разговор» — и ответы бота начинаются заново
+    own = assistant.history(agent, login, scope)
     try:
-        return webchat.history(agent, conversation_id, scope)
+        data = webchat.history(agent, conversation_id, scope)
     except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+        # У роли нет ассистента в Dify: ответы бота по правилам всё равно показываем.
+        if agent not in PROCESS["agents"]:
+            raise HTTPException(404, str(exc)) from exc
+        data = {"opening": "", "conversation_id": "", "messages": []}
     except httpx.HTTPError as exc:
-        raise HTTPException(502, f"Dify недоступен: {exc}") from exc
+        if not own:
+            raise HTTPException(502, f"Dify недоступен: {exc}") from exc
+        data = {"opening": "", "conversation_id": "", "messages": []}
+    return {**data, "messages": sorted([*data["messages"], *own], key=lambda m: m.get("at") or 0)}
 
 
 def local_answer(agent: str, query: str) -> Iterator[str]:
@@ -624,31 +642,47 @@ def local_answer(agent: str, query: str) -> Iterator[str]:
     yield webchat.sse({"event": "message_end"})
 
 
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+def widget_response(widget: dict) -> StreamingResponse:
+    def once() -> Iterator[str]:
+        yield webchat.sse({"event": "widget", "widget": widget})
+        yield webchat.sse({"event": "message_end"})
+    return StreamingResponse(once(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+async def rule_answer(agent: str, login: str, query: str, scope: str, only: set | None = None) -> dict | None:
+    """Ответ ассистента по правилам. Сломался — вопрос уходит дальше, как будто правило не подошло."""
+    def run() -> dict | None:
+        with lock:
+            return assistant.answer(agent, login, query, scope, only=only)
+    try:
+        return await run_in_threadpool(run)
+    except Exception:
+        log.exception("bot rules %s: %r", agent, query[:200])
+        return None
+
+
+def with_model_mark(stream: Iterator[str]) -> Iterator[str]:
+    yield webchat.sse({"event": "model"})
+    yield from stream
+
+
 @app.post("/api/chat")
 async def chat_api(request: Request) -> StreamingResponse:
     body = await request.json()
     agent, query = body.get("agent", ""), (body.get("query") or "").strip()
     check_agent(request, agent)
+    login, scope = request.state.user, body.get("scope") or ""
+    free = agent in PROCESS["agents"] and query and not engine.store.pending(agent) and (
+        query == CMD_PROJECTS or not query.startswith(COMMANDS))
+    # Поручения («поставь задачу до пятницы») проверяем раньше разбора полей карточки: иначе дату заберёт карточка.
+    if free and (widget := await rule_answer(agent, login, query, scope, ERRANDS | {"projects"})):
+        return widget_response(widget)
     if agent in PROCESS["agents"] and (query.startswith(COMMANDS) or engine.store.pending(agent)):
-        return StreamingResponse(local_answer(agent, query), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return StreamingResponse(local_answer(agent, query), media_type="text/event-stream", headers=SSE_HEADERS)
     if agent in PROCESS["agents"] and query:
-        # «Какие документы есть», «дай счёт завода» — мост отвечает сам, ссылками на файлы сделки.
-        def documents() -> str | None:
-            with lock:
-                return chat_docs.answer(query, body.get("scope") or "", [d for d in crm.list("opportunities") if can_see_deal(engine,d['id'])],
-                                        engine.store.docs, PUBLIC_URL)
-        try:
-            listed = await run_in_threadpool(documents)
-        except Exception as exc:
-            log.warning("chat docs %s: %s", agent, exc)
-            listed = None
-        if listed:
-            def links() -> Iterator[str]:
-                yield webchat.sse({"event": "message", "answer": listed})
-                yield webchat.sse({"event": "message_end"})
-            return StreamingResponse(links(), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         # «Двери технические, аванс не нужен, 20 дней» — поля открытой карточки: мост записывает их сам.
         def fill() -> str | None:
             with lock:
@@ -662,14 +696,68 @@ async def chat_api(request: Request) -> StreamingResponse:
             def once() -> Iterator[str]:
                 yield webchat.sse({"event": "message", "answer": filled})
                 yield webchat.sse({"event": "message_end"})
-            return StreamingResponse(once(), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+            return StreamingResponse(once(), media_type="text/event-stream", headers=SSE_HEADERS)
+        # Всё, что узнаётся по правилам: статусы, документы, заказы CRM — без модели.
+        if widget := await rule_answer(agent, login, query, scope):
+            return widget_response(widget)
+        # «Скачать счёт по сделке» и другие просьбы о файле, которые правила не узнали.
+        def documents() -> str | None:
+            with lock:
+                return chat_docs.answer(query, scope, [d for d in crm.list("opportunities") if can_see_deal(engine,d['id'])],
+                                        engine.store.docs, PUBLIC_URL)
+        try:
+            listed = await run_in_threadpool(documents)
+        except Exception as exc:
+            log.warning("chat docs %s: %s", agent, exc)
+            listed = None
+        if listed:
+            def links() -> Iterator[str]:
+                yield webchat.sse({"event": "message", "answer": listed})
+                yield webchat.sse({"event": "message_end"})
+            return StreamingResponse(links(), media_type="text/event-stream", headers=SSE_HEADERS)
+        if not webchat.available(agent):
+            widget = assistant.unknown()
+            assistant.remember(agent, login, scope, query, widget)
+            return widget_response(widget)
     return StreamingResponse(
-        webchat.stream(agent, query, body.get("conversation_id") or "", body.get("scope") or "",
-                       access=auth.context_token(request.state.user,agent) if request.state.agents is not None and auth.users[request.state.user].get('account_id') else ''),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        with_model_mark(webchat.stream(agent, query, body.get("conversation_id") or "", scope,
+                        access=auth.context_token(login,agent) if request.state.agents is not None and auth.users[login].get('account_id') else '')),
+        media_type="text/event-stream", headers=SSE_HEADERS,
     )
+
+
+@app.post("/api/bot/reply")
+async def bot_reply(request: Request) -> dict:
+    body = await request.json()
+    check_agent(request, body.get("agent", ""))
+
+    def run() -> dict:
+        with lock:
+            return assistant.reply_errand(body.get("agent", ""), int(body.get("id") or 0), str(body.get("text") or "")[:2000])
+    try:
+        return await run_in_threadpool(run)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/bot/letter")
+async def bot_letter(request: Request) -> dict:
+    """Письмо уходит только по кнопке «Отправить» под черновиком."""
+    body = await request.json()
+    check_agent(request, body.get("agent", ""))
+
+    def run() -> dict:
+        with lock:
+            return assistant.send_letter(request.state.user, int(body.get("id") or 0), str(body.get("email") or "")[:320],
+                                         str(body.get("body") or "")[:8000])
+    try:
+        return await run_in_threadpool(run)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
@@ -1080,6 +1168,7 @@ def status() -> str:
 
 
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))
+assistant = Bot(crm, engine, views)
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
 reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())
 checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env(),

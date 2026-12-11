@@ -4,7 +4,8 @@ import re
 TITLES = {'test': 'EntryX: тестовое уведомление', 'new': 'EntryX: новая задача', 'today': 'EntryX: задача на сегодня',
           'overdue': 'EntryX: задача просрочена', 'escalation': 'EntryX: требуется внимание',
           'held': 'EntryX: сделка ожидает решения', 'problem': 'EntryX: возникла проблема',
-          'soon': 'EntryX: приближается срок', 'info': 'EntryX: обновление по сделке'}
+          'soon': 'EntryX: приближается срок', 'info': 'EntryX: обновление по сделке',
+          'errand': 'EntryX: вам написали'}
 
 
 def short_text(value, limit, byte_limit):
@@ -20,6 +21,8 @@ def short_text(value, limit, byte_limit):
 def notification_content(event, kind):
     text = event.get('text') or ''
     if event.get('kind') == 'task' and text.startswith('Задача для '):
+        text = text.partition(':')[2].strip()
+    if event.get('kind') == 'errand' and text.startswith('Для '):
         text = text.partition(':')[2].strip()
     detail = short_text(text, 220, 240)
     stage = short_text(event.get('stage'), 90, 120)

@@ -9,7 +9,7 @@
 <!-- Шрифт как в макете: Inter (в app.css он только назван — без загрузки iPhone показывал системный). -->
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="/app.css?v=logistics-2">
+<link rel="stylesheet" href="/app.css?v=bot-3">
 <style>
   /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px — экран «режется», нужен зум-аут. */
   .cin input, .askbar input, .rsn, .fld-r input { font-size: 16px; }
@@ -86,6 +86,7 @@
   </form>
 </dialog>
 <script src="/logistics.js?v=2"></script>
+<script src="/bot.js?v=2"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -281,13 +282,14 @@ const saveMarks = m => { const json = JSON.stringify(m); if (store.get(readKey()
 const lastId = p => p.feed.length ? p.feed[p.feed.length - 1].id : 0;
 const unreadG = p => { const g = marks().g; return g ? p.feed.filter(e => e.id > (g[p.id] || 0)).length : 0; };
 // Ответы ассистента, пришедшие, пока человек смотрел другой экран.
-const unreadA = () => marks().a || 0;
+const errandAt = e => new Date(e.at).getTime();
+const unreadA = () => { const m = marks(); return (m.a || 0) + myErrands().filter(e => errandAt(e) > (m.e || 0)).length; };
 function markRead() {
   const m = marks(), was = JSON.stringify(m);
   // Первый заход роли: прошлая история не считается непрочитанной.
   if (!m.g && S.me) m.g = Object.fromEntries(S.me.projects.map(p => [p.id, lastId(p)]));
   if (!document.hidden && S.scr === "grp") { const p = projectOf(S.pid); if (p) (m.g = m.g || {})[p.id] = lastId(p); }
-  if (!document.hidden && S.scr === "achat") m.a = 0;
+  if (!document.hidden && S.scr === "achat") { m.a = 0; m.e = Math.max(m.e || 0, ...myErrands().map(errandAt)); }
   if (JSON.stringify(m) !== was) saveMarks(m);
 }
 function tabbarHTML() {
@@ -297,7 +299,8 @@ function tabbarHTML() {
 function todayHTML() {
   const now = Date.now(), me = S.me;
   if (!me) return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1></div></div><div class="td-list"><div class="td-empty"><b>Загружаю дела…</b></div></div></div>${tabbarHTML()}`;
-  const tasks = me.tasks, n = tasks.length, hotN = tasks.filter(t => t.hot).length;
+  const tasks = me.tasks, errands = openErrands(), n = tasks.length + errands.length, hotN = tasks.filter(t => t.hot).length;
+  const erow = e => `<button class="td-item" data-errand="${e.id}"><span class="dot"></span><span class="td-t"><span class="td-o"><span class="td-pj">${esc(ERRAND_TITLE[e.kind])} · ${esc(e.from)}</span><span class="td-u">${esc(e.due ? "до " + e.due : e.deal)}</span></span><span class="td-a">${esc(e.text)}</span></span>${ic("chev", 20)}</button>`;
   const row = t => `<button class="td-item" data-task="${t.id}"><span class="dot${t.hot ? " red" : ""}"></span><span class="td-t"><span class="td-o"><span class="td-pj"><i style="background:${t.color}"></i>${esc(t.deal)}</span><span class="td-u${t.hot ? " hot" : ""}">${esc(t.in_request && !t.hot ? "В заявке " + t.in_request : t.due)}</span></span><span class="td-a">${t.branch ? "⚠️ " : ""}${esc(t.title)}</span></span>${ic("chev", 20)}</button>`;
   // Оплаченные и отменённые — отдельным разделом «Завершённые» под «Моими проектами» (замечание босса).
   const active = me.projects.filter(p => !p.closed || tasksOf(p.id).length), finished = me.projects.filter(p => p.closed && !tasksOf(p.id).length);
@@ -307,7 +310,7 @@ function todayHTML() {
   empty += "</div>";
   const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}${p.turn && !p.closed ? " · " + esc(p.turn.replace(/^Сейчас шаг[^:]*:\s*/, "")) : ""}</span></span>${badge(tasksOf(p.id).length)}</button>`;
   return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1><span class="td-n">${n ? n + " " + plural(n, "дело", "дела", "дел") + (hotN ? ` · ${hotN} срочно` : "") : "дел нет"}</span></div></div>
-  <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${tasks.map(row).join("") || empty}</div>${autoClosedHTML(me.auto_closed)}<div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
+  <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${errands.map(erow).join("") + tasks.map(row).join("") || empty}</div>${autoClosedHTML(me.auto_closed)}<div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
   <div class="td-ask"><div class="chips">${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
   <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="Спросите про любой проект" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
   ${tabbarHTML()}`;
@@ -342,8 +345,8 @@ function dueHTML(now) {
 }
 function notifHTML() {
   const now = Date.now(), me = S.me;
-  const a = (S.chats.a && S.chats.a.list) || [], la = [...a].reverse().find(m => m.from === "bot" && m.text);
-  const prev = la ? parse(la.text).filter(b => b.t === "p").map(b => b.lines.join(" ")).join(" ").replace(/\*\*/g, "") : "";
+  const a = (S.chats.a && S.chats.a.list) || [], la = [...a].reverse().find(m => m.from === "bot" && (m.text || m.widget));
+  const prev = !la ? "" : la.widget ? botPreview(la.widget) : parse(la.text).filter(b => b.t === "p").map(b => b.lines.join(" ")).join(" ").replace(/\*\*/g, "");
   const projects = me ? me.projects : [], lastAt = p => p.feed.length ? new Date(p.feed[p.feed.length - 1].at).getTime() : 0;
   const grow = p => {
     const ev = p.feed[p.feed.length - 1];
@@ -797,18 +800,24 @@ function liveActions(md, key) {
 function messagesHTML(key) {
   const c = S.chats[key]; if (!c) return "";
   const now = Date.now(); let out = "", prev = null;
-  c.list.forEach((m, i) => {
+  // В ассистенте рядом с перепиской — поручения коллег и ответы на мои, по времени.
+  const errands = key === "a" ? myErrands().map(e => ({errand: e, at: new Date(e.at).getTime()})) : [];
+  let seen = 0;
+  const list = errands.length ? c.list.map(m => ({...m, order: (seen = m.at || seen)})).concat(errands.map(m => ({...m, order: m.at}))).sort((a, b) => a.order - b.order) : c.list;
+  list.forEach(m => {
     if (m.at && (prev === null || ddiff(m.at, prev) !== 0)) out += `<div class="sep">${esc(relDay(m.at, now))}, ${hm(m.at)}</div>`;
     else if (m.at && prev && m.at - prev >= 50 * 60000) out += `<div class="sep">${hm(m.at)}</div>`;
     if (m.at) prev = m.at;
-    out += messageHTML(m, key);
+    out += m.errand ? errandHTML(m.errand) : messageHTML(m, key);
   });
   return out;
 }
 function messageHTML(m, key) {
     const a = m.fresh ? " in" : "";
     if (m.from === "me") return `<div class="m me${a}"><div class="bub">${esc(m.text)}</div></div>`;
+    if (m.widget) return `<div class="m${a}">${botHTML(m.widget)}</div>`;
     let inner = m.text ? `<div class="md">${mdHTML(liveActions(m.text, key))}</div>` : m.pending ? '<div class="typing" aria-label="Агент печатает"><i></i><i></i><i></i></div>' : "";
+    if (m.model && m.text && !m.pending) inner += `<span class="bt-model">Ответ модели, не по правилам бота</span>`;
     if (m.err) inner += `<div class="err">Агент не ответил: ${esc(m.err)}</div><div class="btns"><button class="btn sm" data-retry="${esc(key)}">Повторить</button></div>`;
     return `<div class="m${a}">${inner}</div>`;
 }
@@ -1015,7 +1024,7 @@ async function loadChat(key, conv) {
       const at = m.at ? m.at * 1000 : null;
       if (CMD_RE.test(m.query || "")) continue; // старые ответы кнопками: теперь они в ленте «Сделано»
       if (m.query) list.push({from: "me", text: shown(m.query), at});
-      list.push({from: "bot", text: m.answer, at});
+      list.push(m.widget ? {from: "bot", text: "", widget: m.widget, at} : {from: "bot", text: m.answer, at, model: true});
     }
     c.list = list;
   } catch (e) {
@@ -1036,11 +1045,6 @@ async function send(key, query, label, opt) {
   if (!query || S.busy) return;
   if (!S.chats[key] || !S.chats[key].loaded) await loadChat(key);
   const c = S.chats[key];
-  if (c.noagent && !CMD_RE.test(query) && !waitsReason(key)) {
-    c.list.push({from: "me", text: label || shown(query), at: Date.now(), fresh: true},
-      {from: "bot", text: "Ассистент для этой роли ещё не подключён. Задачи закрываются кнопками в карточках.", at: Date.now(), fresh: true});
-    renderPhone(); return;
-  }
   last = [key, query, label, opt];
   S.busy = true;
   if (opt) S.picked[opt] = label;
@@ -1069,13 +1073,15 @@ async function send(key, query, label, opt) {
         let ev; try { ev = JSON.parse(line.slice(5)); } catch (e) { continue; }
         if (ev.conversation_id && ev.conversation_id !== c.conv) { c.conv = ev.conversation_id; store.set(convKey(key), c.conv); }
         if (ev.event === "message" || ev.event === "agent_message") { bot.text += ev.answer || ""; paint(); }
+        else if (ev.event === "widget") { bot.widget = ev.widget; paint(); }
+        else if (ev.event === "model") bot.model = true;
         else if (ev.event === "message_replace") { bot.text = ev.answer || ""; paint(); }
         else if (ev.event === "error") bot.err = ev.message || "ошибка";
         // Модель не ответила (перегружена и т. п.) — Dify пишет причину в итоге воркфлоу, а не событием error.
         else if (ev.event === "workflow_finished" && ev.data && ev.data.error) bot.err = /high demand|overloaded|503|429/i.test(ev.data.error) ? "модель сейчас перегружена, повторите через минуту" : ev.data.error.slice(0, 300);
       }
     }
-    if (!bot.text && !bot.err) bot.err = "пустой ответ";
+    if (!bot.text && !bot.widget && !bot.err) bot.err = "пустой ответ";
   } catch (e) { bot.err = e.message; }
   // Ответ не прошёл (ошибка или Dify не достучался до моста) — не держим кнопки «принятыми».
   const lost = !!bot.err || /^\s*Мост Entryx недоступен/.test(bot.text);
@@ -1183,6 +1189,9 @@ document.addEventListener("click", e => {
   }
   if (ds.pid) { S.from = S.scr; go("pchat", ds.pid); return; }
   if (ds.ask) { go("achat"); send("a", ds.ask); return; }
+  if (ds.errand) { go("achat"); setTimeout(() => { const el = $("er-" + ds.errand); if (el) el.scrollIntoView({block: "center"}); }, 300); return; }
+  if (ds.reply) { sendErrandReply(+ds.reply); return; }
+  if (ds.letter) { sendLetter(+ds.letter); return; }
   if (ds.more) { S.draft["open:" + ds.more] = !S.draft["open:" + ds.more]; renderPhone(); return; }
   if (ds.fresh) { store.set(convKey("a"), ""); loadChat("a", "new"); return; }
   if (ds.upload) { pickFiles(ds.deal, ds.upload); return; }

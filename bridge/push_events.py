@@ -18,7 +18,7 @@ class EventSource:
                 DROP TRIGGER IF EXISTS entryx_push_after_event;
                 CREATE TRIGGER entryx_push_after_event
                 AFTER INSERT ON event
-                WHEN NEW.kind IN ('task','problem','held') OR
+                WHEN NEW.kind IN ('task','problem','held','errand') OR
                     (NEW.kind='stage' AND (instr(NEW.text,'Отложена')>0 OR instr(NEW.text,'Отменена')>0))
                 BEGIN
                     INSERT INTO push_event_outbox(event_id,created_at,stage)
@@ -45,6 +45,9 @@ class EventSource:
         if kind == 'task':
             owners = {key for key, role in roles.items() if text.startswith(f"Задача для {role['person']}:")}
             return {key: 'new' for key, agent in agents.items() if owners.intersection(agent.get('roles', []))}
+        if kind == 'errand':  # поручение или ответ на него — только тому, кому написали
+            owners = {key for key, role in roles.items() if text.startswith(f"Для {role['person']}:")}
+            return {key: 'errand' for key, agent in agents.items() if owners.intersection(agent.get('roles', []))}
         with self.store.lock:
             involved = {r[0] for r in self.store.db.execute('SELECT DISTINCT role FROM task WHERE deal_id=?', (event['deal_id'],))}
         lead = self.process.get('escalation', {}).get('to', 'zhenya')
