@@ -9,7 +9,7 @@
 <!-- Шрифт как в макете: Inter (в app.css он только назван — без загрузки iPhone показывал системный). -->
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="/app.css?v=mobile-1">
+<link rel="stylesheet" href="/app.css?v=logistics-1">
 <style>
   /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px — экран «режется», нужен зум-аут. */
   .cin input, .askbar input, .rsn, .fld-r input { font-size: 16px; }
@@ -85,6 +85,7 @@
     <div class="feedback-actions"><button type="button" class="btn" id="feedback-cancel">Отмена</button><button type="submit" class="btn pri" id="feedback-send">Отправить</button></div>
   </form>
 </dialog>
+<script src="/logistics.js?v=2"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -297,7 +298,7 @@ function todayHTML() {
   const now = Date.now(), me = S.me;
   if (!me) return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1></div></div><div class="td-list"><div class="td-empty"><b>Загружаю дела…</b></div></div></div>${tabbarHTML()}`;
   const tasks = me.tasks, n = tasks.length, hotN = tasks.filter(t => t.hot).length;
-  const row = t => `<button class="td-item" data-task="${t.id}"><span class="dot${t.hot ? " red" : ""}"></span><span class="td-t"><span class="td-o"><span class="td-pj"><i style="background:${t.color}"></i>${esc(t.deal)}</span><span class="td-u${t.hot ? " hot" : ""}">${esc(t.due)}</span></span><span class="td-a">${t.branch ? "⚠️ " : ""}${esc(t.title)}</span></span>${ic("chev", 20)}</button>`;
+  const row = t => `<button class="td-item" data-task="${t.id}"><span class="dot${t.hot ? " red" : ""}"></span><span class="td-t"><span class="td-o"><span class="td-pj"><i style="background:${t.color}"></i>${esc(t.deal)}</span><span class="td-u${t.hot ? " hot" : ""}">${esc(t.in_request && !t.hot ? "В заявке " + t.in_request : t.due)}</span></span><span class="td-a">${t.branch ? "⚠️ " : ""}${esc(t.title)}</span></span>${ic("chev", 20)}</button>`;
   // Оплаченные и отменённые — отдельным разделом «Завершённые» под «Моими проектами» (замечание босса).
   const active = me.projects.filter(p => !p.closed || tasksOf(p.id).length), finished = me.projects.filter(p => p.closed && !tasksOf(p.id).length);
   let empty = `<div class="td-empty"><b>${active.length ? "На сегодня всё" : "Сделок в работе нет"}</b>`;
@@ -306,7 +307,7 @@ function todayHTML() {
   empty += "</div>";
   const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}${p.turn && !p.closed ? " · " + esc(p.turn.replace(/^Сейчас шаг[^:]*:\s*/, "")) : ""}</span></span>${badge(tasksOf(p.id).length)}</button>`;
   return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1><span class="td-n">${n ? n + " " + plural(n, "дело", "дела", "дел") + (hotN ? ` · ${hotN} срочно` : "") : "дел нет"}</span></div></div>
-  <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${tasks.map(row).join("") || empty}</div><div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
+  <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${tasks.map(row).join("") || empty}</div>${autoClosedHTML(me.auto_closed)}<div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
   <div class="td-ask"><div class="chips">${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
   <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="Спросите про любой проект" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
   ${tabbarHTML()}`;
@@ -565,7 +566,7 @@ async function truckAct(id, action, deal, doors) {
 function trucksHTML(p) {
   if (!p || !(p.trucks || []).length) return "";
   const total = p.trucks.reduce((s, x) => s + (+x.cost || 0), 0);
-  return `<div class="m"><div class="fcard"><b>Фуры этого заказа</b>${total ? `<span class="hint">Доля заказа в доставке: ${total.toLocaleString("ru-RU")} ₸</span>` : ""}${p.trucks.map(x => `<div><span>Фура ${x.no}${x.doors != null ? ` · ${x.doors} дверей` : ""}<br><small>${esc([x.driver, x.number, x.with.length ? "вместе с " + x.with.join(", ") : ""].filter(Boolean).join(" · "))}</small></span><b>${esc(x.status)}</b></div>`).join("")}</div></div>`;
+  return `<div class="m"><div class="fcard"><b>Фуры этого заказа</b>${total ? `<span class="hint">Доля заказа в доставке: ${total.toLocaleString("ru-RU")} ₸</span>` : ""}${p.trucks.map(x => `<div><span>${x.request ? "Заявка " + esc(x.request) : "Фура " + x.no}${x.doors != null ? ` · ${x.doors} дверей` : ""}<br><small>${esc([x.driver, x.number, x.with.length ? "вместе с " + x.with.join(", ") : ""].filter(Boolean).join(" · "))}</small></span><b>${esc(x.status)}</b></div>`).join("")}</div></div>`;
 }
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
@@ -637,6 +638,7 @@ function logHTML(a, moved) {
     : `<div class="bub">${esc(a.label)}${a.reason ? "\n" + esc(a.reason) : ""}</div>`;
   h += `<div class="m me">${mine}</div>`;
   let bot = a.reply ? `<p>${esc(a.reply)}</p>` : "";
+  if (a.request) bot += requestSentHTML(a.request);
   if (a.signers && a.signers.length) bot += sgHTML(a.signers);
   if (a.fields.length) bot += `<div class="fcard">${a.fields.map(f => `<div><span>${esc(f.label)}</span><b>${esc(f.value)}</b></div>`).join("")}</div>`;
   if (a.files.length) bot += `<div class="btns"><a class="btn sm" href="/files/${esc(a.files[0].id)}" target="_blank" rel="noopener">Открыть документ</a></div>`;
@@ -737,6 +739,7 @@ function clickAnswer(t, i) {
 const uploadTask = pid => tasksOf(pid).filter(t => t.v5 && t.opts.some(o => o.upload));
 
 function taskHTML(t) {
+  if (t.request_form) return requestHTML(t);
   if (t.v5) return v5HTML(t);
   const d = S.done[t.id], now = Date.now();
   const pill = d ? `<span class="pill done">${ic("check", 12, 3)}${esc(d.label)} · ${esc(relDay(d.at, now).toLowerCase())}, ${hm(d.at)}</span>`
@@ -1255,7 +1258,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && S.pop) { S
 let swipe = null;
 $("screen").addEventListener("touchstart", e => {
   const t = e.touches[0];
-  swipe = e.touches.length === 1 && !e.target.closest("input, textarea, .chips") ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
+  swipe = e.touches.length === 1 && !e.target.closest("input, textarea, .chips, .lg-grip") ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
 }, {passive: true});
 $("screen").addEventListener("touchend", e => {
   if (!swipe || S.scr === "today") { swipe = null; return; }

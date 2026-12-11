@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from chat_fill import looks_like_question, parse as parse_fields, unread_dates
+from logistics_request import USE_FORM
 from engine import (BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, Engine, TaskUnavailableError, field_value, options_of, step_of,
                     upload_kinds)
 from twenty import Twenty
@@ -235,6 +236,8 @@ class ChatViews:
     def apply(self, agent: str, row: tuple, idx: int, reason: str | None = None) -> str:
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
+        if self.engine.requests.uses_form(row[0]):
+            return f"{USE_FORM} [Открыть карточку]({PUBLIC_URL}/app?agent={agent}#deal={row[1]})\n\n{self.menu(agent)}"
         # `append_reason`: поле необязательное, из чата достаточно причины.
         if opt.get("upload") or (opt.get("save") and not opt.get("append_reason")) or opt.get("all_checks"):
             # Карточка нового вида ждёт файл, поля или отметки: из чата агента их не передать.

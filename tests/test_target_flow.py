@@ -56,6 +56,9 @@ class MemoryCRM:
         self.data[kind][key].update(copy.deepcopy(value))
         return self.get(kind, key)
 
+    def delete(self, kind, key):
+        self.data.get(kind, {}).pop(key, None)
+
     def attach(self, name, data, deal_id):
         self.files.append((name, data, deal_id))
 

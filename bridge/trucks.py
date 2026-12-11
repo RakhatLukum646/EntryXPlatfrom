@@ -10,6 +10,9 @@
 - Дорожка фуры идёт вперёд сама, даже если сделка ещё ждёт вторую фуру на прежнем этапе.
 - Выезжает фура, только когда все её заказы готовы.
 
+Фура может прийти из заявки «ЛГ-NNN» (bridge/logistics_request.py): тип машины и несколько заводов,
+состав готов сразу, задачи «Заполнить фуру» нет, после отправки состав и порядок не меняются.
+
 Пока состав не готов, задачи фуры лежат на сделке, по которой подали заявку.
 Сделки без фур (начатые раньше) идут по-старому.
 """
@@ -22,6 +25,7 @@ import math
 import os
 from datetime import datetime, timezone
 
+from deal_names import short_name
 from payments import company_key
 
 log = logging.getLogger("entryx.trucks")
@@ -37,6 +41,9 @@ DEPARTURE_STAGE = "POGRUZKA"
 TRANSIT_STAGE = "V_PUTI"
 # Когда заказ ещё можно положить в фуру: завод известен, а погрузка не началась.
 JOINABLE = ("SVERKA", "PODPIS", "AVANS_ZAVOD", "IZGOTOVLENIE", "PODGOTOVKA")
+VEHICLES = {"fura": "Фура 20 т, тент", "gazelle": "Газель до 2 т"}
+# Поля завода: когда заводов в заявке несколько, у каждого свои. Поле сделки → ключ в данных заявки.
+FACTORY_FIELDS = {"factoryEmail": "email", "pickupAddress": "address", "factoryContact": "contact"}
 # Что записано в самой фуре и повторяется в сделках (две фуры — два значения через «/»).
 TRUCK_FIELDS = ("carrierName", "driverName", "driverPhone", "truckNumber")
 
@@ -156,6 +163,114 @@ class Trucks:
         foreign = {r["id"] for r in self.rows(deal_id) if r["step"]["truck"] != truck_id}
         return [d for d in docs if d["task_id"] not in foreign]
 
+    def request_no(self, truck_id: str | None) -> str:
+        """Номер заявки «ЛГ-NNN», если фура создана заявкой на несколько заказов."""
+        truck = self.get(truck_id)
+        return truck["data"].get("request", "") if truck else ""
+
+    def label(self, truck: dict) -> str:
+        return f"Заявка {truck['data']['request']}" if truck["data"].get("request") else f"Фура {truck['no']}"
+
+    def request_rows(self, truck_id: str) -> list[dict]:
+        """Заявка так, как её получает Руслан: машина, дата, погрузка и разгрузка по порядку."""
+        data = self.get(truck_id)["data"]
+        cargo = self.cargo(truck_id)
+        names = {c["deal_id"]: self.base_name(self.deal(c["deal_id"])) for c in cargo}
+        loading = "\n".join(
+            f"{i}. {point['factory']} — "
+            + ", ".join(f"{names.get(r['deal'], 'заказ убран')} {r['doors']}" for r in point["rows"])
+            for i, point in enumerate(data["points"], 1))
+        address = {s["deal"]: s["address"] or s["gis"] for s in data["stops"]}
+        unload = "\n".join(f"{i}. {names[c['deal_id']]}, {c['doors']} дв. — {address.get(c['deal_id'], '')}"
+                           for i, c in enumerate(cargo, 1))
+        day = self.get(truck_id)["load_date"]
+        rows = [("Заявка", data["request"]), ("Машина", VEHICLES[data["vehicle"]]),
+                ("Дата погрузки", ".".join(reversed(day.split("-")))), ("Погрузка по заводам", loading),
+                ("Разгрузка по порядку", unload),
+                ("Всего", f"{sum(c['doors'] for c in cargo)} дверей")]
+        return [{"label": label, "value": value, "link": False} for label, value in rows]
+
+    # --- заводы заявки ---------------------------------------------------------
+    def factories(self, truck_id: str | None) -> list[dict]:
+        """Заводы заявки по порядку объезда: название, заказы и то, что про завод уже известно."""
+        truck = self.get(truck_id)
+        if not truck or not truck["data"].get("request"):
+            return []
+        saved = truck["data"].get("factories") or {}
+        inside = {c["deal_id"] for c in self.cargo(truck_id)}
+        out = []
+        for point in truck["data"]["points"]:
+            rows = [r for r in point["rows"] if r["deal"] in inside]
+            if not rows:
+                continue
+            deals = [self.deal(r["deal"]) for r in rows]
+            # В сделке записаны почта и адрес её поставщика: другому заводу, где она тоже грузится, они не подходят.
+            known = {**self.store.factory_contact(point["factory"]),
+                     **{k: d[k] for d in deals if self._supplies(point["factory"], d) for k in FACTORY_FIELDS if d.get(k)}}
+            info = {short: saved.get(point["factory"], {}).get(short) or str(known.get(key) or "")
+                    for key, short in FACTORY_FIELDS.items()}
+            out.append({"factory": point["factory"], "rows": rows, "deals": deals, **info})
+        return out
+
+    @staticmethod
+    def _supplies(factory: str, deal: dict) -> bool:
+        return not deal.get("factory") or company_key(deal["factory"]) == company_key(factory)
+
+    def many(self, truck_id: str | None) -> list[dict]:
+        """Заводы заявки, только если их несколько: тогда у каждого свои поля и письма."""
+        found = self.factories(truck_id)
+        return found if len(found) > 1 else []
+
+    def _record_factories(self, truck_id: str, fields: dict) -> dict[str, dict]:
+        """Почта, адрес и контакт каждого завода из карточки. Возвращает, что записать в сделки."""
+        factories = self.many(truck_id)
+        saved = dict(self.get(truck_id)["data"].get("factories") or {})
+        out: dict[str, dict] = {}
+        for i, factory in enumerate(factories):
+            info = {short: str(fields.get(f"{key}:{i}", factory[short]) or "").strip()
+                    for key, short in FACTORY_FIELDS.items()}
+            saved[factory["factory"]] = info
+            values = {key: info[short] for key, short in FACTORY_FIELDS.items() if info[short]}
+            for row, deal in zip(factory["rows"], factory["deals"]):
+                if self._supplies(factory["factory"], deal):
+                    out.setdefault(row["deal"], {}).update(values)
+            if info["address"] or info["contact"]:
+                from core_context import identity
+                self.store.save_factory_contact(factory["factory"], info["address"], info["contact"],
+                                                identity.get() or "")
+        self._set_data(truck_id, {"factories": saved})
+        return out
+
+    def driver_message(self, truck_id: str) -> str:
+        """Водителю: куда и в каком порядке ехать на погрузку."""
+        lines = ["Здравствуйте! Завтра погрузка на нескольких заводах, на первом нужно быть в 8:00. По порядку:"]
+        for i, f in enumerate(self.factories(truck_id), 1):
+            lines.append(f"{i}. {f['factory']}. Адрес: {f['address'] or 'уточню'}. Встречает: {f['contact'] or 'уточню'}.")
+        return "\n".join(lines)
+
+    def factory_letters(self, truck_id: str) -> list[dict]:
+        """Письмо каждому заводу: только его груз, в том порядке, в котором грузить."""
+        truck = self.get(truck_id)
+        factories = self.factories(truck_id)
+        day = ".".join(reversed(truck["load_date"].split("-")))
+        out, loaded = [], 0
+        for number_, factory in enumerate(factories, 1):
+            stop = f", вы {number_}-я точка погрузки из {len(factories)}" if len(factories) > 1 else ""
+            lines = [f"Здравствуйте! Заявка {truck['data']['request']}, погрузка {day}{stop}.", "Грузить в таком порядке:"]
+            for i, (row, deal) in enumerate(zip(factory["rows"], factory["deals"]), 1):
+                details = [f"заказ {deal['orderNumber']}" if deal.get("orderNumber") else "",
+                           f"счёт №{deal['invoiceNumber']}" if deal.get("invoiceNumber") else "",
+                           f"менеджер {self.manager(deal)}" if self.manager(deal) else "",
+                           f"маркировка «{self.base_name(deal)}»"]
+                place = "В голову" if not loaded else "Затем"
+                loaded += 1
+                lines.append(f"{i}. {place}: {self.base_name(deal)}, {row['doors']} дверей"
+                             f" ({', '.join(d for d in details if d)}).")
+            lines.append(f"{len(factory['rows']) + 1}. Фурнитуру положить после дверей, каждую коробку"
+                         " подписать номером заказа.")
+            out.append({**factory, "text": "\n".join(lines)})
+        return out
+
     # --- задачи фуры -----------------------------------------------------------
     @staticmethod
     def _lists() -> tuple[list[str], list[str]]:
@@ -204,7 +319,8 @@ class Trucks:
         for step in steps:
             if self.is_lane(step):
                 if trucks:
-                    out += [{**step, "truck": t} for t in trucks if not self.has(deal["id"], step["id"], t)]
+                    out += [{**step, "truck": t} for t in trucks if not self.has(deal["id"], step["id"], t)
+                        and not (step["id"] == COMPOSE_STEP and self.request_no(t))]
                 elif step["id"] != COMPOSE_STEP:  # сделка без фур: как раньше
                     out.append(step)
             elif step.get("id") == REQUEST_STEP and (trucks or self.loaded_in(deal["id"])):
@@ -398,6 +514,8 @@ class Trucks:
         """Поднять заказ в порядке выгрузки. Можно, пока письмо с порядком погрузки не ушло заводу."""
         if self.done(truck_id, LETTER_STEP):
             raise ValueError("Порядок погрузки уже отправлен заводу: менять поздно, звоните на завод.")
+        if self.request_no(truck_id):
+            raise ValueError("Заявка уже отправлена: порядок в ней не меняют.")
         cargo = self.cargo(truck_id)
         index = next((i for i, c in enumerate(cargo) if c["deal_id"] == deal_id), 0)
         if not index:
@@ -593,7 +711,7 @@ class Trucks:
                 continue
             mine = next((c for c in self.cargo(truck_id) if c["deal_id"] == deal_id), None)
             others = [self.name(self.deal(c["deal_id"])) for c in self.cargo(truck_id) if c["deal_id"] != deal_id]
-            parts.append(f"Фура {truck['no']}: {mine['doors'] if mine else 0} дв."
+            parts.append(f"{self.label(truck)}: {mine['doors'] if mine else 0} дв."
                          + (f", вместе с {', '.join(others)}" if others else ""))
         try:
             self.crm.update("opportunities", deal_id, {"tripInfo": "; ".join(parts)})
@@ -604,11 +722,15 @@ class Trucks:
         truck = self.get(truck_id)
         names = ", ".join(self.name(self.deal(c["deal_id"])) for c in self.cargo(truck_id))
         for deal_id in self.holders(truck_id):
-            self.store.log(deal_id, "group", f"В группу: Фура {truck['no']} ({names}): {what}.")
+            self.store.log(deal_id, "group", f"В группу: {self.label(truck)} ({names}): {what}.")
 
     def record(self, deal_id: str, step: dict, stored: dict, fields: dict) -> dict[str, dict]:
         """Ответ на шаг фуры: общее — в фуру, даты разгрузки — по заказам. Возвращает, что записать в сделки."""
         truck_id = step["truck"]
+        per_factory: dict[str, dict] = {}
+        if self.many(truck_id) and set(stored) & set(FACTORY_FIELDS):
+            per_factory = self._record_factories(truck_id, fields)
+            stored = {k: v for k, v in stored.items() if k not in FACTORY_FIELDS}
         changes = {k: stored[k] for k in (*TRUCK_FIELDS, "transportCost", "borderDate") if k in stored}
         ready = {}
         if "readyDate" in stored:
@@ -634,12 +756,17 @@ class Trucks:
         out = {}
         for target in self.holders(truck_id):
             rest = {k: v for k, v in stored.items() if k not in ("transportCost", "readyDate", *TRUCK_FIELDS)}
-            out[target] = {**rest, **(self.deal_values(target) if composed else {})}
+            out[target] = {**rest, **per_factory.get(target, {}), **(self.deal_values(target) if composed else {})}
         return out
 
     # --- что показывают карточки -------------------------------------------------
     @staticmethod
     def name(deal: dict) -> str:
+        return short_name(deal.get("name"))
+
+    @staticmethod
+    def base_name(deal: dict) -> str:
+        """Без пометки части: в карточке заявки рядом и так стоит число дверей."""
         return (deal.get("name") or "Сделка").split(" · ")[0].strip()
 
     def manager(self, deal: dict) -> str:
@@ -675,6 +802,13 @@ class Trucks:
             out["doorsCount"] = str(total)
         if len(cargo) == 1 and (part := self._part(deals[0], cargo[0]["doors"])):
             out["cargoDescription"] = part
+        if data.get("request"):
+            out["truckCount"] = VEHICLES[data["vehicle"]]
+        if factories := self.many(truck["id"]):
+            out["factory"] = " → ".join(f["factory"] for f in factories)
+            out["pickupAddress"] = " → ".join(f["address"] or f["factory"] for f in factories)
+            out["factoryContact"] = "; ".join(f"{f['contact']} ({f['factory']})" for f in factories if f["contact"])
+            out["factoryEmail"] = ", ".join(f["email"] for f in factories if f["email"])
         if len(deals) > 1:
             out["name"] = self.title(truck["id"])
             # Груз — то, что едет в этой фуре, а не весь заказ.
@@ -697,6 +831,8 @@ class Trucks:
         truck = self.get((step or {}).get("truck"))
         if not truck:
             return []
+        if truck["data"].get("request"):
+            return self.request_rows(truck["id"])
         cargo = self.cargo(truck["id"])
         rows = [("Фура", f"№{truck['no']}" + (f", погрузка {truck['load_date']}" if truck["load_date"] else ""))]
         if cargo and step.get("id") != COMPOSE_STEP:
@@ -707,6 +843,9 @@ class Trucks:
     def letter(self, truck_id: str) -> str:
         """Письмо заводу: порядок погрузки обратен порядку выгрузки, фурнитура — в хвост."""
         truck = self.get(truck_id)
+        if truck["data"].get("request"):
+            return "\n\n".join(f"— Письмо на завод {f['factory']} —\n{f['text']}"
+                                for f in self.factory_letters(truck_id))
         lines = [f"Здравствуйте! Фура {truck['no']}, погрузка {truck['load_date'] or 'уточним'}.",
                  "Грузить в таком порядке:"]
         loading = list(reversed(self.cargo(truck_id)))
@@ -733,9 +872,13 @@ class Trucks:
             return fields
         others = [c for c in self.cargo(step["truck"])
                   if c["deal_id"] != deal.get("id") and c["deal_id"] in self.holders(step["truck"])]
+        factories = self.many(step["truck"])
         out = []
         for f in fields:
-            if f["key"] == "transportCost":
+            if factories and f["key"] in FACTORY_FIELDS:
+                out += [{**f, "key": f"{f['key']}:{i}", "required": False, "label": f"{f['label']} · {x['factory']}",
+                         "value": x[FACTORY_FIELDS[f["key"]]]} for i, x in enumerate(factories)]
+            elif f["key"] == "transportCost":
                 out.append({**f, "label": "Стоимость всей фуры, ₸", "value": self.get(step["truck"])["data"].get("transportCost", "")})
             elif f["key"] == "readyDate" and others:
                 out.append({**f, "label": f"Доставка на объект «{self.name(deal)}»"})
@@ -748,7 +891,8 @@ class Trucks:
     def card(self, step: dict) -> dict | None:
         """Блок «Состав фуры» на карточке: заполнить состав или поменять порядок выгрузки."""
         truck = self.get((step or {}).get("truck"))
-        if not truck or step.get("branch") or step.get("id") not in (COMPOSE_STEP, MACHINE_STEP, LETTER_STEP):
+        if not truck or truck["data"].get("request") or step.get("branch") \
+                or step.get("id") not in (COMPOSE_STEP, MACHINE_STEP, LETTER_STEP):
             return None
         items = []
         for item in self.cargo(truck["id"]):
@@ -779,6 +923,8 @@ class Trucks:
             return "Погрузка"
         if self.done(truck_id, MACHINE_STEP):
             return "Машина найдена"
+        if truck["data"].get("request"):
+            return "Отправлена"
         return "Состав заполнен" if truck["composed"] else "Ищем машину"
 
     def summary(self, deal_id: str) -> list[dict]:
@@ -789,7 +935,8 @@ class Trucks:
             cargo = self.cargo(truck_id)
             mine = next((c for c in cargo if c["deal_id"] == deal_id), None)
             share = self.shares(truck_id).get(deal_id) if truck["composed"] else None
-            out.append({"no": truck["no"], "doors": mine["doors"] if mine else None,
+            out.append({"no": truck["no"], "request": truck["data"].get("request", ""),
+                        "doors": mine["doors"] if mine else None,
                         "status": self.status(deal_id, truck_id),
                         "driver": truck["data"].get("driverName", ""), "number": truck["data"].get("truckNumber", ""),
                         "with": [self.name(self.deal(c["deal_id"])) for c in cargo if c["deal_id"] != deal_id],

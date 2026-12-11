@@ -45,6 +45,7 @@ from inbox import hot_count, inbox  # noqa: E402
 from tracker import all_tasks, tracker  # noqa: E402
 from twenty import Twenty  # noqa: E402
 import appdata  # noqa: E402
+from logistics_request import USE_FORM  # noqa: E402
 import carrier  # noqa: E402
 from pto import Client, Pto  # noqa: E402
 import doc_reader  # noqa: E402
@@ -576,6 +577,11 @@ def chat_page(request: Request):
 
 
 
+@app.get("/logistics.js", include_in_schema=False)
+def logistics_js() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("static") / "logistics.js", media_type="text/javascript")
+
+
 @app.get("/app.css", include_in_schema=False)
 def app_css() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "app.css", media_type="text/css")
@@ -705,6 +711,8 @@ async def answer_api(request: Request) -> dict:
                     if kind not in ('sales_render', 'sales_design'):
                         book_of(engine).read(name, data)  # OCR/model work before the shared workflow lock.
         with lock:
+            if engine.requests.uses_form(task_id):
+                raise ValueError(USE_FORM)
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
                                 files, body.get("reason"), FILES_DIR, PUBLIC_URL)
@@ -760,6 +768,50 @@ async def truck_api(request: Request) -> dict:
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True}
+
+
+def request_task(request: Request, task_id: str, agent: str) -> tuple:
+    row = own_task(request, task_id, agent)
+    if (step_of(row) or {}).get("id") != "3/1":
+        raise HTTPException(400, "Заявку собирают из задачи «Отправить заявку на логистику».")
+    return row
+
+
+async def locked(work) -> dict:
+    def run() -> dict:
+        with lock:
+            return work()
+
+    try:
+        return await run_in_threadpool(run)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/logistics-request")
+async def logistics_request_form(request: Request, task_id: str, agent: str) -> dict:
+    """Новая заявка на машину: текущий заказ, заводы и заказы, которые ждут логистику."""
+    request_task(request, task_id, agent)
+    return await locked(lambda: engine.requests.form(task_id))
+
+
+@app.post("/api/logistics-request/{action}")
+async def logistics_request_api(action: str, request: Request) -> dict:
+    """check — итог, порядок разгрузки и что мешает отправить; send — «Отправить Руслану»;
+    ask-gis — попросить менеджера сделки добавить ссылку 2ГИС."""
+    if action not in ("check", "send", "ask-gis"):
+        raise HTTPException(404, "Неизвестное действие.")
+    body = await request.json()
+    task_id, agent = body.get("task_id") or "", body.get("agent") or ""
+    request_task(request, task_id, agent)
+    if action == "ask-gis":
+        return await locked(lambda: engine.requests.ask_gis(task_id, str(body.get("deal") or "")))
+    draft = body.get("draft")
+    if not isinstance(draft, dict):
+        raise HTTPException(400, "Нет данных заявки.")
+    if action == "check":
+        return await locked(lambda: engine.requests.check(task_id, draft))
+    return await locked(lambda: engine.requests.send(task_id, draft, agent, FILES_DIR, PUBLIC_URL))
 
 
 def card_deal(row: tuple) -> dict:

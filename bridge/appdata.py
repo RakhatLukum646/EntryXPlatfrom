@@ -15,17 +15,13 @@ from engine import (BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_va
                     options_of, step_of)
 from pto import card_service, launch_link
 from core_context import task_person
+from deal_names import short_name
 
 COLORS = ["#2457D6", "#7C3AED", "#0E7490", "#15803D", "#B45309", "#BE185D", "#4338CA", "#16181D"]
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
 # Служебные строки, которые мост дописывает в задачу для CRM: в приложении они лишние (там есть кнопки).
 NOISE = re.compile(
     r"^\s*(\*\*Варианты ответа:\*\*.*|Ответ — кнопкой.*|\*\*Откуда задача:\*\*.*|\*\*Подготовил бот.*|Роль: .*|Этап: .*)$", re.M)
-
-
-def short_name(name: str) -> str:
-    """«ЖК Атлант · ENX-152» → «ЖК Атлант»."""
-    return (name or "Сделка").split(" · ")[0].strip()
 
 
 def letter_of(name: str) -> str:
@@ -219,6 +215,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
             shown["positionsCount"] = str(len(positions))
     return {
         "v5": True,
+        # Задачу заявки на логистику закрывают формой: машина, точки погрузки, порядок разгрузки.
+        "request_form": views.engine.requests.uses_form(row[0]),
         "sales_workspace": bool(step.get('sales_workspace')),
         "service": card_service(views.pto, row[0], step, deal),
         "head": step.get("head") or f"Шаг {row[5]}",
@@ -255,6 +253,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         # Готовый текст, который человек копирует и отправляет сам (водителю).
         # Письмо заводу с порядком погрузки собирается из состава фуры.
         "message": trucks.letter(step["truck"]) if step.get("id") == "5/1" and trucks.get(step.get("truck"))
+        else trucks.driver_message(step["truck"]) if step.get("id") == "5/2" and trucks.many(step.get("truck"))
         else fill(step.get("message") or "", shown) or "",
         "message_label": "Письмо заводу — скопируйте и отправьте" if step.get("id") == "5/1" and step.get("truck")
         else step.get("message_label") or "",
@@ -315,6 +314,9 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
             "fields": [{"label": f["label"], "value": fill("{" + f["key"] + "}", a["data"].get("fields", {})) or ""}
                        for f in step.get("fields") or [] if a["data"].get("fields", {}).get(f["key"])],
             "reason": a["data"].get("reason") or "", "checks": a["data"].get("checks") or [],
+            # Экран «Отправлено» — только в той сделке, из которой отправляли.
+            "request": views.engine.requests.result(a["data"]["truck"])
+            if a["data"].get("truck") and not a["data"].get("auto") else None,
             "kept": bool(a["data"].get("kept")),
             # Что этот ответ написал в группу проекта — показываем и в чате сделки (замечание босса).
             "posted": a["data"].get("posted") or [],
@@ -468,6 +470,22 @@ def without_title(body: str, title: str) -> str:
     return rest.lstrip(". \n")
 
 
+def auto_closed(views: ChatViews, roles: list[str], deals: dict) -> list[dict]:
+    """«Закрыто автоматически» на «Сегодня»: задачи, которые сегодня закрыла чужая заявка на логистику."""
+    from core_context import can_see_deal
+    today = datetime.now(BUSINESS_TZ).date()
+    marks = ",".join("?" * len(roles)) or "null"
+    out = []
+    for deal_id, at, data, spec in views.engine.store.db.execute(
+            f"select a.deal_id, a.at, a.data, t.spec from answer a join task t on t.id=a.task_id"
+            f" where a.role in ({marks}) order by a.at", tuple(roles)).fetchall():
+        if (json.loads(data or "{}").get("auto") and deal_id in deals and can_see_deal(views.engine, deal_id)
+                and datetime.fromisoformat(at).astimezone(BUSINESS_TZ).date() == today):
+            out.append({"deal_id": deal_id, "deal": short_name(deals[deal_id].get("name")),
+                        "title": json.loads(spec or "{}").get("title") or ""})
+    return sorted(out, key=lambda x: x["deal"])
+
+
 def me(views: ChatViews, agent: str) -> dict:
     roles = views.roles(agent)
     deals = {d["id"]: d for d in views.crm.list("opportunities")}
@@ -489,6 +507,7 @@ def me(views: ChatViews, agent: str) -> dict:
             "title": title, "body": body[:2500], "card": row[5], "person": task_person(views.engine,row[0],row[4]),
             "stage": STAGES[row[2]]["label"] if row[2] in STAGES else row[2],
             "due": lab, "due_date": day_month(task.get("dueAt")), "hot": hot, "holds": holds,
+            "in_request": ((views.engine.trucks.get(step.get("truck")) or {}).get("data") or {}).get("request", ""),
             "branch": bool(step.get("branch")), "options": options(row, title), "by_bot": "Подготовил бот" in raw,
             "draft": f"{CMD_DRAFT} {title[:50]} [{row[0][:8]}]",
             **(card_of(views, step, deal, row) if step.get("title") else {}),
@@ -539,6 +558,6 @@ def me(views: ChatViews, agent: str) -> dict:
         "people": [PROCESS["roles"][r]["person"] for r in roles],
         "roles": [PROCESS["roles"][r]["name"] for r in roles],
         "phases": [p["name"] for p in PROCESS.get("phases", [])],
-        "tasks": tasks, "projects": projects,
+        "tasks": tasks, "projects": projects, "auto_closed": auto_closed(views, roles, deals),
         "members": len({r["person"] for r in PROCESS["roles"].values()}),
     }

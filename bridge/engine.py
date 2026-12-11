@@ -24,6 +24,9 @@ import yaml
 import carrier
 import doc_check
 import logistics
+from deal_names import short_name
+from deal_split import DealParts
+from logistics_request import LogisticsRequests
 from trucks import COMPOSE_STEP, DEPARTURE_STAGE, REQUEST_STEP, Trucks
 from twenty import Twenty
 
@@ -196,7 +199,8 @@ def overdue_days(deal: dict) -> str:
 
 
 def payment_rest(deal: dict) -> str:
-    """Сколько заказчик должен за поставку: счёт после отгрузки минус оплаченный аванс и частичные оплаты."""
+    """Сколько заказчик должен за поставку: счёт после отгрузки минус оплаченный аванс и частичные оплаты.
+    У разделённого заказа из аванса вычитаем то, что уже зачтено в счетах других частей (`advanceCredited`)."""
     def num(key):
         try:
             return Decimal(str(deal.get(key) or "0").replace(" ", "").replace("\u00a0", "").replace(",", "."))
@@ -206,7 +210,7 @@ def payment_rest(deal: dict) -> str:
         return ""
     rest = num("shipmentCustomerInvoiceSum") - num("customerPaidSum")
     if deal.get("customerAdvancePaid"):
-        rest -= num("customerAdvanceSum")
+        rest -= max(num("customerAdvanceSum") - num("advanceCredited"), Decimal(0))
     return str(int(rest) if rest == rest.to_integral_value() else rest) if rest > 0 else ""
 
 
@@ -217,7 +221,7 @@ def fill(text: str, deal: dict) -> str | None:
     `{поле|текст}` — если поле пустое, подставить текст (тогда None не будет).
     """
     ours = str(deal.get("ourCompany") or "").strip()
-    values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal),
+    values = {"deal": short_name(deal.get("name")), "deliveryDate": delivery_date(deal),
               "managerName": deal.get("managerName"),  # имя менеджера этого заказа: подставляет тот, кто показывает текст
               "paymentRest": payment_rest(deal), "overdueDays": overdue_days(deal),
               "contractPaymentDue": deal.get("contractPaymentDue") or deal.get("paymentDue"),
@@ -680,6 +684,8 @@ class Engine:
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
         self.trucks = Trucks(self)  # фуры: несколько заказов в машине, большой заказ — в нескольких
+        self.requests = LogisticsRequests(self)  # заявка «ЛГ-NNN»: одна машина, несколько заказов и заводов
+        self.parts = DealParts(self)  # частичная отгрузка: «N из M» и остаток
         self.draft_pool = ThreadPoolExecutor(max_workers=len(PROCESS["roles"]))
         self.default_member = os.getenv("TWENTY_DEFAULT_MEMBER_ID") or None
         if not self.default_member:
@@ -790,12 +796,17 @@ class Engine:
 
     # --- entry points --------------------------------------------------------
     def on_deal(self, deal: dict) -> None:
+        if self.parts.pending(deal["id"]):
+            return  # копия сделки, которую деление ещё не записало
+        if self.parts.complete(deal["id"]):  # деление оборвалось на полпути — доделали
+            deal = self.crm.get("opportunities", deal["id"])
         from sales_book import book_of
         book_of(self).poll(deal)
         stage_key = deal.get("stage")
         if stage_key not in STAGES:
             return
         if not STAGES[stage_key].get("service"):
+            self.requests.finish(deal["id"])  # отправка заявки оборвалась на полпути — доделываем
             self.refresh_due(deal)
             self.drop_stale(deal, stage_key)
         if not STAGES[stage_key].get("service") and stage_key != "OPLACHENO":
@@ -1305,7 +1316,7 @@ class Engine:
             draft = Agents._template(step, {**self.trucks.view(deal, step), **({"managerName": person_name} if by_name else {})})
         hidden = bool(truck) and self.trucks.shared(step) and self.trucks.holders(truck["id"])[:1] != [deal["id"]]
         if truck:
-            extra += f"**Фура {truck['no']}:** {self.trucks.title(truck['id'])}.\n\n"
+            extra += f"**{self.trucks.label(truck)}:** {self.trucks.title(truck['id'])}.\n\n"
         opts = options_of(step)
         if len(opts) > 1:
             extra += "**Варианты ответа:** " + " / ".join(o["label"] for o in opts) + "\n\n"
@@ -1612,12 +1623,15 @@ class Engine:
             for other_id, changes in others.items():
                 if changes:
                     self.crm.update("opportunities", other_id, changes)
+        if stored.get("shipmentCustomerInvoiceSum") or extracted.get("shipmentCustomerInvoiceSum"):
+            self.parts.credit_advance(deal_id)
+            deal = {**deal, "advanceCredited": self.crm.get("opportunities", deal_id).get("advanceCredited")}
         if step.get("id") == REQUEST_STEP and opt.get("save"):
             count = int(float(values.get("trucksPlanned") or 1))
             if not 1 <= count <= 20:
                 raise ValueError("Укажите, сколько фур нужно: от 1 до 20.")
             self.trucks.request(self.crm.get("opportunities", deal_id), count)
-        if step.get('id')=='5/2' and opt.get('save'):
+        if step.get('id')=='5/2' and opt.get('save') and not self.trucks.many(step.get('truck')):
             from core_context import identity
             self.store.save_factory_contact(deal.get('factory'),deal.get('pickupAddress'),deal.get('factoryContact'),identity.get() or role)
         self.store.set_draft(task_id, None)
@@ -1639,9 +1653,18 @@ class Engine:
             values_ = {**deal, "person": person}
             paths = [p for kind in mail.get("attach") or []
                      for p in [self.doc_path(deal_id, kind, files_dir, step.get("truck"))] if p]
-            self.mailer.send(str(deal.get(mail.get("to")) or ""), fill(mail.get("subject") or "", values_) or "",
-                             fill(mail.get("body") or "", values_) or "", paths)
-            self.store.log(deal_id, "mail", f"Письмо «{fill(mail.get('subject') or '', values_)}» → {deal.get(mail.get('to'))}")
+            letters = [values_]
+            if mail.get("to") == "factoryEmail" and (factories := self.trucks.many(step.get("truck"))):
+                # Заводов несколько: каждому своё письмо про его заказы. Адреса проверяем до первой отправки.
+                if empty := [f["factory"] for f in factories if not f["email"]]:
+                    raise ValueError("Впишите почту завода: " + ", ".join(empty) + ".")
+                letters = [{**values_, "factoryEmail": f["email"],
+                            "name": " + ".join(self.trucks.base_name(d) for d in f["deals"])} for f in factories]
+            for letter_values in letters:
+                to = str(letter_values.get(mail.get("to")) or "")
+                subject = fill(mail.get("subject") or "", letter_values) or ""
+                self.mailer.send(to, subject, fill(mail.get("body") or "", letter_values) or "", paths)
+                self.store.log(deal_id, "mail", f"Письмо «{subject}» → {to}")
         mail_note = ""
         if letter := opt.get("comment_mail"):
             mail_note = self.send_comments(letter, deal, deal_id, person, reason or "", files_dir)

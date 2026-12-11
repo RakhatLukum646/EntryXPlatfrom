@@ -122,6 +122,7 @@ fields:
   launchRemindOn: "Напомнить заводу о запуске"
   registryLink: "Реестр платежей"
   tripInfo: "Фуры"
+  advanceCredited: "Аванс зачтён в другой части заказа, ₸"
   trucksPlanned: "Сколько фур"
 
   brigadeName: "Бригада"
@@ -236,7 +237,7 @@ phases:
   - {name: "Закрытие", stages: [NAKLADNYE, OZHIDAET_OPLATU, OPLACHENO]}
 
 # Суммы: в текстах бота и карточках — «2 400 000», в сделке хранится число.
-money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum, customerContractSum, customerContractPrice, shipmentCustomerInvoiceSum, waybillSum, customerPaidSum, paymentRest]
+money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum, customerContractSum, customerContractPrice, shipmentCustomerInvoiceSum, waybillSum, customerPaidSum, paymentRest, advanceCredited]
 
 # Дорога от завода до объекта, дней (эталон ЖК «Атлант»: отгрузка 16-го, приёмка 23-го). Пока дату доставки
 # не вписали на границе, срок поставки на объект бот считает от готовности.
