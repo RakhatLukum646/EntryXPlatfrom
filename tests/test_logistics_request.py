@@ -118,6 +118,12 @@ class FormTests(RequestCase):
                 self.send()
         self.assertEqual(self.trucks.loaded_in(GK1), [])
 
+    def test_2gis_link_pasted_with_the_place_name_is_found(self):
+        self.crm.update("opportunities", GK2, {"gisLink": "Туран " + LINK + "700?inv_by=1"})
+        result = self.requests.check(self.task(), self.draft())
+        self.assertEqual(result["missing_gis"], [])
+        self.assertEqual(result["unload"][2]["gis"], LINK + "700?inv_by=1")
+
     def test_manager_is_asked_for_the_missing_2gis_link(self):
         self.crm.update("opportunities", GK2, {"gisLink": ""})
         reply = self.requests.ask_gis(self.task(), GK2)["reply"]
@@ -128,7 +134,7 @@ class FormTests(RequestCase):
         self.assertTrue(self.requests.check(self.task(), self.draft())["unload"][2]["asked"])
         with self.assertRaisesRegex(ValueError, "ссылка из 2ГИС"):
             self.case.answer(row, 0, {"gisLink": "https://maps.google.com/x"})
-        self.case.answer(row, 0, {"gisLink": LINK + "new"})
+        self.case.answer(row, 0, {"gisLink": "Туран " + LINK + "new"})
         self.assertTrue(self.requests.check(self.task(), self.draft())["can_send"])
         self.assertEqual(len(self.rows("3/1", GK2)), 1, "задача заявки на месте")
 

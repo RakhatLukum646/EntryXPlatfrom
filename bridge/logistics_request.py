@@ -33,7 +33,7 @@ GIS_STEP = {
     "head": "Шаг 3 · Заявка на логистику", "title": "Добавить ссылку 2ГИС",
     "ask": "{deal}: {managerName|Данил}, без ссылки 2ГИС машину на объект не заказать. Вставь ссылку на точку разгрузки.",
     "fields": [{"key": "gisLink", "label": "Ссылка 2ГИС", "link": True, "hint": "https://2gis.kz/astana/geo/…",
-                "pattern": r"\s*(https?://)?([\w-]+\.)*2gis\.[a-z]+(/\S*)?\s*",
+                "pattern": r"(?:[\s\S]*\s)?(https?://)?([\w-]+\.)*2gis\.[a-z]+(/\S*)?(?:\s[\s\S]*)?",
                 "pattern_hint": "нужна ссылка из 2ГИС"}],
     "options": [{"label": "Сохранить", "save": True, "reply": "Ссылка в сделке, снабженец может отправлять заявку."}],
 }
@@ -63,11 +63,12 @@ def order_conflicts(points: list[dict], unload: list[str]) -> list[tuple[str, st
 
 
 def gis_link(deal: dict) -> str:
-    """Ссылка 2ГИС из сделки или пусто, если там не она."""
-    link = str(deal.get("gisLink") or "").strip()
-    parsed = urlparse(link if "://" in link else "https://" + link)
-    host = parsed.hostname or ""
-    return parsed.geturl() if "2gis" in host.split(".") else ""
+    """Ссылка 2ГИС из сделки или пусто, если там не она. «Поделиться» вставляет перед ссылкой название места."""
+    for word in str(deal.get("gisLink") or "").split():
+        parsed = urlparse(word if "://" in word else "https://" + word)
+        if "2gis" in (parsed.hostname or "").split("."):
+            return parsed.geturl()
+    return ""
 
 
 class LogisticsRequests:
