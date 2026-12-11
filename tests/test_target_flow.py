@@ -1012,9 +1012,13 @@ class TargetFlowTests(unittest.TestCase):
         self.assertEqual(info["Срок поставки на объект (план)"], "8 декабря 2099")
         self.assertEqual(info["Дверей"], "120")
         self.assertIn("120 дверей", info["Груз"])
+        self.assertNotIn("doorsCount", [f["key"] for f in card["fields"]])  # число известно — не спрашиваем
         self.crm.update("opportunities", "project1", {"readyDate": "2099-12-20"})
         card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
         self.assertIn("Примут двери к 20 декабря 2099", card["checks"])
+        self.crm.update("opportunities", "project1", {"doorsCount": ""})
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertIn("doorsCount", [f["key"] for f in card["fields"]])  # нигде нет — спрашиваем
 
     def test_complete_flow_with_and_without_factory_advance(self):
         for advance in (False, True):

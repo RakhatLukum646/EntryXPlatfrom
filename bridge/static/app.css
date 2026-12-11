@@ -1009,3 +1009,42 @@ a.btn{text-decoration:none;color:var(--ink)}
 .g-ro{padding-bottom:calc(16px + env(safe-area-inset-bottom))}
 .fcard.mail .mail-b{white-space:pre-wrap;font-size:14px}
 .fcard.mail .doc-list{margin-top:4px}
+
+/* Кнопка файла не шире экрана: имя обрезается троеточием. */
+.doc-list{min-width:0;max-width:100%}
+.doc-list .btn.up{max-width:100%;min-width:0}
+.btn.up svg{flex:none}
+.up-n{display:flex;min-width:0}
+.up-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.up-x{flex:none;white-space:nowrap}
+
+/* Плавность. */
+.btn{transition:transform .12s ease,background-color .2s,border-color .2s,opacity .2s}
+.btn:active:not(:disabled),.ck:active,.rbtn:active,.send:active{transform:scale(.97)}
+.ck{transition:transform .12s ease,opacity .2s}
+.ck input{transition:transform .18s cubic-bezier(.3,1.6,.5,1)}
+.ck input:checked{transform:scale(1.08)}
+.fld-r input,.fld-r select,.rsn{transition:border-color .2s,box-shadow .2s}
+.go-in{animation:goIn .26s cubic-bezier(.2,.8,.2,1) backwards}
+.go-back{animation:goBack .26s cubic-bezier(.2,.8,.2,1) backwards}
+.appear{animation:appear .3s ease backwards}
+@keyframes goIn{from{transform:translateX(28px);opacity:0}to{transform:none;opacity:1}}
+@keyframes goBack{from{transform:translateX(-28px);opacity:0}to{transform:none;opacity:1}}
+@keyframes appear{from{transform:translateY(8px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.go-in,.go-back,.appear{animation:none}}
+
+/* Телефон: подпись над полем, крупные цели для пальца, компактная шапка. */
+@media (max-width:560px){
+  .fld-r{grid-template-columns:minmax(0,1fr) auto;row-gap:6px;padding:10px 12px}
+  .fld-r .fld-l{grid-column:1/-1;font-size:13.5px;color:var(--mut)}
+  .fld-r input,.fld-r select{grid-column:1;width:100%;min-height:44px;font-size:16px}
+  .fld-r select{border:1px solid #C9CCD1;border-radius:8px;background-color:#fff;color:var(--ink);padding:0 8px}
+  .fld-r .hint{grid-column:1/-1}
+  .ck{align-items:center;min-height:44px;padding:6px 0}
+  .ck input{width:24px;height:24px}
+  .task>.doc-list,.fcard .doc-list{align-items:stretch}
+  .doc-list .btn.up{min-height:48px;justify-content:center}
+  .top{padding:6px 12px}
+  .stage.app .hdr{padding-top:4px;padding-bottom:6px}
+  .stage.app .comp{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+}

@@ -829,6 +829,7 @@ stages:
                 - {key: siteChiefName, label: "Начальник участка: имя", hint: "Ерлан"}
                 - {key: siteChiefPhone, label: "Начальник участка: телефон", hint: "+7 701 123 45 67"}
                 - {key: ourCompany, label: "Наша ТОО", type: select, choices: ["Entryx", "MCPG"]}
+                - {key: doorsCount, label: "Дверей, шт.", type: number, min: 1, if_empty: true}
               options: [{label: "Сохранить", save: true, reply: "Сохранено."}]
             - id: "1/4"
               title: "Подписать спецификацию"
@@ -1240,7 +1241,8 @@ stages:
         ask: '{deal}: {managerName|Данил}, отгрузка {productionDue:first|скоро}{deliveryDate?, доставка на объект :}{deliveryDate|}{doorsCount?, дверей — :}{doorsCount|}. Спроси снабженца и начальника участка и отметь, что они ответили.'
         autofill: logistics  # груз и «откуда» для справки, пока заявку ещё не отправляли
         fields:
-        - {key: doorsCount, label: "Дверей, шт. (проверить, нужно ли)", type: number, min: 1}
+        # Число дверей берётся из спецификации; спрашиваем, только если его нигде нет.
+        - {key: doorsCount, label: "Дверей, шт.", type: number, min: 1, if_empty: true}
         info:
         - label: Срок поставки на объект (план)
           value: '{deliveryDate}'

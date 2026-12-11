@@ -9,7 +9,7 @@
 <!-- Шрифт как в макете: Inter (в app.css он только назван — без загрузки iPhone показывал системный). -->
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="/app.css?v=task-actions-3">
+<link rel="stylesheet" href="/app.css?v=mobile-1">
 <style>
   /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px — экран «режется», нужен зум-аут. */
   .cin input, .askbar input, .rsn, .fld-r input { font-size: 16px; }
@@ -489,6 +489,12 @@ const fieldInput = (t, f, wait) => f.type === "select" || f.type === "bool"
   : f.type === "date"
   ? `<input type="date" data-k="fld:${t.id}:${esc(f.key)}" value="${esc(isoOf(fieldVal(t, f)))}"${wait ? " disabled" : ""}>`
   : `<input type="${f.type === "number" ? "number" : f.type === "time" ? "time" : "text"}"${f.type === "number" ? ` min="${f.min ?? 0}" step="any"` : ""} data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
+// Подпись на кнопке файла: длинное имя обрезается троеточием, расширение остаётся видно.
+function upText(label, name) {
+  if (!name) return `<span class="up-n"><span class="up-t">${esc(label)}</span></span>`;
+  const dot = name.lastIndexOf("."), cut = dot > 0 && name.length - dot <= 6 ? dot : name.length;
+  return `<span class="up-n" title="${esc(name)}"><span class="up-t">${esc(label + ": " + name.slice(0, cut))}</span><span class="up-x">${esc(name.slice(cut))}</span></span>`;
+}
 // Вписанная дата расходится с найденной в выбранном документе — предупреждаем ещё до отправки.
 function dateWarn(t, f) {
   if (f.type !== "date") return "";
@@ -597,7 +603,7 @@ function v5HTML(t) {
     // Несколько документов одной кнопкой (договор и спецификация): сначала выбрать каждый, потом отправить.
     for (const o of t.opts.filter(o => o.slots.length)) h += `<div class="doc-list">${o.slots.map(s => {
       const f = (S.slots[t.id] || {})[s.kind], c = (S.chk[t.id] || {})[s.kind];
-      const btn = `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + (Array.isArray(f) ? f.map(x => x.name).join(", ") : f.name) : s.label)}</button>`;
+      const btn = `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic("up", 18)}${upText(s.label, f ? (Array.isArray(f) ? f.map(x => x.name).join(", ") : f.name) : "")}</button>`;
       const sl = c && c.seal, slBad = sl && (sl.status === "failed" || (sl.status === "done" && !sl.ok));
       return btn + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
         + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
@@ -605,7 +611,7 @@ function v5HTML(t) {
     }).join("")}</div>`;
     for (const s of t.attach || []) {
       const f = (S.slots[t.id] || {})[s.kind];
-      h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + f.name : s.label + " (необязательно)")}</button></div>`;
+      h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${upText(f ? s.label : s.label + " (необязательно)", f ? f.name : "")}</button></div>`;
     }
     // Договор и спецификация в одной карточке про разные двери (квартирные / технические) — сказать до отправки.
     const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
@@ -913,8 +919,13 @@ function achatHTML() {
   const ph = /причин/i.test(lastBot("a")) && /Отмена/.test(lastBot("a")) ? "Напишите причину — запишу в сделку" : "Спросите про любой проект";
   return `${head}<div class="body"><div class="chat">${messagesHTML("a")}</div></div>${composerHTML("a", ph)}`;
 }
+// Экран перерисовывается целиком, поэтому анимируем только то, чего до перерисовки не было.
+const LIVE = ".body .m, .body .task > *, .body .doc-list > *";
+const liveKey = el => `${(el.closest("[id]") || {}).id || ""}|${el.tagName}|${el.className}|${el.textContent.slice(0, 80)}`;
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 function renderPhone() {
   const host = $("screen"), old = host.querySelector(".body"), key = S.scr + ":" + (S.pid || "");
+  const same = key === S.key, seen = same ? new Set(Array.from(host.querySelectorAll(LIVE), liveKey)) : null;
   if (old && S.key) S.scroll[S.key] = {top: old.scrollTop, bottom: old.scrollHeight - old.scrollTop - old.clientHeight < 80};
   const ae = document.activeElement; let foc = null;
   if (ae && host.contains(ae) && ae.dataset && ae.dataset.k) foc = {k: ae.dataset.k, s: ae.selectionStart, e: ae.selectionEnd};
@@ -922,16 +933,25 @@ function renderPhone() {
   const inner = S.scr === "notif" ? notifHTML() : S.scr === "grp" ? groupHTML() : S.scr === "pchat" ? pchatHTML() : S.scr === "achat" ? achatHTML() : todayHTML();
   host.innerHTML = inner;
   const nb = host.querySelector(".body"), sc = S.scroll[key], isChat = S.scr === "pchat" || S.scr === "achat" || S.scr === "grp";
+  // Вглубь (в сделку) экран выезжает справа, назад к списку — слева.
+  if (S.key && !same && !calm()) S.go = {key, cls: isChat || S.scr === "notif" ? "go-in" : "go-back", at: performance.now()};
+  const t0 = S.go && S.go.key === key ? performance.now() - S.go.at : Infinity;
+  // История чата догружается и перерисовывает экран посреди сдвига — продолжаем с того же места.
+  if (t0 < 260) for (const el of host.children) if (el.matches(".hdr, .body")) { el.classList.add(S.go.cls); el.style.animationDelay = `-${Math.round(t0)}ms`; }
+  if (seen && seen.size) for (const el of host.querySelectorAll(LIVE))
+    if (!seen.has(liveKey(el)) && !el.classList.contains("in")) el.classList.add("appear");
   if (nb) {
     if (S.focus) {
       // Держим фокус, пока не догрузится история чата: она дописывается ниже карточки и раньше утаскивала
       // экран в самый низ — к задаче прокручивало только со второго раза (замечание босса).
       const el = $("t-" + S.focus), c = S.scr === "pchat" ? S.chats[S.pid] : null;
       if (el) {
-        nb.scrollTop = Math.max(0, el.offsetTop - 70);
+        const top = Math.max(0, el.offsetTop - 70);
+        if (same && sc && !calm() && Math.abs(top - sc.top) > 4) { nb.scrollTop = sc.top; nb.scrollTo({top, behavior: "smooth"}); }
+        else nb.scrollTop = top;
         if (!S.focusLit) { S.focusLit = true; el.classList.add("hl"); setTimeout(() => el.classList.remove("hl"), 1800); }
       } else nb.scrollTop = nb.scrollHeight;
-      S.scroll[key] = {top: nb.scrollTop, bottom: false};
+      S.scroll[key] = {top: el ? Math.max(0, el.offsetTop - 70) : nb.scrollTop, bottom: false};
       if (!c || c.loaded) { S.focus = null; S.focusLit = false; }
     } else if (isChat) nb.scrollTop = !sc || sc.bottom || key !== S.key ? nb.scrollHeight : sc.top;
     else nb.scrollTop = sc && key === S.key ? sc.top : 0;

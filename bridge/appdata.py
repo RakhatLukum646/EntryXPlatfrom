@@ -234,7 +234,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
              **({"choices": views.engine.field_choices(f)} if f.get("choices_from") else {}),
              "value": store.draft(row[0]).get(f["key"]) or field_value(f, whole.get(f["key"]))
              or suggested.get(f["key"], "")}
-            for f in step.get("fields") or []]),
+            for f in step.get("fields") or []
+            # `if_empty` — спрашиваем, только пока значения нет ни в сделке, ни в её документах.
+            if not (f.get("if_empty") and (whole.get(f["key"]) or suggested.get(f["key"])))]),
         "docs": docs,
         "positions": {"mode": {"hardware": "fact", "hardware_list": "list"}.get(mode, mode), "rows": positions,
                       **({"source": source} if source == "hardware" else {})}
