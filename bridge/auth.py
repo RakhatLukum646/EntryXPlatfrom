@@ -29,7 +29,8 @@ log = logging.getLogger("entryx.auth")
 
 COOKIE = "entryx_session"
 SESSION_DAYS = 30
-PUBLIC = {"/health", "/login", "/api/login", "/app.css",
+PUBLIC = {"/demo", "/demo/report.css", "/demo/inter-3.woff2", "/demo/inter-4.woff2", "/demo/inter-5.woff2",
+          "/health", "/login", "/api/login", "/app.css",
           "/forgot", "/reset", "/api/password/forgot", "/api/password/reset"}
 INTERNAL = {"/context", "/chat", "/twenty/webhook", "/sync"}  # зовут Dify и Twenty изнутри сервера
 PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")

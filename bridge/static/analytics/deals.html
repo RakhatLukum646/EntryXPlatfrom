@@ -13,7 +13,7 @@
 
 <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:stretch">
 <section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
-<h2 style="margin:0;font-size:16px;font-weight:600">Заказы по этапам</h2>
+<h2 id="orders" style="margin:0;font-size:16px;font-weight:600">Заказы по этапам</h2>
 <div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сколько заказов и денег сейчас на каждом этапе.</div>
 <div style="display:flex;flex-direction:column;gap:10px;margin-top:16px">
 {% for s in stages %}
@@ -160,7 +160,7 @@
 </section>
 
 <section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
-<h2 style="margin:0;font-size:16px;font-weight:600">Воронка продаж до подписи</h2>
+<h2 id="funnel" style="margin:0;font-size:16px;font-weight:600">Воронка продаж до подписи</h2>
 <div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сделки, вошедшие в воронку за период. Справа — переход с прошлого этапа.</div>
 <div style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
 {% for s in funnel %}
@@ -184,5 +184,5 @@
 </div>
 
 </div>
-<p style="margin:20px 0 0;font-size:12px;color:#6B6B6B">{{ "Учебные данные" if training else "Данные CRM" }} · договоры, счета заводов, платежи и журнал переходов по этапам.</p>
+<p style="margin:20px 0 0;font-size:12px;color:#6B6B6B">{{ "Демо-данные" if demo else "Учебные данные" if training else "Данные CRM" }} · договоры, счета заводов, платежи и журнал переходов по этапам.</p>
 {% endblock %}

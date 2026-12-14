@@ -381,6 +381,35 @@ class AnalyticsTests(unittest.TestCase):
         self.assertTrue(context(s,"deals")["margins"])
         self.assertTrue(context(s,"people")["rows"][0]["spark"])
 
+    def test_public_demo_without_crm_or_account(self):
+        from auth import PUBLIC
+        app = FastAPI()
+        configure_reports(app, None, None, None)
+        with TestClient(app) as client:
+            self.assertIn("/demo", PUBLIC)
+            self.assertNotIn("/analytics", PUBLIC)
+            self.assertNotIn("/api/analytics/people", PUBLIC)
+            for page in PAGES:
+                result = client.get("/demo", params={"page": page})
+                self.assertEqual(result.status_code, 200)
+                self.assertIn("Демо-данные",result.text)
+                self.assertNotIn("/analytics/",result.text)
+                self.assertNotIn("Данные CRM",result.text)
+                self.assertIn("noindex", result.headers["x-robots-tag"])
+            html = client.get("/demo").text
+            for name in ("Алина","Лейла","Арсен","Марат"):
+                self.assertIn(name,html)
+            self.assertNotIn("Данил",html)
+            filtered = client.get("/demo?page=people&days=30&group=manager")
+            self.assertIn("Алина",filtered.text)
+            self.assertNotIn("Арсен",filtered.text)
+            self.assertEqual(client.get("/demo?page=unknown").status_code,404)
+            self.assertEqual(client.get("/demo?days=2").status_code,404)
+            self.assertEqual(client.get("/demo/people.html").status_code,404)
+            for path in ["/demo/report.css", *[f"/demo/inter-{i}.woff2" for i in (3,4,5)]]:
+                self.assertIn(path,PUBLIC)
+                self.assertEqual(client.get(path).status_code,200)
+
     def test_permissions(self):
         app = FastAPI()
 

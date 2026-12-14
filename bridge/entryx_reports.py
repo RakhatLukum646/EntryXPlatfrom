@@ -1,9 +1,11 @@
 """Авторизованные отчёты по всей компании. Уровень доступа как у трекера проектов."""
 
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+import report_demo
 import report_facts
 import report_journal
 import report_training
@@ -48,6 +50,7 @@ def context(s, page, group=""):
     now = s.now
     periods = [(n, f"{now - timedelta(days=n - 1):%d.%m.%Y} – {now:%d.%m.%Y}") for n in PERIODS]
     return dict(
+        demo=False,
         training=False,
         page=page,
         title=title,
@@ -76,7 +79,37 @@ class Action(BaseModel):
     action: Literal["open", "wait", "resume"]
 
 
+# Only rendered examples are cached. No request, authentication or CRM objects enter this path.
+DEMO_HEADERS = {"Cache-Control": "public, max-age=300", "X-Robots-Tag": "noindex, nofollow"}
+
+
+@lru_cache(maxsize=128)
+def demo_html(page, days, group, today):
+    sample = report_demo.preview(today, days)
+    data = context(sample, page, group)
+    data["demo"] = True
+    return render(data)
+
+
 def configure_reports(app, engine, crm, own_task):
+    @app.get("/demo", include_in_schema=False)
+    def demo(page: str = "people", days: int = 90, group: str = ""):
+        if page not in PAGES or days not in PERIODS or len(group)>80:
+            raise HTTPException(404)
+        today = datetime.now(BUSINESS_TZ).replace(hour=12,minute=0,second=0,microsecond=0)
+        return HTMLResponse(demo_html(page, days, group, today), headers=DEMO_HEADERS)
+
+    @app.get("/demo/report.css", include_in_schema=False)
+    def demo_css():
+        css = (ROOT/"report.css").read_text("utf8").replace("/analytics/", "/demo/")
+        return HTMLResponse(css, media_type="text/css", headers=DEMO_HEADERS)
+
+    @app.get("/demo/{font}", include_in_schema=False)
+    def demo_font(font: str):
+        if font not in ("inter-3.woff2","inter-4.woff2","inter-5.woff2"):
+            raise HTTPException(404)
+        return FileResponse(ROOT / font, headers=DEMO_HEADERS)
+
     def report(request, page, days, group):
         admin(request)
         if page not in PAGES:
