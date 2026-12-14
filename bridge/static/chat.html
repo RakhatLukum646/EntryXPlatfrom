@@ -9,7 +9,7 @@
 <!-- Шрифт как в макете: Inter (в app.css он только назван — без загрузки iPhone показывал системный). -->
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="/app.css?v=task-actions-3">
+<link rel="stylesheet" href="/app.css?v=bot-3">
 <style>
   /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px — экран «режется», нужен зум-аут. */
   .cin input, .askbar input, .rsn, .fld-r input { font-size: 16px; }
@@ -88,6 +88,8 @@
     <div class="feedback-actions"><button type="button" class="btn" id="feedback-cancel">Отмена</button><button type="submit" class="btn pri" id="feedback-send">Отправить</button></div>
   </form>
 </dialog>
+<script src="/logistics.js?v=2"></script>
+<script src="/bot.js?v=2"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -281,13 +283,14 @@ const saveMarks = m => { const json = JSON.stringify(m); if (store.get(readKey()
 const lastId = p => p.feed.length ? p.feed[p.feed.length - 1].id : 0;
 const unreadG = p => { const g = marks().g; return g ? p.feed.filter(e => e.id > (g[p.id] || 0)).length : 0; };
 // Ответы ассистента, пришедшие, пока человек смотрел другой экран.
-const unreadA = () => marks().a || 0;
+const errandAt = e => new Date(e.at).getTime();
+const unreadA = () => { const m = marks(); return (m.a || 0) + myErrands().filter(e => errandAt(e) > (m.e || 0)).length; };
 function markRead() {
   const m = marks(), was = JSON.stringify(m);
   // Первый заход роли: прошлая история не считается непрочитанной.
   if (!m.g && S.me) m.g = Object.fromEntries(S.me.projects.map(p => [p.id, lastId(p)]));
   if (!document.hidden && S.scr === "grp") { const p = projectOf(S.pid); if (p) (m.g = m.g || {})[p.id] = lastId(p); }
-  if (!document.hidden && S.scr === "achat") m.a = 0;
+  if (!document.hidden && S.scr === "achat") { m.a = 0; m.e = Math.max(m.e || 0, ...myErrands().map(errandAt)); }
   if (JSON.stringify(m) !== was) saveMarks(m);
 }
 function tabbarHTML() {
@@ -297,8 +300,9 @@ function tabbarHTML() {
 function todayHTML() {
   const now = Date.now(), me = S.me;
   if (!me) return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1></div></div><div class="td-list"><div class="td-empty"><b>Загружаю дела…</b></div></div></div>${tabbarHTML()}`;
-  const tasks = me.tasks, n = tasks.length, hotN = tasks.filter(t => t.hot).length;
-  const row = t => `<button class="td-item" data-task="${t.id}"><span class="dot${t.hot ? " red" : ""}"></span><span class="td-t"><span class="td-o"><span class="td-pj"><i style="background:${t.color}"></i>${esc(t.deal)}</span><span class="td-u${t.hot ? " hot" : ""}">${esc(t.due)}</span></span><span class="td-a">${t.branch ? "⚠️ " : ""}${esc(t.title)}</span></span>${ic("chev", 20)}</button>`;
+  const tasks = me.tasks, errands = openErrands(), n = tasks.length + errands.length, hotN = tasks.filter(t => t.hot).length;
+  const erow = e => `<button class="td-item" data-errand="${e.id}"><span class="dot"></span><span class="td-t"><span class="td-o"><span class="td-pj">${esc(ERRAND_TITLE[e.kind])} · ${esc(e.from)}</span><span class="td-u">${esc(e.due ? "до " + e.due : e.deal)}</span></span><span class="td-a">${esc(e.text)}</span></span>${ic("chev", 20)}</button>`;
+  const row = t => `<button class="td-item" data-task="${t.id}"><span class="dot${t.hot ? " red" : ""}"></span><span class="td-t"><span class="td-o"><span class="td-pj"><i style="background:${t.color}"></i>${esc(t.deal)}</span><span class="td-u${t.hot ? " hot" : ""}">${esc(t.in_request && !t.hot ? "В заявке " + t.in_request : t.due)}</span></span><span class="td-a">${t.branch ? "⚠️ " : ""}${esc(t.title)}</span></span>${ic("chev", 20)}</button>`;
   // Оплаченные и отменённые — отдельным разделом «Завершённые» под «Моими проектами» (замечание босса).
   const active = me.projects.filter(p => !p.closed || tasksOf(p.id).length), finished = me.projects.filter(p => p.closed && !tasksOf(p.id).length);
   let empty = `<div class="td-empty"><b>${active.length ? "На сегодня всё" : "Сделок в работе нет"}</b>`;
@@ -307,7 +311,7 @@ function todayHTML() {
   empty += "</div>";
   const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}${p.turn && !p.closed ? " · " + esc(p.turn.replace(/^Сейчас шаг[^:]*:\s*/, "")) : ""}</span></span>${badge(tasksOf(p.id).length)}</button>`;
   return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1><span class="td-n">${n ? n + " " + plural(n, "дело", "дела", "дел") + (hotN ? ` · ${hotN} срочно` : "") : "дел нет"}</span></div></div>
-  <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${tasks.map(row).join("") || empty}</div><div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
+  <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${errands.map(erow).join("") + tasks.map(row).join("") || empty}</div>${autoClosedHTML(me.auto_closed)}<div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
   <div class="td-ask"><div class="chips">${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
   <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="Спросите про любой проект" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
   ${tabbarHTML()}`;
@@ -342,8 +346,8 @@ function dueHTML(now) {
 }
 function notifHTML() {
   const now = Date.now(), me = S.me;
-  const a = (S.chats.a && S.chats.a.list) || [], la = [...a].reverse().find(m => m.from === "bot" && m.text);
-  const prev = la ? parse(la.text).filter(b => b.t === "p").map(b => b.lines.join(" ")).join(" ").replace(/\*\*/g, "") : "";
+  const a = (S.chats.a && S.chats.a.list) || [], la = [...a].reverse().find(m => m.from === "bot" && (m.text || m.widget));
+  const prev = !la ? "" : la.widget ? botPreview(la.widget) : parse(la.text).filter(b => b.t === "p").map(b => b.lines.join(" ")).join(" ").replace(/\*\*/g, "");
   const projects = me ? me.projects : [], lastAt = p => p.feed.length ? new Date(p.feed[p.feed.length - 1].at).getTime() : 0;
   const grow = p => {
     const ev = p.feed[p.feed.length - 1];
@@ -490,6 +494,12 @@ const fieldInput = (t, f, wait) => f.type === "select" || f.type === "bool"
   : f.type === "date"
   ? `<input type="date" data-k="fld:${t.id}:${esc(f.key)}" value="${esc(isoOf(fieldVal(t, f)))}"${wait ? " disabled" : ""}>`
   : `<input type="${f.type === "number" ? "number" : f.type === "time" ? "time" : "text"}"${f.type === "number" ? ` min="${f.min ?? 0}" step="any"` : ""} data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
+// Подпись на кнопке файла: длинное имя обрезается троеточием, расширение остаётся видно.
+function upText(label, name) {
+  if (!name) return `<span class="up-n"><span class="up-t">${esc(label)}</span></span>`;
+  const dot = name.lastIndexOf("."), cut = dot > 0 && name.length - dot <= 6 ? dot : name.length;
+  return `<span class="up-n" title="${esc(name)}"><span class="up-t">${esc(label + ": " + name.slice(0, cut))}</span><span class="up-x">${esc(name.slice(cut))}</span></span>`;
+}
 // Вписанная дата расходится с найденной в выбранном документе — предупреждаем ещё до отправки.
 function dateWarn(t, f) {
   if (f.type !== "date") return "";
@@ -517,6 +527,51 @@ function posHTML(t, wait) {
   return `<div class="pos"><b>${title}</b>${mark ? '<span class="hint">Проверьте каждую и отметьте те, которых нет в Нацкаталоге.</span>' : ""}<ol>${rows.map((r, i) => `<li>${mark ? `<label class="ck"><input type="checkbox" data-pos="${t.id}:${i}"${S.draft[`pos:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${i + 1}. ${esc(posName(r))}</span></label>` : `${i + 1}. ${esc(posName(r))}`}</li>`).join("")}</ol></div>`;
 }
 const missing = t => t.positions && t.positions.mode === "mark" ? t.positions.rows.filter((r, i) => S.draft[`pos:${t.id}:${i}`]) : [];
+// «Сборный рейс» на карточке «Найти машину»: взять второй заказ в ту же фуру, выбрать порядок разгрузки.
+function truckHTML(t, wait) {
+  const r = t.truck, off = wait ? " disabled" : "";
+  const btn = (label, action, deal, cls = "btn sm") => `<button class="${cls}" data-truck="${t.id}" data-do="${action}" data-deal="${esc(deal || "")}"${off}>${label}</button>`;
+  const share = Math.min(100, Math.round(r.used / r.capacity * 100));
+  let h = `<div class="fcard"><div><span>Фура ${r.no}${r.factory ? " · " + esc(r.factory) : ""}</span><b>${r.used} из ${r.capacity} дверей</b></div><progress max="100" value="${share}" style="width:100%"></progress><span class="hint">Порядок выгрузки: кто первый на выезде</span></div>`;
+  h += r.items.map((d, i) => `<div class="fld"><label class="fld-r"><span class="fld-l">${i + 1}. ${esc(d.name)}${d.manager ? " · " + esc(d.manager) : ""}${d.total ? ` (в заказе ${d.total})` : ""}</span>${r.editable
+    ? `<input type="number" min="1" inputmode="numeric" data-k="doors:${t.id}:${d.id}" data-truck-doors="${t.id}" data-deal="${esc(d.id)}" value="${esc(S.draft[`doors:${t.id}:${d.id}`] ?? d.doors)}"${off}>`
+    : `<b>${d.doors} дв.</b>`}</label><div class="btns">${i && r.can_reorder ? btn("Выгружать раньше", "up", d.id) : ""}${r.editable ? btn("Убрать", "out", d.id) : ""}</div></div>`).join("");
+  if (!r.editable) return h;
+  if (r.candidates.length) {
+    const pick = S.draft["add:" + t.id] || "", c = r.candidates.find(d => d.id === pick), free = r.capacity - r.used;
+    const suggested = c ? Math.max(0, Math.min(free, c.left ?? free)) : "";
+    h += `<div class="fld"><label class="fld-r"><span class="fld-l">Добавить заказ в эту фуру</span><select data-k="add:${t.id}" data-redraw="1"${off}><option value="">Выберите заказ</option>${r.candidates.map(d => `<option value="${esc(d.id)}"${d.id === pick ? " selected" : ""}>${esc(d.name)}${d.manager ? " · " + esc(d.manager) : ""}${d.left != null ? ` · осталось ${d.left} из ${d.total}` : ""}</option>`).join("")}</select></label>${c
+      ? `<label class="fld-r"><span class="fld-l">Сколько дверей · свободно ${free}</span><input type="number" min="1" inputmode="numeric" data-k="addn:${t.id}" value="${esc(S.draft["addn:" + t.id] ?? suggested)}"${off}></label><div class="btns">${btn("Добавить", "put", c.id, "btn")}</div>` : ""}</div>`;
+  }
+  h += `<div class="fld"><label class="fld-r"><span class="fld-l">Вместимость фуры, дверей</span><input type="number" min="1" inputmode="numeric" data-k="cap:${t.id}" data-truck-cap="${t.id}" value="${esc(S.draft["cap:" + t.id] ?? r.capacity)}"${off}></label></div>`;
+  if (r.rest.length) h += `<span class="hint bad">Не разложено по фурам — ${esc(r.rest.join("; "))}</span>`;
+  if (r.items.length > 1) h += `<span class="hint">Заводу уйдёт порядок погрузки (обратный выгрузке): ${esc(r.loading)}</span>`;
+  h += `<div class="btns">${btn("Нужна ещё фура", "add")}${r.items.length ? "" : btn("Убрать эту фуру", "drop")}</div>`;
+  return h;
+}
+async function truckAct(id, action, deal, doors) {
+  const t = S.me.tasks.find(x => x.id === id);
+  if (!t || !t.truck || S.picked[id]) return;
+  if (action === "put" && doors === undefined) {
+    const c = t.truck.candidates.find(d => d.id === deal), free = t.truck.capacity - t.truck.used;
+    doors = S.draft["addn:" + id] ?? Math.max(0, Math.min(free, (c && c.left) ?? free));
+  }
+  S.picked[id] = "Состав фуры"; delete S.err[id]; renderPhone();
+  try {
+    const r = await fetch("/api/truck", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({agent: S.agent, task_id: id, action, deal, doors})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
+    delete S.draft["add:" + id]; delete S.draft["addn:" + id];
+  } catch (e) { S.err[id] = e.message; }
+  for (const k of Object.keys(S.draft)) if (k.startsWith("doors:" + id + ":") || k === "cap:" + id) delete S.draft[k];
+  delete S.picked[id];
+  await loadMe(); renderPhone();
+}
+function trucksHTML(p) {
+  if (!p || !(p.trucks || []).length) return "";
+  const total = p.trucks.reduce((s, x) => s + (+x.cost || 0), 0);
+  return `<div class="m"><div class="fcard"><b>Фуры этого заказа</b>${total ? `<span class="hint">Доля заказа в доставке: ${total.toLocaleString("ru-RU")} ₸</span>` : ""}${p.trucks.map(x => `<div><span>${x.request ? "Заявка " + esc(x.request) : "Фура " + x.no}${x.doors != null ? ` · ${x.doors} дверей` : ""}<br><small>${esc([x.driver, x.number, x.with.length ? "вместе с " + x.with.join(", ") : ""].filter(Boolean).join(" · "))}</small></span><b>${esc(x.status)}</b></div>`).join("")}</div></div>`;
+}
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
@@ -535,6 +590,7 @@ function v5HTML(t) {
     h += `<div class="fcard"><b>Сверка накладной со спецификацией</b>${r ? `<span class="hint${r.status === "verified" ? "" : " bad"}">${esc(r.status === "verified" ? "Позиции, количества и суммы совпадают. Проверьте результат и подтвердите." : r.message)}</span>${r.status === "verified" ? "" : '<span class="hint">Частичная отгрузка или другое написание — отметьте все пункты и нажмите «Совпадает». Ошибка завода — «Есть ошибка».</span>'}` : '<span class="hint">Нажмите, чтобы проверить позиции, количества и суммы перед подтверждением.</span>'}<button class="btn" data-review="${t.id}"${wait ? " disabled" : ""}>Проверить документы</button><a class="btn" href="/document-aliases?task_id=${encodeURIComponent(t.id)}&agent=zakupka">Справочник названий</a></div>`;
   }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
+  if (t.truck) h += truckHTML(t, wait);
   if (t.sales_workspace) h += `<div class="btns"><a class="btn" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">Просчёты, калькулятор и версии</a></div>`;
   if (t.positions) h += posHTML(t, wait);
   if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
@@ -552,7 +608,7 @@ function v5HTML(t) {
     // Несколько документов одной кнопкой (договор и спецификация): сначала выбрать каждый, потом отправить.
     for (const o of t.opts.filter(o => o.slots.length)) h += `<div class="doc-list">${o.slots.map(s => {
       const f = (S.slots[t.id] || {})[s.kind], c = (S.chk[t.id] || {})[s.kind];
-      const btn = `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + (Array.isArray(f) ? f.map(x => x.name).join(", ") : f.name) : s.label)}</button>`;
+      const btn = `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic("up", 18)}${upText(s.label, f ? (Array.isArray(f) ? f.map(x => x.name).join(", ") : f.name) : "")}</button>`;
       const sl = c && c.seal, slBad = sl && (sl.status === "failed" || (sl.status === "done" && !sl.ok));
       return btn + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
         + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
@@ -560,7 +616,7 @@ function v5HTML(t) {
     }).join("")}</div>`;
     for (const s of t.attach || []) {
       const f = (S.slots[t.id] || {})[s.kind];
-      h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(f ? s.label + ": " + f.name : s.label + " (необязательно)")}</button></div>`;
+      h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${upText(f ? s.label : s.label + " (необязательно)", f ? f.name : "")}</button></div>`;
     }
     // Договор и спецификация в одной карточке про разные двери (квартирные / технические) — сказать до отправки.
     const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
@@ -586,6 +642,7 @@ function logHTML(a, moved) {
     : `<div class="bub">${esc(a.label)}${a.reason ? "\n" + esc(a.reason) : ""}</div>`;
   h += `<div class="m me">${mine}</div>`;
   let bot = a.reply ? `<p>${esc(a.reply)}</p>` : "";
+  if (a.request) bot += requestSentHTML(a.request);
   if (a.signers && a.signers.length) bot += sgHTML(a.signers);
   if (a.fields.length) bot += `<div class="fcard">${a.fields.map(f => `<div><span>${esc(f.label)}</span><b>${esc(f.value)}</b></div>`).join("")}</div>`;
   if (a.files.length) bot += `<div class="btns"><a class="btn sm" href="/files/${esc(a.files[0].id)}" target="_blank" rel="noopener">Открыть документ</a></div>`;
@@ -686,6 +743,7 @@ function clickAnswer(t, i) {
 const uploadTask = pid => tasksOf(pid).filter(t => t.v5 && t.opts.some(o => o.upload));
 
 function taskHTML(t) {
+  if (t.request_form) return requestHTML(t);
   if (t.v5) return v5HTML(t);
   const d = S.done[t.id], now = Date.now();
   const pill = d ? `<span class="pill done">${ic("check", 12, 3)}${esc(d.label)} · ${esc(relDay(d.at, now).toLowerCase())}, ${hm(d.at)}</span>`
@@ -743,18 +801,24 @@ function liveActions(md, key) {
 function messagesHTML(key) {
   const c = S.chats[key]; if (!c) return "";
   const now = Date.now(); let out = "", prev = null;
-  c.list.forEach((m, i) => {
+  // В ассистенте рядом с перепиской — поручения коллег и ответы на мои, по времени.
+  const errands = key === "a" ? myErrands().map(e => ({errand: e, at: new Date(e.at).getTime()})) : [];
+  let seen = 0;
+  const list = errands.length ? c.list.map(m => ({...m, order: (seen = m.at || seen)})).concat(errands.map(m => ({...m, order: m.at}))).sort((a, b) => a.order - b.order) : c.list;
+  list.forEach(m => {
     if (m.at && (prev === null || ddiff(m.at, prev) !== 0)) out += `<div class="sep">${esc(relDay(m.at, now))}, ${hm(m.at)}</div>`;
     else if (m.at && prev && m.at - prev >= 50 * 60000) out += `<div class="sep">${hm(m.at)}</div>`;
     if (m.at) prev = m.at;
-    out += messageHTML(m, key);
+    out += m.errand ? errandHTML(m.errand) : messageHTML(m, key);
   });
   return out;
 }
 function messageHTML(m, key) {
     const a = m.fresh ? " in" : "";
     if (m.from === "me") return `<div class="m me${a}"><div class="bub">${esc(m.text)}</div></div>`;
+    if (m.widget) return `<div class="m${a}">${botHTML(m.widget)}</div>`;
     let inner = m.text ? `<div class="md">${mdHTML(liveActions(m.text, key))}</div>` : m.pending ? '<div class="typing" aria-label="Агент печатает"><i></i><i></i><i></i></div>' : "";
+    if (m.model && m.text && !m.pending) inner += `<span class="bt-model">Ответ модели, не по правилам бота</span>`;
     if (m.err) inner += `<div class="err">Агент не ответил: ${esc(m.err)}</div><div class="btns"><button class="btn sm" data-retry="${esc(key)}">Повторить</button></div>`;
     return `<div class="m${a}">${inner}</div>`;
 }
@@ -849,6 +913,7 @@ function pchatHTML() {
       chat += it.html;
     }
   }
+  chat = trucksHTML(p) + chat;
   const open = tasksOf(S.pid), ids = new Set(open.map(t => t.id));
   // Закрытая отсюда старая карточка видна, пока её ответ не появился в ленте «Сделано».
   const inLog = new Set(((p && p.log) || []).map(a => a.task_id));
@@ -867,8 +932,13 @@ function achatHTML() {
   const ph = /причин/i.test(lastBot("a")) && /Отмена/.test(lastBot("a")) ? "Напишите причину — запишу в сделку" : "Спросите про любой проект";
   return `${head}<div class="body"><div class="chat">${messagesHTML("a")}</div></div>${composerHTML("a", ph)}`;
 }
+// Экран перерисовывается целиком, поэтому анимируем только то, чего до перерисовки не было.
+const LIVE = ".body .m, .body .task > *, .body .doc-list > *";
+const liveKey = el => `${(el.closest("[id]") || {}).id || ""}|${el.tagName}|${el.className}|${el.textContent.slice(0, 80)}`;
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 function renderPhone() {
   const host = $("screen"), old = host.querySelector(".body"), key = S.scr + ":" + (S.pid || "");
+  const same = key === S.key, seen = same ? new Set(Array.from(host.querySelectorAll(LIVE), liveKey)) : null;
   if (old && S.key) S.scroll[S.key] = {top: old.scrollTop, bottom: old.scrollHeight - old.scrollTop - old.clientHeight < 80};
   const ae = document.activeElement; let foc = null;
   if (ae && host.contains(ae) && ae.dataset && ae.dataset.k) foc = {k: ae.dataset.k, s: ae.selectionStart, e: ae.selectionEnd};
@@ -876,16 +946,25 @@ function renderPhone() {
   const inner = S.scr === "notif" ? notifHTML() : S.scr === "grp" ? groupHTML() : S.scr === "pchat" ? pchatHTML() : S.scr === "achat" ? achatHTML() : todayHTML();
   host.innerHTML = inner;
   const nb = host.querySelector(".body"), sc = S.scroll[key], isChat = S.scr === "pchat" || S.scr === "achat" || S.scr === "grp";
+  // Вглубь (в сделку) экран выезжает справа, назад к списку — слева.
+  if (S.key && !same && !calm()) S.go = {key, cls: isChat || S.scr === "notif" ? "go-in" : "go-back", at: performance.now()};
+  const t0 = S.go && S.go.key === key ? performance.now() - S.go.at : Infinity;
+  // История чата догружается и перерисовывает экран посреди сдвига — продолжаем с того же места.
+  if (t0 < 260) for (const el of host.children) if (el.matches(".hdr, .body")) { el.classList.add(S.go.cls); el.style.animationDelay = `-${Math.round(t0)}ms`; }
+  if (seen && seen.size) for (const el of host.querySelectorAll(LIVE))
+    if (!seen.has(liveKey(el)) && !el.classList.contains("in")) el.classList.add("appear");
   if (nb) {
     if (S.focus) {
       // Держим фокус, пока не догрузится история чата: она дописывается ниже карточки и раньше утаскивала
       // экран в самый низ — к задаче прокручивало только со второго раза (замечание босса).
       const el = $("t-" + S.focus), c = S.scr === "pchat" ? S.chats[S.pid] : null;
       if (el) {
-        nb.scrollTop = Math.max(0, el.offsetTop - 70);
+        const top = Math.max(0, el.offsetTop - 70);
+        if (same && sc && !calm() && Math.abs(top - sc.top) > 4) { nb.scrollTop = sc.top; nb.scrollTo({top, behavior: "smooth"}); }
+        else nb.scrollTop = top;
         if (!S.focusLit) { S.focusLit = true; el.classList.add("hl"); setTimeout(() => el.classList.remove("hl"), 1800); }
       } else nb.scrollTop = nb.scrollHeight;
-      S.scroll[key] = {top: nb.scrollTop, bottom: false};
+      S.scroll[key] = {top: el ? Math.max(0, el.offsetTop - 70) : nb.scrollTop, bottom: false};
       if (!c || c.loaded) { S.focus = null; S.focusLit = false; }
     } else if (isChat) nb.scrollTop = !sc || sc.bottom || key !== S.key ? nb.scrollHeight : sc.top;
     else nb.scrollTop = sc && key === S.key ? sc.top : 0;
@@ -946,7 +1025,7 @@ async function loadChat(key, conv) {
       const at = m.at ? m.at * 1000 : null;
       if (CMD_RE.test(m.query || "")) continue; // старые ответы кнопками: теперь они в ленте «Сделано»
       if (m.query) list.push({from: "me", text: shown(m.query), at});
-      list.push({from: "bot", text: m.answer, at});
+      list.push(m.widget ? {from: "bot", text: "", widget: m.widget, at} : {from: "bot", text: m.answer, at, model: true});
     }
     c.list = list;
   } catch (e) {
@@ -967,11 +1046,6 @@ async function send(key, query, label, opt) {
   if (!query || S.busy) return;
   if (!S.chats[key] || !S.chats[key].loaded) await loadChat(key);
   const c = S.chats[key];
-  if (c.noagent && !CMD_RE.test(query) && !waitsReason(key)) {
-    c.list.push({from: "me", text: label || shown(query), at: Date.now(), fresh: true},
-      {from: "bot", text: "Ассистент для этой роли ещё не подключён. Задачи закрываются кнопками в карточках.", at: Date.now(), fresh: true});
-    renderPhone(); return;
-  }
   last = [key, query, label, opt];
   S.busy = true;
   if (opt) S.picked[opt] = label;
@@ -1000,13 +1074,15 @@ async function send(key, query, label, opt) {
         let ev; try { ev = JSON.parse(line.slice(5)); } catch (e) { continue; }
         if (ev.conversation_id && ev.conversation_id !== c.conv) { c.conv = ev.conversation_id; store.set(convKey(key), c.conv); }
         if (ev.event === "message" || ev.event === "agent_message") { bot.text += ev.answer || ""; paint(); }
+        else if (ev.event === "widget") { bot.widget = ev.widget; paint(); }
+        else if (ev.event === "model") bot.model = true;
         else if (ev.event === "message_replace") { bot.text = ev.answer || ""; paint(); }
         else if (ev.event === "error") bot.err = ev.message || "ошибка";
         // Модель не ответила (перегружена и т. п.) — Dify пишет причину в итоге воркфлоу, а не событием error.
         else if (ev.event === "workflow_finished" && ev.data && ev.data.error) bot.err = /high demand|overloaded|503|429/i.test(ev.data.error) ? "модель сейчас перегружена, повторите через минуту" : ev.data.error.slice(0, 300);
       }
     }
-    if (!bot.text && !bot.err) bot.err = "пустой ответ";
+    if (!bot.text && !bot.widget && !bot.err) bot.err = "пустой ответ";
   } catch (e) { bot.err = e.message; }
   // Ответ не прошёл (ошибка или Dify не достучался до моста) — не держим кнопки «принятыми».
   const lost = !!bot.err || /^\s*Мост Entryx недоступен/.test(bot.text);
@@ -1115,6 +1191,9 @@ document.addEventListener("click", e => {
   }
   if (ds.pid) { S.from = S.scr; go("pchat", ds.pid); return; }
   if (ds.ask) { go("achat"); send("a", ds.ask); return; }
+  if (ds.errand) { go("achat"); setTimeout(() => { const el = $("er-" + ds.errand); if (el) el.scrollIntoView({block: "center"}); }, 300); return; }
+  if (ds.reply) { sendErrandReply(+ds.reply); return; }
+  if (ds.letter) { sendLetter(+ds.letter); return; }
   if (ds.more) { S.draft["open:" + ds.more] = !S.draft["open:" + ds.more]; renderPhone(); return; }
   if (ds.fresh) { store.set(convKey("a"), ""); loadChat("a", "new"); return; }
   if (ds.upload) { pickFiles(ds.deal, ds.upload); return; }
@@ -1128,6 +1207,7 @@ document.addEventListener("click", e => {
   }
   if (ds.pto) { const tk = S.me && S.me.tasks.find(x => x.id === ds.pto); if (tk) clickPto(tk); return; }
   if (ds.rsnx) { delete S.draft["rsn:" + ds.rsnx]; renderPhone(); return; }
+  if (ds.truck) { truckAct(ds.truck, ds.do, ds.deal); return; }
   if (ds.attach) {
     if (S.scr !== "pchat") { toast("Документ прикладывается в чате сделки: откройте проект и нажмите «+»."); return; }
     const ups = uploadTask(S.pid);
@@ -1144,6 +1224,10 @@ document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
   if (e.target.dataset && e.target.dataset.pos) { S.draft["pos:" + e.target.dataset.pos] = e.target.checked; return; }
   if (!ck) {
+    const ds = e.target.dataset || {};
+    if (ds.truckDoors) { S.draft[ds.k] = e.target.value; truckAct(ds.truckDoors, "put", ds.deal, e.target.value); return; }
+    if (ds.truckCap) { S.draft[ds.k] = e.target.value; truckAct(ds.truckCap, "capacity", "", e.target.value); return; }
+    if (ds.redraw) { S.draft[ds.k] = e.target.value; renderPhone(); return; }
     if (e.target.type === "date") showDateWarn(e.target);
     const [kind, tid] = (e.target.dataset && e.target.dataset.k || "").split(":");
     const task = kind === "fld" && (S.me ? S.me.tasks : []).find(x => x.id === tid);
@@ -1186,7 +1270,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && S.pop) { S
 let swipe = null;
 $("screen").addEventListener("touchstart", e => {
   const t = e.touches[0];
-  swipe = e.touches.length === 1 && !e.target.closest("input, textarea, .chips") ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
+  swipe = e.touches.length === 1 && !e.target.closest("input, textarea, .chips, .lg-grip") ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
 }, {passive: true});
 $("screen").addEventListener("touchend", e => {
   if (!swipe || S.scr === "today") { swipe = null; return; }

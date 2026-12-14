@@ -106,6 +106,15 @@ def _user(agent: str, scope: str = "") -> str:
     return f"web-{agent}" + owner + (f"-{scope}" if scope else "")
 
 
+def available(agent: str) -> bool:
+    """Есть ли у роли ассистент в Dify (модель, которая отвечает, когда правила не подошли)."""
+    try:
+        _key(agent)
+    except KeyError:
+        return False
+    return True
+
+
 def sse(payload: dict) -> str:
     return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 

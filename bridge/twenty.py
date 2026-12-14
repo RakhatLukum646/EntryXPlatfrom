@@ -202,6 +202,13 @@ class Twenty:
         self._remember(plural, {**(rec or {}), "id": record_id}, body)
         return rec
 
+    def delete(self, plural: str, record_id: str) -> None:
+        """В корзину Twenty (мягкое удаление): запись можно вернуть из интерфейса."""
+        self._req("DELETE", f"/rest/{plural}/{record_id}", params={"soft_delete": "true"})
+        with self._lock:
+            if plural in self._snap:
+                self._snap[plural][1].pop(record_id, None)
+
     # --- files ---------------------------------------------------------------
     def _gql(self, query: str, variables: dict) -> dict:
         res = self._req("POST", "/metadata", json={"query": query, "variables": variables})

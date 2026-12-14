@@ -53,7 +53,10 @@ def inbox(crm: Twenty, engine: Engine, agent: str) -> dict:
         task = tasks.get(task_id)
         if not task or task.get("status") == "DONE" or deal_id not in deals:
             continue
-        step = step_of(engine.store.task_row(task_id)) or {}
+        row = engine.store.task_row(task_id)
+        if engine.trucks.hidden(row):  # шаг фуры — одно уведомление на всю фуру
+            continue
+        step = step_of(row) or {}
         if not engine.available(step, deals[deal_id]):
             continue
         if role in roles:

@@ -265,7 +265,11 @@ def configure_workspace(app, crm, engine, lock):
     def register(request: Request):
         if not getattr(request.state, 'user', None) or getattr(request.state, 'agents', []) is not None:
             raise HTTPException(403, 'Реестр доступен администратору')
-        return {'contracts': [dict(json.loads(body), at=at, deal_id=deal_id) for deal_id, body, at in engine.store.db.execute(
-            "SELECT deal_id,body,at FROM sales_record WHERE kind='contract_register' ORDER BY rowid DESC LIMIT 200")],
-                'confirmed': [dict(json.loads(body), at=at, deal_id=deal_id) for deal_id, body, at in engine.store.db.execute(
-            "SELECT deal_id,body,at FROM sales_record WHERE kind='confirmed' ORDER BY rowid DESC LIMIT 200")]}
+        def records(kind):
+            # У разделённой сделки («200 из 500» и остаток) записи скопированы в обе части: в реестре заказ один раз.
+            return [dict(json.loads(body), at=at, deal_id=deal_id) for deal_id, body, at in engine.store.db.execute(
+                "SELECT deal_id,body,at FROM sales_record WHERE rowid IN"
+                " (SELECT MIN(rowid) FROM sales_record WHERE kind=? GROUP BY body,at) ORDER BY rowid DESC LIMIT 200",
+                (kind,))]
+
+        return {'contracts': records('contract_register'), 'confirmed': records('confirmed')}

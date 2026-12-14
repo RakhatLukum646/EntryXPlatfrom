@@ -56,6 +56,9 @@ class MemoryCRM:
         self.data[kind][key].update(copy.deepcopy(value))
         return self.get(kind, key)
 
+    def delete(self, kind, key):
+        self.data.get(kind, {}).pop(key, None)
+
     def attach(self, name, data, deal_id):
         self.files.append((name, data, deal_id))
 
@@ -281,13 +284,16 @@ class TargetFlowTests(unittest.TestCase):
             fields[f["key"]] = ("2000-01-01" if f.get("type") == "date" else "09:00" if f.get("type") == "time"
                                 else "120" if f.get("type") == "number" else f["choices"][0] if f.get("choices")
                                 else "СНТ-1" if f.get("pattern") else "Значение")
+        if "trucksPlanned" in fields:
+            fields["trucksPlanned"] = "1"
         if any(f.get("choices_from") == "carriers" for f in step.get("fields", [])):
             fields.update(carrierName="Добавить ТОО", newCarrierName="ТОО Тест", newCarrierBin="123456789012")
         fields.update(overrides or {})
         kinds = options_of(step)[opt].get("upload") or []
         kinds = [kinds] if isinstance(kinds, str) else kinds
         files = [(f"{k}.mp4" if k == "storage_video" else f"{k}.pdf", b"%PDF-test", k) for k in kinds]
-        checks = checks_of(step, self.crm.get("opportunities", row[1]) or {})  # человек отмечает все пункты
+        shown = self.engine.trucks.view(self.crm.get("opportunities", row[1]) or {}, step)  # что видно в карточке
+        checks = checks_of(step, shown)  # человек отмечает все пункты
         result = self.engine.answer(row[0], opt, checks=checks, fields=fields, files=files,
                                     files_dir=Path(self.temp.name) / "files")
         if not result.get("kept"):
@@ -1009,9 +1015,13 @@ class TargetFlowTests(unittest.TestCase):
         self.assertEqual(info["Срок поставки на объект (план)"], "8 декабря 2099")
         self.assertEqual(info["Дверей"], "120")
         self.assertIn("120 дверей", info["Груз"])
+        self.assertNotIn("doorsCount", [f["key"] for f in card["fields"]])  # число известно — не спрашиваем
         self.crm.update("opportunities", "project1", {"readyDate": "2099-12-20"})
         card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
         self.assertIn("Примут двери к 20 декабря 2099", card["checks"])
+        self.crm.update("opportunities", "project1", {"doorsCount": ""})
+        card = card_of(self.views, step_of(row), self.crm.get("opportunities", "project1"), row)
+        self.assertIn("doorsCount", [f["key"] for f in card["fields"]])  # нигде нет — спрашиваем
 
     def test_complete_flow_with_and_without_factory_advance(self):
         for advance in (False, True):
@@ -1035,7 +1045,7 @@ class TargetFlowTests(unittest.TestCase):
                     self.answer(row, int(advance) if screen == "1/17" else 0,
                                 {"needCustomerAdvance": "Не нужен"} if screen == "1/1" else None)
                 self.assertEqual(self.crm.get("opportunities", "project1")["stage"], "OPLACHENO")
-                self.assertEqual(len(visited), 80 if advance else 75)
+                self.assertEqual(len(visited), 81 if advance else 76)  # с «Заполнить фуру»
                 self.assertEqual(len(self.open_rows()), 0)
                 dropped = self.store.db.execute("select count(*) from task where done=2").fetchone()[0]
                 self.assertEqual(dropped, 0, "the bot closed a task without an answer")

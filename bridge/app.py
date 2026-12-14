@@ -45,6 +45,7 @@ from inbox import hot_count, inbox  # noqa: E402
 from tracker import all_tasks, tracker  # noqa: E402
 from twenty import Twenty  # noqa: E402
 import appdata  # noqa: E402
+from logistics_request import USE_FORM  # noqa: E402
 import carrier  # noqa: E402
 from pto import Client, Pto  # noqa: E402
 import doc_reader  # noqa: E402
@@ -53,6 +54,7 @@ from mailer import Mailer  # noqa: E402
 from registry import Registry  # noqa: E402
 import webchat  # noqa: E402
 import chat_docs  # noqa: E402
+from bot import ERRANDS, Bot  # noqa: E402
 import delivery_docs  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -576,6 +578,16 @@ def chat_page(request: Request):
 
 
 
+@app.get("/bot.js", include_in_schema=False)
+def bot_js() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("static") / "bot.js", media_type="text/javascript")
+
+
+@app.get("/logistics.js", include_in_schema=False)
+def logistics_js() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("static") / "logistics.js", media_type="text/javascript")
+
+
 @app.get("/app.css", include_in_schema=False)
 def app_css() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "app.css", media_type="text/css")
@@ -596,6 +608,8 @@ def me_api(agent: str, request: Request) -> dict:
     """Экраны приложения: мои дела с вариантами ответа, мои проекты, на ком шаг, журнал сделки."""
     check_agent(request, agent)
     data=appdata.me(views,agent)
+    with lock:
+        data['errands']=assistant.inbox(agent,request.state.user)
     person=auth.users[request.state.user]
     if person.get('account_id') and request.state.agents is not None:data['people']=[person['name']]
     data['alerts']=[a for a in service_desk.business.alerts() if request.state.agents is None or
@@ -611,12 +625,22 @@ def agents_api(request: Request) -> list[dict]:
 @app.get("/api/history")
 def history_api(request: Request, agent: str, conversation_id: str = "", scope: str = "") -> dict:
     check_agent(request, agent)
+    login = request.state.user
+    if conversation_id == "new" and not scope:
+        assistant.clear(agent, login)  # «Новый разговор» — и ответы бота начинаются заново
+    own = assistant.history(agent, login, scope)
     try:
-        return webchat.history(agent, conversation_id, scope)
+        data = webchat.history(agent, conversation_id, scope)
     except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+        # У роли нет ассистента в Dify: ответы бота по правилам всё равно показываем.
+        if agent not in PROCESS["agents"]:
+            raise HTTPException(404, str(exc)) from exc
+        data = {"opening": "", "conversation_id": "", "messages": []}
     except httpx.HTTPError as exc:
-        raise HTTPException(502, f"Dify недоступен: {exc}") from exc
+        if not own:
+            raise HTTPException(502, f"Dify недоступен: {exc}") from exc
+        data = {"opening": "", "conversation_id": "", "messages": []}
+    return {**data, "messages": sorted([*data["messages"], *own], key=lambda m: m.get("at") or 0)}
 
 
 def local_answer(agent: str, query: str) -> Iterator[str]:
@@ -628,31 +652,47 @@ def local_answer(agent: str, query: str) -> Iterator[str]:
     yield webchat.sse({"event": "message_end"})
 
 
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+def widget_response(widget: dict) -> StreamingResponse:
+    def once() -> Iterator[str]:
+        yield webchat.sse({"event": "widget", "widget": widget})
+        yield webchat.sse({"event": "message_end"})
+    return StreamingResponse(once(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+async def rule_answer(agent: str, login: str, query: str, scope: str, only: set | None = None) -> dict | None:
+    """Ответ ассистента по правилам. Сломался — вопрос уходит дальше, как будто правило не подошло."""
+    def run() -> dict | None:
+        with lock:
+            return assistant.answer(agent, login, query, scope, only=only)
+    try:
+        return await run_in_threadpool(run)
+    except Exception:
+        log.exception("bot rules %s: %r", agent, query[:200])
+        return None
+
+
+def with_model_mark(stream: Iterator[str]) -> Iterator[str]:
+    yield webchat.sse({"event": "model"})
+    yield from stream
+
+
 @app.post("/api/chat")
 async def chat_api(request: Request) -> StreamingResponse:
     body = await request.json()
     agent, query = body.get("agent", ""), (body.get("query") or "").strip()
     check_agent(request, agent)
+    login, scope = request.state.user, body.get("scope") or ""
+    free = agent in PROCESS["agents"] and query and not engine.store.pending(agent) and (
+        query == CMD_PROJECTS or not query.startswith(COMMANDS))
+    # Поручения («поставь задачу до пятницы») проверяем раньше разбора полей карточки: иначе дату заберёт карточка.
+    if free and (widget := await rule_answer(agent, login, query, scope, ERRANDS | {"projects"})):
+        return widget_response(widget)
     if agent in PROCESS["agents"] and (query.startswith(COMMANDS) or engine.store.pending(agent)):
-        return StreamingResponse(local_answer(agent, query), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return StreamingResponse(local_answer(agent, query), media_type="text/event-stream", headers=SSE_HEADERS)
     if agent in PROCESS["agents"] and query:
-        # «Какие документы есть», «дай счёт завода» — мост отвечает сам, ссылками на файлы сделки.
-        def documents() -> str | None:
-            with lock:
-                return chat_docs.answer(query, body.get("scope") or "", [d for d in crm.list("opportunities") if can_see_deal(engine,d['id'])],
-                                        engine.store.docs, PUBLIC_URL)
-        try:
-            listed = await run_in_threadpool(documents)
-        except Exception as exc:
-            log.warning("chat docs %s: %s", agent, exc)
-            listed = None
-        if listed:
-            def links() -> Iterator[str]:
-                yield webchat.sse({"event": "message", "answer": listed})
-                yield webchat.sse({"event": "message_end"})
-            return StreamingResponse(links(), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         # «Двери технические, аванс не нужен, 20 дней» — поля открытой карточки: мост записывает их сам.
         def fill() -> str | None:
             with lock:
@@ -666,14 +706,68 @@ async def chat_api(request: Request) -> StreamingResponse:
             def once() -> Iterator[str]:
                 yield webchat.sse({"event": "message", "answer": filled})
                 yield webchat.sse({"event": "message_end"})
-            return StreamingResponse(once(), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+            return StreamingResponse(once(), media_type="text/event-stream", headers=SSE_HEADERS)
+        # Всё, что узнаётся по правилам: статусы, документы, заказы CRM — без модели.
+        if widget := await rule_answer(agent, login, query, scope):
+            return widget_response(widget)
+        # «Скачать счёт по сделке» и другие просьбы о файле, которые правила не узнали.
+        def documents() -> str | None:
+            with lock:
+                return chat_docs.answer(query, scope, [d for d in crm.list("opportunities") if can_see_deal(engine,d['id'])],
+                                        engine.store.docs, PUBLIC_URL)
+        try:
+            listed = await run_in_threadpool(documents)
+        except Exception as exc:
+            log.warning("chat docs %s: %s", agent, exc)
+            listed = None
+        if listed:
+            def links() -> Iterator[str]:
+                yield webchat.sse({"event": "message", "answer": listed})
+                yield webchat.sse({"event": "message_end"})
+            return StreamingResponse(links(), media_type="text/event-stream", headers=SSE_HEADERS)
+        if not webchat.available(agent):
+            widget = assistant.unknown()
+            assistant.remember(agent, login, scope, query, widget)
+            return widget_response(widget)
     return StreamingResponse(
-        webchat.stream(agent, query, body.get("conversation_id") or "", body.get("scope") or "",
-                       access=auth.context_token(request.state.user,agent) if request.state.agents is not None and auth.users[request.state.user].get('account_id') else ''),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        with_model_mark(webchat.stream(agent, query, body.get("conversation_id") or "", scope,
+                        access=auth.context_token(login,agent) if request.state.agents is not None and auth.users[login].get('account_id') else '')),
+        media_type="text/event-stream", headers=SSE_HEADERS,
     )
+
+
+@app.post("/api/bot/reply")
+async def bot_reply(request: Request) -> dict:
+    body = await request.json()
+    check_agent(request, body.get("agent", ""))
+
+    def run() -> dict:
+        with lock:
+            return assistant.reply_errand(body.get("agent", ""), int(body.get("id") or 0), str(body.get("text") or "")[:2000])
+    try:
+        return await run_in_threadpool(run)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/bot/letter")
+async def bot_letter(request: Request) -> dict:
+    """Письмо уходит только по кнопке «Отправить» под черновиком."""
+    body = await request.json()
+    check_agent(request, body.get("agent", ""))
+
+    def run() -> dict:
+        with lock:
+            return assistant.send_letter(request.state.user, int(body.get("id") or 0), str(body.get("email") or "")[:320],
+                                         str(body.get("body") or "")[:8000])
+    try:
+        return await run_in_threadpool(run)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
@@ -707,7 +801,7 @@ async def answer_api(request: Request) -> dict:
         idx = int(body.get("opt") or 0)
         if 0 <= idx < len(opts):
             # Медленное распознавание до замка; engine.answer повторно сверяет факты с актуальной сделкой.
-            reviewer.validate(step, opts[idx], {**(crm.get("opportunities", row[1]) or {}), **(body.get("fields") or {})},
+            reviewer.validate(step, opts[idx], {**card_deal(row), **(body.get("fields") or {})},
                               files, body.get("checks") or [], task_id)
             if step.get('sales_workspace'):
                 from sales_book import book_of
@@ -715,6 +809,8 @@ async def answer_api(request: Request) -> dict:
                     if kind not in ('sales_render', 'sales_design'):
                         book_of(engine).read(name, data)  # OCR/model work before the shared workflow lock.
         with lock:
+            if engine.requests.uses_form(task_id):
+                raise ValueError(USE_FORM)
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
                                 files, body.get("reason"), FILES_DIR, PUBLIC_URL)
@@ -733,6 +829,95 @@ async def answer_api(request: Request) -> dict:
             "fields": res["fields"]}
 
 
+@app.post("/api/truck")
+async def truck_api(request: Request) -> dict:
+    """Состав фуры с карточки: положить заказ, убрать, поменять порядок выгрузки, добавить или убрать фуру."""
+    body = await request.json()
+    task_id, agent = body.get("task_id") or "", body.get("agent") or ""
+    row = own_task(request, task_id, agent)
+
+    def run() -> None:
+        with lock:
+            step = step_of(row) or {}
+            trucks = engine.trucks
+            if not step.get("truck") or task_id not in engine.store.open_task_ids() or not trucks.card(step):
+                raise ValueError("Состав фуры меняют на открытой карточке фуры.")
+            truck, deal, action = step["truck"], str(body.get("deal") or ""), body.get("action")
+            if action == "up":
+                trucks.move_up(truck, deal)
+                return
+            if step.get("id") != "3/6":
+                raise ValueError("Состав меняют на карточке «Заполнить фуру».")
+            if action == "put":
+                trucks.put(truck, deal, body.get("doors"))
+            elif action == "out":
+                trucks.take_out(truck, deal)
+            elif action == "capacity":
+                trucks.set_capacity(truck, body.get("doors"))
+            elif action == "add":
+                trucks.add_truck(truck)
+            elif action == "drop":
+                trucks.drop_truck(truck)
+            else:
+                raise ValueError("Неизвестное действие.")
+
+    try:
+        await run_in_threadpool(run)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
+
+
+def request_task(request: Request, task_id: str, agent: str) -> tuple:
+    row = own_task(request, task_id, agent)
+    if (step_of(row) or {}).get("id") != "3/1":
+        raise HTTPException(400, "Заявку собирают из задачи «Отправить заявку на логистику».")
+    return row
+
+
+async def locked(work) -> dict:
+    def run() -> dict:
+        with lock:
+            return work()
+
+    try:
+        return await run_in_threadpool(run)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/logistics-request")
+async def logistics_request_form(request: Request, task_id: str, agent: str) -> dict:
+    """Новая заявка на машину: текущий заказ, заводы и заказы, которые ждут логистику."""
+    request_task(request, task_id, agent)
+    return await locked(lambda: engine.requests.form(task_id))
+
+
+@app.post("/api/logistics-request/{action}")
+async def logistics_request_api(action: str, request: Request) -> dict:
+    """check — итог, порядок разгрузки и что мешает отправить; send — «Отправить Руслану»;
+    ask-gis — попросить менеджера сделки добавить ссылку 2ГИС."""
+    if action not in ("check", "send", "ask-gis"):
+        raise HTTPException(404, "Неизвестное действие.")
+    body = await request.json()
+    task_id, agent = body.get("task_id") or "", body.get("agent") or ""
+    request_task(request, task_id, agent)
+    if action == "ask-gis":
+        return await locked(lambda: engine.requests.ask_gis(task_id, str(body.get("deal") or "")))
+    draft = body.get("draft")
+    if not isinstance(draft, dict):
+        raise HTTPException(400, "Нет данных заявки.")
+    if action == "check":
+        return await locked(lambda: engine.requests.check(task_id, draft))
+    return await locked(lambda: engine.requests.send(task_id, draft, agent, FILES_DIR, PUBLIC_URL))
+
+
+def card_deal(row: tuple) -> dict:
+    """Сделка такой, какой её видит человек в карточке: у шага фуры — машина, водитель и счета всех заказов.
+    Проверки файлов и галочек сверяются с ней, иначе пункты карточки не совпадают с проверяемыми."""
+    return engine.trucks.view(crm.get("opportunities", row[1]) or {}, step_of(row) or {})
+
+
 # Здесь не тот файл закрывает шаг и двигает деньги: проверяем не только при выборе, но и при ответе.
 VERIFIED = ("factory_payment", "customer_advance_payment", "customer_invoice", "customer_payment", *doc_check.OWN, *doc_check.SIGNS)
 
@@ -745,7 +930,7 @@ def verify_files(row: tuple, idx: int, files: list[tuple]) -> None:
         kind = kind or (kinds[0] if len(kinds) == 1 else "")
         if kind not in VERIFIED:
             continue
-        deal = deal or crm.get("opportunities", row[1]) or {}
+        deal = deal or card_deal(row)
         try:
             out = checker.run(name, data, kind, deal)
         except Exception as exc:  # проверка не ответила — не запираем задачу
@@ -761,7 +946,7 @@ def verify_seal(row: tuple, idx: int, files: list[tuple], checks: list[str]) -> 
     opts = options_of(step)
     if not files or not 0 <= idx < len(opts) or not opts[idx].get("seal_check"):
         return
-    left = [c for c in checks_of(step, crm.get("opportunities", row[1]) or {}) if c not in checks]
+    left = [c for c in checks_of(step, card_deal(row)) if c not in checks]
     for _, data, _ in files:
         if problem := doc_check.seal_refusal(checker.seal(doc_check.sha(data)), left, opts[idx].get("seal_strict", False)):
             raise ValueError(problem)
@@ -824,11 +1009,11 @@ async def check_api(request: Request) -> dict:
         return files
     files = supplied()
     if body.get("kind") in delivery_docs.SLOTS:
-        deal = await run_in_threadpool(crm.get, "opportunities", row[1])
+        deal = await run_in_threadpool(card_deal, row)
         def review():
             reads = [reviewer.read(name, data) for name, data in files]
             read = reviewer.bundle(reads) if body["kind"] in delivery_docs.BUNDLED else reads[0]
-            return reviewer.file_review(body["kind"], read, deal or {})
+            return reviewer.file_review(body["kind"], read, deal)
         return await run_in_threadpool(review)
     try:
         data = base64.b64decode(body.get("data") or "", validate=True)
@@ -837,7 +1022,7 @@ async def check_api(request: Request) -> dict:
     if len(data) > MAX_FILE:
         raise HTTPException(413, f"Файл «{body.get('name')}» больше 25 МБ.")
     try:
-        deal = await run_in_threadpool(crm.get, "opportunities", row[1])
+        deal = await run_in_threadpool(card_deal, row)
         out = await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "", deal)
         if (warn := doors_vs_deal(row[1], out)):
             out["ask"] = [*out.get("ask", []), warn]
@@ -873,7 +1058,8 @@ def carrier_draft_api(request: Request, agent: str, task_id: str) -> Response:
     """Типовой черновик договора перевозки по данным сделки и реквизитам из файла Руслана (шаг 4/1)."""
     row = own_task(request, task_id, agent)
     deal = crm.get("opportunities", row[1]) or {}
-    shown = {**deal, **engine.suggested(step_of(row) or {}, deal)}
+    whole = engine.trucks.view(deal, step_of(row) or {})
+    shown = {**whole, **engine.suggested(step_of(row) or {}, whole)}
     return Response(carrier.contract(lambda text: fill(text, shown) or ""),
                     media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     headers={"Content-Disposition": "attachment; filename=\"carrier-contract-draft.docx\""})
@@ -992,6 +1178,7 @@ def status() -> str:
 
 
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))
+assistant = Bot(crm, engine, views)
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
 reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())
 checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env(),

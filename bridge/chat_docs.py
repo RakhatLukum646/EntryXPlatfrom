@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Callable
 
+from deal_names import short_name
 from engine import DOC_TYPES
 
 PREFIX = re.compile(r"^\s*по сделке «([^»]*)»\s*:\s*", re.I)
@@ -28,7 +29,7 @@ def norm(text: str) -> str:
 
 
 def short(deal: dict) -> str:
-    return (deal.get("name") or "Сделка").split(" · ")[0].strip()
+    return short_name(deal.get("name"))
 
 
 def pick_deals(question: str, named: str, scope: str, deals: list[dict]) -> list[dict]:

@@ -24,6 +24,10 @@ import yaml
 import carrier
 import doc_check
 import logistics
+from deal_names import short_name
+from deal_split import DealParts
+from logistics_request import LogisticsRequests
+from trucks import COMPOSE_STEP, DEPARTURE_STAGE, REQUEST_STEP, Trucks
 from twenty import Twenty
 
 log = logging.getLogger("entryx.engine")
@@ -195,7 +199,8 @@ def overdue_days(deal: dict) -> str:
 
 
 def payment_rest(deal: dict) -> str:
-    """Сколько заказчик должен за поставку: счёт после отгрузки минус оплаченный аванс и частичные оплаты."""
+    """Сколько заказчик должен за поставку: счёт после отгрузки минус оплаченный аванс и частичные оплаты.
+    У разделённого заказа из аванса вычитаем то, что уже зачтено в счетах других частей (`advanceCredited`)."""
     def num(key):
         try:
             return Decimal(str(deal.get(key) or "0").replace(" ", "").replace("\u00a0", "").replace(",", "."))
@@ -205,7 +210,7 @@ def payment_rest(deal: dict) -> str:
         return ""
     rest = num("shipmentCustomerInvoiceSum") - num("customerPaidSum")
     if deal.get("customerAdvancePaid"):
-        rest -= num("customerAdvanceSum")
+        rest -= max(num("customerAdvanceSum") - num("advanceCredited"), Decimal(0))
     return str(int(rest) if rest == rest.to_integral_value() else rest) if rest > 0 else ""
 
 
@@ -216,7 +221,8 @@ def fill(text: str, deal: dict) -> str | None:
     `{поле|текст}` — если поле пустое, подставить текст (тогда None не будет).
     """
     ours = str(deal.get("ourCompany") or "").strip()
-    values = {"deal": (deal.get("name") or "Сделка").split(" · ")[0].strip(), "deliveryDate": delivery_date(deal),
+    values = {"deal": short_name(deal.get("name")), "deliveryDate": delivery_date(deal),
+              "managerName": deal.get("managerName"),  # имя менеджера этого заказа: подставляет тот, кто показывает текст
               "paymentRest": payment_rest(deal), "overdueDays": overdue_days(deal),
               "contractPaymentDue": deal.get("contractPaymentDue") or deal.get("paymentDue"),
               "ourRequisites": (PROCESS.get("requisites") or {}).get(ours) or "",
@@ -384,14 +390,15 @@ class Store:
             )
             self.db.commit()
 
-    def step_state(self, deal_id: str, step_id: str) -> tuple[bool | None, str]:
-        """Задача шага по сделке: (закрыта, последняя нажатая кнопка). (None, "") — задачи ещё не было."""
+    def step_state(self, deal_id: str, step_id: str, truck: str | None = None) -> tuple[bool | None, str]:
+        """Задача шага по сделке (или по одной её фуре): (закрыта, последняя нажатая кнопка).
+        (None, "") — задачи ещё не было."""
         state: tuple[bool | None, str] = (None, "")
         for done, spec, label in self.db.execute(
                 "select t.done, t.spec, a.label from task t left join answer a on a.task_id=t.id"
                 " where t.deal_id=? and t.done<2 order by t.rowid", (deal_id,)).fetchall():
             step = json.loads(spec or "{}")
-            if step.get("id") == step_id and not step.get("branch"):
+            if step.get("id") == step_id and not step.get("branch") and (not truck or step.get("truck") == truck):
                 state = (bool(done), label or "")
         return state
 
@@ -637,6 +644,11 @@ STEP_CATALOG = {step["id"]: step for stage in STAGES.values() for wave in stage.
                 for root in wave for step in process_steps(root) if step.get("id")}
 
 
+def step_key(step: dict) -> tuple:
+    """Какой это шаг: номер карточки и фура."""
+    return step.get("id"), step.get("truck")
+
+
 def step_of(row: tuple) -> dict | None:
     """Шаг процесса задачи: из сохранённого JSON, а для старых задач — поиском по этапу, роли и карточке."""
     _, _, stage, wave, role, card, _, spec = row
@@ -671,6 +683,9 @@ class Engine:
 
     def __init__(self, crm: Twenty, agents: Agents, store: Store) -> None:
         self.crm, self.agents, self.store = crm, agents, store
+        self.trucks = Trucks(self)  # фуры: несколько заказов в машине, большой заказ — в нескольких
+        self.requests = LogisticsRequests(self)  # заявка «ЛГ-NNN»: одна машина, несколько заказов и заводов
+        self.parts = DealParts(self)  # частичная отгрузка: «N из M» и остаток
         self.draft_pool = ThreadPoolExecutor(max_workers=len(PROCESS["roles"]))
         self.default_member = os.getenv("TWENTY_DEFAULT_MEMBER_ID") or None
         if not self.default_member:
@@ -685,8 +700,8 @@ class Engine:
     def needed(self, deal: dict, item: dict) -> bool:
         return self.flag(deal, item.get("when"))
 
-    @staticmethod
-    def available_on(step: dict, deal: dict):
+    def available_on(self, step: dict, deal: dict):
+        deal = self.trucks.view(deal, step)  # у задачи фуры даты берутся из фуры
         if step.get('_test_opened_on'):
             return datetime.fromisoformat(step['_test_opened_on']).date()
         if step.get('_on'):  # дата самой задачи (еженедельный запрос статуса), не поле сделки
@@ -699,9 +714,9 @@ class Engine:
         except ValueError:
             return None
 
-    @staticmethod
-    def due_from_field(step: dict, deal: dict) -> str | None:
+    def due_from_field(self, step: dict, deal: dict) -> str | None:
         """Срок задачи по дате из сделки (`due_field` ± `due_offset`), 18:00 по Астане."""
+        deal = self.trucks.view(deal, step)
         if step.get('_due'):  # человек перенёс напоминание (`snooze`)
             return datetime.fromisoformat(step['_due']).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
         if step.get('_test_opened_on'):
@@ -744,7 +759,8 @@ class Engine:
 
     def pending_before(self,step,deal):
         # Missing history is allowed for legacy deals imported at a later stage.
-        return [key for key in step.get('after_steps',[]) if self.store.step_state(deal.get('id'),key)[0] is False]
+        return [key for key in step.get('after_steps',[])
+                if self.store.step_state(deal.get('id'),key,step.get('truck'))[0] is False]
 
     def available(self, step: dict, deal: dict) -> bool:
         if self.pending_before(step,deal):return False
@@ -780,12 +796,17 @@ class Engine:
 
     # --- entry points --------------------------------------------------------
     def on_deal(self, deal: dict) -> None:
+        if self.parts.pending(deal["id"]):
+            return  # копия сделки, которую деление ещё не записало
+        if self.parts.complete(deal["id"]):  # деление оборвалось на полпути — доделали
+            deal = self.crm.get("opportunities", deal["id"])
         from sales_book import book_of
         book_of(self).poll(deal)
         stage_key = deal.get("stage")
         if stage_key not in STAGES:
             return
         if not STAGES[stage_key].get("service"):
+            self.requests.finish(deal["id"])  # отправка заявки оборвалась на полпути — доделываем
             self.refresh_due(deal)
             self.drop_stale(deal, stage_key)
         if not STAGES[stage_key].get("service") and stage_key != "OPLACHENO":
@@ -893,10 +914,15 @@ class Engine:
         другого этапа — хвост ручного перевода. Закрываем её с пометкой, цепочку не продолжаем.
         """
         rows = self.store.db.execute(
-            "select id, stage, role, card from task where deal_id=? and done=0 and blocking=1 and stage<>?",
+            "select id, stage, role, card, spec from task where deal_id=? and done=0 and blocking=1 and stage<>?",
             (deal["id"], stage_key)).fetchall()
         label = STAGES[stage_key]["label"]
-        for task_id, stage, role, card in rows:
+        order = [s["key"] for s in PROCESS["stages"]]
+        for task_id, stage, role, card, spec in rows:
+            step = json.loads(spec or "{}")
+            if ((step.get("truck") or step.get("early")) and stage in order and stage_key in order
+                    and order.index(stage) > order.index(stage_key)):
+                continue  # фура ушла вперёд, а сделка ждёт вторую фуру
             task = self.crm.get("tasks", task_id) or {}
             if task.get("id"):
                 body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
@@ -913,15 +939,14 @@ class Engine:
         rows = self.store.db.execute(
             "select rowid, stage, wave, spec, done from task where deal_id=? order by rowid", (deal["id"],)
         ).fetchall()
-        recorded = [(seq, json.loads(spec or "{}").get("id")) for seq, _, _, spec, _ in rows]
+        recorded = [(seq, step_key(json.loads(spec or "{}"))) for seq, _, _, spec, _ in rows]
         for seq, stage, wave, spec, done in rows:
             if done != 1 or stage not in STAGES:
                 continue
             step = json.loads(spec or "{}")
-            nxt = chain_next(step)
-            for child in ([nxt] if nxt else []) + spawned(step):
-                screen = child.get("id")
-                if screen and self.needed(deal, child) and not any(n > seq and key == screen for n, key in recorded):
+            for child in self.following(step):
+                screen = step_key(child)
+                if screen[0] and self.needed(deal, child) and not any(n > seq and key == screen for n, key in recorded):
                     self.create_tasks(deal, STAGES[stage], wave, [child])
                     recorded.append((seq + 0.5, screen))
 
@@ -939,18 +964,24 @@ class Engine:
             return
         # Цепочка оборвалась: задача закрыта, а следующая за ней не создалась.
         made = self.store.tasks_after(deal["id"], stage_key, wave, self.store.stage_since(deal["id"]))
-        ids = {s.get("id") for s in made}
+        ids = {step_key(s) for s in made}
         for s in made:
-            nxt = chain_next(s) if s["_done"] else None
-            if nxt and nxt.get("id") not in ids:
+            nxt = next(iter(self.following(s, spawn=False)), None) if s["_done"] else None
+            if nxt and step_key(nxt) not in ids and not self.trucks.has(deal["id"], nxt.get("id"), nxt.get("truck")):
                 log.warning("deal %s: chain %s broke after %s, creating %s", deal.get("name"), stage_key, s.get("id"), nxt.get("id"))
                 self.create_tasks(deal, STAGES[stage_key], wave, [nxt])
                 return
         # Сверяем по роли и карточке, а не по тексту шага: текст в stages.yaml могли поправить после создания.
         have = [(r, c) for r, c in self.store.wave_roles(deal["id"], stage_key, wave, self.store.stage_since(deal["id"]))]
         missing = []
+        lanes = bool(self.trucks.of_deal(deal["id"]))
         for s in waves[wave]:
             if not self.needed(deal, s):
+                continue
+            if lanes and self.trucks.is_lane(s):
+                missing += self.trucks.expand(deal, [s])  # по задаче на каждую фуру, которой ещё нет
+                continue
+            if not self.trucks.expand(deal, [s]):
                 continue
             if (s["role"], s["card"]) in have:
                 have.remove((s["role"], s["card"]))
@@ -963,9 +994,35 @@ class Engine:
             self.open_wave(deal, stage_key, wave + 1)  # задачи волны закрыты, а следующая не открылась
 
     def on_task_done(self, task_id: str) -> None:
+        siblings = self.trucks.siblings(task_id)
         row = self.store.mark_done(task_id)
         if not row:
             return
+        truck = (step_of(self.store.task_row(task_id)) or {}).get("truck")
+        self._task_done(task_id, row)
+        for twin in siblings:  # шаг фуры: у остальных её заказов он тоже сделан
+            self.close_twin(twin, "Шаг фуры сделан в общей карточке.")
+            if twin_row := self.store.mark_done(twin):
+                self._task_done(twin, twin_row)
+        if truck:
+            self.trucks.advance(truck)
+
+    def close_twin(self, task_id: str, why: str) -> None:
+        task = self.crm.get("tasks", task_id) or {}
+        if task.get("id") and task.get("status") != "DONE":
+            body = ((task.get("bodyV2") or {}).get("markdown") or "").rstrip()
+            self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {"markdown": f"{body}\n\n**Фура:** {why}"}})
+
+    @staticmethod
+    def following(step: dict, spawn: bool = True) -> list[dict]:
+        """Следующие задачи цепочки. Номер фуры переходит по цепочке вместе с задачей."""
+        nxt = chain_next(step)
+        more = ([nxt] if nxt else []) + (spawned(step) if spawn else [])
+        if step.get("truck"):
+            more = [{**s, "truck": step["truck"]} for s in more]
+        return more
+
+    def _task_done(self, task_id: str, row: tuple) -> None:
         deal_id, stage_key, wave = row
         role, card = self.store.db.execute("select role, card from task where id=?", (task_id,)).fetchone()
         person = PROCESS["roles"][role]["person"]
@@ -977,8 +1034,7 @@ class Engine:
         # Цепочка и вилка задач: продолжаются и после смены этапа (дорожка монтажа идёт параллельно),
         # но не у отменённой или отложенной сделки.
         step = step_of(self.store.task_row(task_id)) or {}
-        nxt = chain_next(step)
-        more = ([nxt] if nxt else []) + spawned(step)
+        more = self.following(step)
         if more and known_stage in STAGES and not STAGES[known_stage].get("service") and stage_key in STAGES:
             deal = self.crm.get("opportunities", deal_id)
             more = [s for s in more if self.needed(deal, s)]
@@ -1049,12 +1105,13 @@ class Engine:
         stage = STAGES[stage_key]
         waves = stage.get("waves", [])
         while wave < len(waves):
-            steps = [s for s in waves[wave] if self.needed(deal, s)]
+            steps = self.trucks.expand(deal, [s for s in waves[wave] if self.needed(deal, s)])
             if steps:
                 self.store.set_deal(deal["id"], stage_key, wave)
                 self.create_tasks(deal, stage, wave, steps)
-                if any(s.get("blocking", True) for s in steps):
-                    return
+            if self.store.wave_open_blocking(deal["id"], stage_key, wave):  # в том числе задачи фуры, открытые раньше
+                self.store.set_deal(deal["id"], stage_key, wave)
+                return
             wave += 1
         self.store.set_deal(deal["id"], stage_key, wave)
         self.try_advance(deal, stage_key)
@@ -1083,6 +1140,12 @@ class Engine:
                 log.info("deal %s held at %s: %s", deal.get("name"), stage_key, gate["message"])
                 self.store.set_deal(deal["id"], stage_key, wave, held=gate["message"])
                 self.store.log(deal["id"], "held", f"Стоит: {gate['message']}")
+            return
+        if stage_key == DEPARTURE_STAGE and (message := self.trucks.departure_wait(deal["id"])):
+            _, wave, held = self.store.deal(deal["id"])
+            if held != message:
+                self.store.set_deal(deal["id"], stage_key, wave, held=message)
+                self.store.log(deal["id"], "held", f"Стоит: {message}")
             return
         if self.waits(deal, stage_key):
             return  # ждём даты (`leave_on`): следующий опрос повторит попытку
@@ -1164,7 +1227,8 @@ class Engine:
             alias = {"5/3": "5/2", "7/4": "7/3", "9/3": "9/2", "11/8": "11/2", "11/3": "11/9"}
             current = STEP_CATALOG.get(alias.get(step.get("id"), step.get("id")))
             if current:  # даты самой задачи — не часть процесса, при обновлении карточки сохраняются
-                current = {**current, **{k: step[k] for k in ('_test_opened_on', '_on', '_due', '_remind') if step.get(k)}}
+                current = {**current,
+                           **{k: step[k] for k in ('_test_opened_on', '_on', '_due', '_remind', 'truck', 'early') if step.get(k)}}
             if current and current != step and not step.get("branch"):
                 # Refresh open cards in place, including their remaining chains. Completed history stays intact.
                 self.store.db.execute("update task set spec=? where id=?", (json.dumps(current, ensure_ascii=False), task_id))
@@ -1243,6 +1307,16 @@ class Engine:
                 deal = {**deal, "orderNumber": number}
                 draft = Agents._template(step, deal)
         role = PROCESS["roles"][step["role"]]
+        person = self.accounts.resolve(step['role'],deal) if getattr(self,'accounts',None) else None
+        person_name=(person or {}).get('name') or role['person']
+        # Задача фуры: текст про её груз и машину. Копии у остальных заказов фуры людям не показываются.
+        by_name = "{managerName" in (step.get("ask") or "")
+        truck = self.trucks.get(step.get("truck"))
+        if step.get("title") and not draft["by_agent"] and (truck or by_name):
+            draft = Agents._template(step, {**self.trucks.view(deal, step), **({"managerName": person_name} if by_name else {})})
+        hidden = bool(truck) and self.trucks.shared(step) and self.trucks.holders(truck["id"])[:1] != [deal["id"]]
+        if truck:
+            extra += f"**{self.trucks.label(truck)}:** {self.trucks.title(truck['id'])}.\n\n"
         opts = options_of(step)
         if len(opts) > 1:
             extra += "**Варианты ответа:** " + " / ".join(o["label"] for o in opts) + "\n\n"
@@ -1258,8 +1332,6 @@ class Engine:
                 f"{extra}Ответ — кнопкой варианта в чате агента («Что на мне сегодня») или отметкой задачи выполненной. "
                 f"{'Когда закрыты все задачи этапа, сделка перейдёт дальше.' if step.get('blocking', True) else 'Задача не держит переход этапа.'}"
             )
-        person = self.accounts.resolve(step['role'],deal) if getattr(self,'accounts',None) else None
-        person_name=(person or {}).get('name') or role['person']
         payload: dict = {
             "title": f"[{person_name}] {step['card']} · {draft['title']}"[:200],
             "bodyV2": {"markdown": body},
@@ -1285,7 +1357,7 @@ class Engine:
         self.store.add_task(task["id"], deal["id"], stage["key"], wave, step, payload.get("dueAt"))
         if person:
             self.accounts.assign(task['id'],deal['id'],step['role'],person['login'],'system')
-        self.store.log(deal["id"], "task", f"Задача для {person_name}: {draft['title']}")
+        self.store.log(deal["id"], "info" if hidden else "task", f"Задача для {person_name}: {draft['title']}")
         log.info("task for %s: %s", role["person"], payload["title"])
         return task["id"]
 
@@ -1378,11 +1450,13 @@ class Engine:
         opt = opts[idx]
         if not opt.get("reason"):  # текст причины от другой кнопки к этому ответу не относится
             reason = None
-        deal = self.crm.get("opportunities", deal_id) or {}
+        deal = self.trucks.view(self.crm.get("opportunities", deal_id) or {}, step)
         if self.pending_before(step,deal):
             raise ValueError('Сначала подтвердите готовность участка и договорённость с грузчиками: '+', '.join(self.pending_before(step,deal)))
         if not self.available(step, deal):
             raise ValueError(f"Эта задача запланирована на {self.available_on(step, deal).strftime('%d.%m.%Y')}.")
+        if step.get("id") == COMPOSE_STEP and not opt.get("keep"):
+            self.trucks.check_composition(step.get("truck"))
         problem = bool(opt.get("then") or opt.get("reason") or opt.get("stage"))
         files, checks = files or [], checks or []
         # Что человек написал текстом в чате — под полями формы: форма уже показывала эти значения.
@@ -1517,6 +1591,10 @@ class Engine:
         # Повторная загрузка счёта обновляет его реквизиты; старый авансовый счёт остаётся отдельным видом.
         stored.update(extracted)
         shown.update(extracted)
+        others: dict[str, dict] = {}  # что из ответа записать в остальные заказы фуры
+        if self.trucks.shared(step) and opt.get("save"):
+            others = self.trucks.record(deal_id, step, stored, fields)
+            stored = others.pop(deal_id, stored)
 
         if len(kinds) > 1:
             saved = []
@@ -1538,10 +1616,22 @@ class Engine:
                                          role, files_dir, public_url)
         if "siteChiefName" in stored or "siteChiefPhone" in stored:  # письма и справки читают единый «имя, телефон»
             stored["siteChief"] = ", ".join(x for x in (stored.get("siteChiefName"), stored.get("siteChiefPhone")) if x)
-        if (stored and opt.get("save")) or extracted:
-            self.crm.update("opportunities", deal_id, stored)
-            deal = {**deal, **stored}
-        if step.get('id')=='5/2' and opt.get('save'):
+        if ((values or stored) and opt.get("save")) or extracted:
+            if stored:
+                self.crm.update("opportunities", deal_id, stored)
+            deal = self.trucks.view({**deal, **stored}, step)
+            for other_id, changes in others.items():
+                if changes:
+                    self.crm.update("opportunities", other_id, changes)
+        if stored.get("shipmentCustomerInvoiceSum") or extracted.get("shipmentCustomerInvoiceSum"):
+            self.parts.credit_advance(deal_id)
+            deal = {**deal, "advanceCredited": self.crm.get("opportunities", deal_id).get("advanceCredited")}
+        if step.get("id") == REQUEST_STEP and opt.get("save"):
+            count = int(float(values.get("trucksPlanned") or 1))
+            if not 1 <= count <= 20:
+                raise ValueError("Укажите, сколько фур нужно: от 1 до 20.")
+            self.trucks.request(self.crm.get("opportunities", deal_id), count)
+        if step.get('id')=='5/2' and opt.get('save') and not self.trucks.many(step.get('truck')):
             from core_context import identity
             self.store.save_factory_contact(deal.get('factory'),deal.get('pickupAddress'),deal.get('factoryContact'),identity.get() or role)
         self.store.set_draft(task_id, None)
@@ -1561,10 +1651,20 @@ class Engine:
         if opt.get("mail"):
             mail = step.get("mail") or {}
             values_ = {**deal, "person": person}
-            paths = [p for kind in mail.get("attach") or [] for p in [self.doc_path(deal_id, kind, files_dir)] if p]
-            self.mailer.send(str(deal.get(mail.get("to")) or ""), fill(mail.get("subject") or "", values_) or "",
-                             fill(mail.get("body") or "", values_) or "", paths)
-            self.store.log(deal_id, "mail", f"Письмо «{fill(mail.get('subject') or '', values_)}» → {deal.get(mail.get('to'))}")
+            paths = [p for kind in mail.get("attach") or []
+                     for p in [self.doc_path(deal_id, kind, files_dir, step.get("truck"))] if p]
+            letters = [values_]
+            if mail.get("to") == "factoryEmail" and (factories := self.trucks.many(step.get("truck"))):
+                # Заводов несколько: каждому своё письмо про его заказы. Адреса проверяем до первой отправки.
+                if empty := [f["factory"] for f in factories if not f["email"]]:
+                    raise ValueError("Впишите почту завода: " + ", ".join(empty) + ".")
+                letters = [{**values_, "factoryEmail": f["email"],
+                            "name": " + ".join(self.trucks.base_name(d) for d in f["deals"])} for f in factories]
+            for letter_values in letters:
+                to = str(letter_values.get(mail.get("to")) or "")
+                subject = fill(mail.get("subject") or "", letter_values) or ""
+                self.mailer.send(to, subject, fill(mail.get("body") or "", letter_values) or "", paths)
+                self.store.log(deal_id, "mail", f"Письмо «{subject}» → {to}")
         mail_note = ""
         if letter := opt.get("comment_mail"):
             mail_note = self.send_comments(letter, deal, deal_id, person, reason or "", files_dir)
@@ -1639,7 +1739,44 @@ class Engine:
         if res.get("kept"):  # задача осталась открытой: нажатие и ответ бота всё равно видны в ленте
             data["kept"] = True
         self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
+        if step.get("id") == COMPOSE_STEP and not res.get("kept"):
+            self.trucks.compose(step["truck"], task_id)
+        for twin in self.trucks.siblings(task_id):
+            self.copy_answer(twin, task_id, step, role, opt, reply, data, files_dir, public_url)
         return {**res, "reply": reply, "files": saved, "fields": data["fields"], "next": following}
+
+    def copy_doc(self, doc: dict, source_id: str, deal_id: str, task_id: str,
+                 files_dir: Path | None = None, public_url: str = "") -> list[dict]:
+        """Копия файла в другую сделку той же фуры."""
+        root = files_dir or Path(os.getenv("FILES_DIR")
+                                or Path(os.getenv("BRIDGE_DB") or Path(__file__).with_name("bridge.db")).parent / "files")
+        path = next((root / source_id).glob(f"{doc['id']}_*"), None)
+        if not path:
+            return []
+        return self.save_files(deal_id, task_id, doc["kind"], [(doc["name"], path.read_bytes())], doc["role"], root, public_url)
+
+    def copy_answer(self, twin: str, task_id: str, step: dict, role: str, opt: dict, reply: str, data: dict,
+                    files_dir: Path | None, public_url: str) -> None:
+        """Ответ на шаг фуры — и в остальные её заказы: файлы, статусы в группу и запись в чате сделки."""
+        deal_id, other_id = self.store.task_row(task_id)[1], self.store.task_row(twin)[1]
+        mine = {d["id"]: d for d in self.store.docs(deal_id)}
+        copies = []
+        for doc in data.get("files") or []:
+            if doc["id"] in mine:
+                copies += self.copy_doc(mine[doc["id"]], deal_id, other_id, twin, files_dir, public_url)
+        other = self.trucks.view(self.crm.get("opportunities", other_id) or {}, step)
+        groups = opt.get("group") or []
+        posted = [fill(g, other) or g for g in ([groups] if isinstance(groups, str) else groups)]
+        for title in posted:
+            self.store.log(other_id, "group", f"В группу: {title}")
+        fields = dict(data.get("fields") or {})
+        if "readyDate" in fields:  # у каждого объекта своя дата разгрузки
+            fields["readyDate"] = other.get("readyDate") or fields["readyDate"]
+        copy = {**data, "files": copies, "fields": fields}
+        if posted:
+            copy["posted"] = posted
+            copy["snapshot"] = {k: other[k] for k in ["name", *PROCESS["fields"]] if other.get(k)}
+        self.store.save_answer(twin, other_id, role, opt["label"], reply, copy)
 
     def open_branch(self, deal_id: str, name: str) -> dict | None:
         """Открытая задача проблемной ветки `name` по сделке."""
@@ -1745,9 +1882,9 @@ class Engine:
         return (f"Сделка перейдёт на этап «{STAGES[stage['next']]['label']}» {leave.strftime('%d.%m.%Y')}: "
                 "тогда придут задачи по отгрузке.")
 
-    def doc_path(self, deal_id: str, kind: str, files_dir: Path | None) -> Path | None:
-        """Файл последней версии документа этого вида в сделке."""
-        docs = self.store.docs(deal_id, kind)
+    def doc_path(self, deal_id: str, kind: str, files_dir: Path | None, truck: str | None = None) -> Path | None:
+        """Файл последней версии документа этого вида в сделке (у задачи фуры — не из соседней фуры)."""
+        docs = self.trucks.own_docs(deal_id, self.store.docs(deal_id, kind), truck)
         if not docs:
             return None
         return next(((files_dir or Path("files")) / deal_id).glob(f"{docs[-1]['id']}_*"), None)
@@ -1862,6 +1999,10 @@ class Engine:
             waiting=any(json.loads(s or '{}').get('branch')==key for (s,) in self.store.db.execute('select spec from task where deal_id=? and done=0',(deal_id,)).fetchall())
             if waiting or cur_stage not in STAGES:continue
             created = {**BRANCHES[key], 'branch':key}
+            if key == 'money_decide' and self.trucks.shares_truck(deal_id):
+                created['opts'] = 'money_decide_truck'
+            if truck := (step_of(row) or {}).get('truck'):
+                created['truck'] = truck
             if key==opt.get('then'):branch=created
             # «Откуда задача» приложение прячет как служебную строку, поэтому причину пишем отдельно: она нужна в карточке.
             why = f"**Причина:** {reason}\n\n" if reason else ""
@@ -1896,9 +2037,15 @@ class Engine:
                     "stage": stage_key, "wave": wave, "card": card, "forecast": "", "kept": True}
         if opt.get("back"):
             self.store.drop(task_id)  # done=2: это не согласование, цепочку от этой задачи не продолжаем
+        siblings = self.trucks.siblings(task_id)
         self.crm.update("tasks", task_id, {"status": "DONE", "bodyV2": {"markdown": body}})
+        for twin in siblings:
+            self.close_twin(twin, f"шаг сделан: {note}")
+            self.store.log(self.store.task_row(twin)[1], "answer", note)
         if opt.get("stage"):
             self.move(deal, opt["stage"], note)
+            if opt.get("drop_from_truck"):
+                self.trucks.remove_deal(deal_id, note)
             if opt.get("restart"):
                 # A sales revision starts a fresh task cycle, including same-stage contract returns.
                 # Old parallel approvals must not count towards the replacement document package.
