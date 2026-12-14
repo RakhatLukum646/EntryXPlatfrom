@@ -15,4 +15,11 @@ with httpx.Client(base_url='http://127.0.0.1:8787', timeout=12) as client:
         assert response.status_code == 200, f'Application endpoint failed: {path}'
     response = client.get('/api/tracker').json()
     assert response.get('crm_url', '').startswith('https://'), 'Public CRM URL must use HTTPS'
+    if values.get('SERVICE_API_URL'):
+        service = client.get('/api/service/config?agent=service-lead')
+        assert service.status_code == 200, 'Service API configuration failed'
+        details = service.json()
+        assert details.get('source') == 'entryx' and not details.get('read_only'), 'Native service API is not writable'
+        listing = client.get('/api/service/requests?status=all&limit=1&agent=service-lead')
+        assert listing.status_code == 200, 'Native service request read failed'
 print('Application health, session and CRM reads: OK')

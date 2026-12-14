@@ -54,3 +54,6 @@ body:has(>entryx-app-header) .tech-today{min-height:calc(100dvh - var(--entryx-h
 entryx-app-header{width:100vw;right:auto}
 html:has(body.mobile-shell-open){height:100%;overflow:hidden}
 body:has(>entryx-app-header)>.service-shell{min-height:calc(100dvh - var(--entryx-header-height))}
+
+/* Keep the home question field in reach while the cards and tasks scroll. */
+.mobile-home .mobile-ask{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:2;box-shadow:0 5px 18px #00000012}
