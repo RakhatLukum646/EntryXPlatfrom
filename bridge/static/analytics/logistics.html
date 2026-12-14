@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block body %}
+<div style="display:flex;flex-direction:column;gap:16px;margin-top:20px">
+
+<div style="display:flex;flex-wrap:wrap;gap:12px">
+<div style="flex:1 1 200px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Рейсов за период</div><div style="font-size:26px;font-weight:700;margin-top:4px">{{ k[0].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[0].note }}</div></div>
+<div style="flex:1 1 200px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Доставка на дверь</div><div style="font-size:26px;font-weight:700;margin-top:4px">{{ k[1].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[1].note }}</div></div>
+<div style="flex:1 1 200px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Заводы отгрузили в срок</div><div style="font-size:26px;font-weight:700;margin-top:4px;color:#A15C00">{{ k[2].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[2].note }}</div></div>
+<div style="flex:1 1 200px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Дней в пути</div><div style="font-size:26px;font-weight:700;margin-top:4px">{{ k[3].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[3].note }}</div></div>
+<div style="flex:1 1 200px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Разгрузка на дверь</div><div style="font-size:26px;font-weight:700;margin-top:4px;color:#B42318">{{ k[4].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[4].note }}</div></div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:stretch">
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Кто возит к нам</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Перевозчики по числу рейсов (рейс = одна фура), средняя цена рейса и сколько раз опоздали.</div>
+<div style="display:grid;grid-template-columns:170px minmax(0,1fr) 50px 70px 70px;gap:12px;margin-top:16px;font-size:12px;color:#6B6B6B">
+<span>Перевозчик</span><span></span><span style="text-align:right">Рейсов</span><span style="text-align:right">Цена, млн ₸</span><span style="text-align:right">Опоздали</span>
+</div>
+<div style="display:flex;flex-direction:column;gap:12px;margin-top:8px">
+{% for c in carriers %}
+<div style="display:grid;grid-template-columns:170px minmax(0,1fr) 50px 70px 70px;gap:12px;align-items:center;font-size:14px">
+<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{c.name}}</span>
+<span style="height:10px;border-radius:5px;background:#EEEDEA"><span style="display:block;height:10px;border-radius:5px;width:{{c.w}};background:#2549D8"></span></span>
+<span style="text-align:right;font-weight:600">{{c.n}}</span>
+<span style="text-align:right">{{c.price}}</span>
+<span style="text-align:right;color:{{c.lc}};font-weight:{{c.lw}}">{{c.late}}</span>
+</div>
+{% endfor %}
+</div>
+</section>
+
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Средняя цена рейса по направлениям</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сколько в среднем стоит фура с завода до нас и сколько она едет.</div>
+<div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:16px">
+{% for r in routes %}
+<div style="flex:1 1 240px;border:1px solid #E6E4DF;border-radius:12px;padding:16px">
+<div style="font-size:13px;color:#6B6B6B">{{ r.title }}</div>
+<div style="margin-top:6px"><span style="font-size:28px;font-weight:700">{{ r.avg }}</span> <span style="font-size:13px;color:#6B6B6B">млн ₸ / рейс</span></div>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">{{ r.range }}</div>
+<div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;padding-top:12px;border-top:1px solid #EEEDEA;font-size:13px">
+<span><span style="color:#6B6B6B">На дверь</span><br><b>{{ r.door }}</b></span>
+<span><span style="color:#6B6B6B">В пути</span><br><b>{{ r.days }}</b></span>
+<span><span style="color:#6B6B6B">Граница</span><br><b>{{ r.border }}</b></span>
+</div>
+</div>
+{% endfor %}
+
+</div>
+</section>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:stretch">
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Из каких заводов везём чаще</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Рейсы по заводам и деньги, которые им заплатили за период.</div>
+<div style="display:flex;flex-direction:column;gap:14px;margin-top:16px">
+{% for c in factories %}
+<div style="display:grid;grid-template-columns:150px minmax(0,1fr) 150px;gap:12px;align-items:center;font-size:14px">
+<span><b style="font-weight:600">{{c.name}}</b><span style="display:block;font-size:12px;color:#6B6B6B">{{c.city}}</span></span>
+<span style="height:10px;border-radius:5px;background:#EEEDEA"><span style="display:block;height:10px;border-radius:5px;width:{{c.w}};background:#2549D8"></span></span>
+<span style="text-align:right"><b>{{c.n}} рейсов</b><span style="display:block;font-size:12px;color:#6B6B6B">{{c.paid}}</span></span>
+</div>
+{% endfor %}
+</div>
+</section>
+
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Загрузка фур</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сколько дверей едет в фуре из {{ capacity }} возможных. Сборный рейс — одна машина на несколько ЖК.</div>
+<div style="display:flex;flex-direction:column;gap:12px;margin-top:16px">
+{% for l in loads %}
+<div style="display:grid;grid-template-columns:230px minmax(0,1fr) 70px;gap:12px;align-items:center;font-size:14px">
+<span><span style="display:block">{{l.t}}</span><span style="display:block;font-size:12px;color:#6B6B6B">{{l.route}}</span></span>
+<span style="height:10px;border-radius:5px;background:#EEEDEA"><span style="display:block;height:10px;border-radius:5px;width:{{l.w}};background:{{l.c}}"></span></span>
+<span style="text-align:right;font-weight:600;color:{{l.tc}}">{{l.v}}</span>
+</div>
+{% endfor %}
+</div>
+<div style="margin-top:16px;padding:12px;border-radius:10px;background:#F3F2EF;font-size:13px;line-height:1.5;color:#3A3A3A">{{ load_note }}</div>
+</section>
+</div>
+
+<section style="background:#fff;border:1px solid #E6E4DF;border-radius:12px;overflow:hidden">
+<div style="padding:20px 20px 12px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Надёжность заводов</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Держит ли завод срок, как быстро отвечает и присылает ли документы без ошибок.</div>
+</div>
+<div style="overflow-x:auto">
+<div style="min-width:1200px">
+<div style="display:grid;grid-template-columns:minmax(160px,1.4fr) 130px 80px 170px 120px 110px 110px 130px 110px;gap:12px;padding:10px 20px;font-size:12px;color:#6B6B6B;background:#FAFAF8;border-top:1px solid #EEEDEA;border-bottom:1px solid #EEEDEA">
+<div>Завод</div><div>Город</div><div style="text-align:right">Заказов</div><div>Отгрузили в срок</div><div style="text-align:right">Сдвигов на заказ</div><div style="text-align:right">Средний сдвиг</div><div style="text-align:right">Ответ на письмо</div><div style="text-align:right">Счета с расхождениями</div><div style="text-align:right">Брак на 100 дверей</div>
+</div>
+{% for r in rel %}
+<div style="display:grid;grid-template-columns:minmax(160px,1.4fr) 130px 80px 170px 120px 110px 110px 130px 110px;gap:12px;align-items:center;padding:12px 20px;border-bottom:1px solid #EEEDEA;font-size:14px">
+<b style="font-weight:600">{{r.name}}</b>
+<span>{{r.city}}</span>
+<span style="text-align:right">{{r.orders}}</span>
+<span style="display:flex;align-items:center;gap:8px"><span style="flex:1;height:8px;border-radius:4px;background:#EEEDEA"><span style="display:block;height:8px;border-radius:4px;width:{{r.otW}};background:{{r.otc}}"></span></span><span style="width:40px;text-align:right;font-weight:600">{{r.ot}}</span></span>
+<span style="text-align:right">{{r.shifts}}</span>
+<span style="text-align:right">{{r.shift}}</span>
+<span style="text-align:right;color:{{r.ansC}}">{{r.ans}}</span>
+<span style="text-align:right;color:{{r.invC}}">{{r.inv}}</span>
+<span style="text-align:right;color:{{r.defC}}">{{r.def}}</span>
+</div>
+{% endfor %}
+</div>
+</div>
+</section>
+
+<section style="background:#fff;border:1px solid #E6E4DF;border-radius:12px;overflow:hidden">
+<div style="padding:20px 20px 12px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Разгрузка и грузчики</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Цена разгрузки на дверь против нормы и сверка людей по заявке с актом и видео. Красным — то, что требует проверки.</div>
+</div>
+<div style="overflow-x:auto">
+<div style="min-width:1100px">
+<div style="display:grid;grid-template-columns:minmax(160px,1.4fr) 120px 90px 130px 110px 170px 170px;gap:12px;padding:10px 20px;font-size:12px;color:#6B6B6B;background:#FAFAF8;border-top:1px solid #EEEDEA;border-bottom:1px solid #EEEDEA">
+<div>Объект</div><div>Бригада</div><div style="text-align:right">Дверей</div><div style="text-align:right">Цена на дверь</div><div style="text-align:right">Норма</div><div style="text-align:right">Людей: заявка / по акту</div><div style="text-align:right">Расходы без подтверждения</div>
+</div>
+{% for u in unload %}
+<div style="display:grid;grid-template-columns:minmax(160px,1.4fr) 120px 90px 130px 110px 170px 170px;gap:12px;align-items:center;padding:12px 20px;border-bottom:1px solid #EEEDEA;font-size:14px">
+<b style="font-weight:600">{{u.obj}}</b>
+<span>{{u.team}}</span>
+<span style="text-align:right">{{u.doors}}</span>
+<span style="text-align:right;font-weight:600;color:{{u.pc}}">{{u.price}}</span>
+<span style="text-align:right;color:#6B6B6B">{{ norm }}</span>
+<span style="text-align:right;color:{{u.ppc}};font-weight:{{u.ppw}}">{{u.people}}</span>
+<span style="text-align:right;color:{{u.nc}};font-weight:{{u.ncw}}">{{u.noDoc}}</span>
+</div>
+{% endfor %}
+</div>
+</div>
+<div style="padding:14px 20px;font-size:13px;color:#3A3A3A">Цена выше нормы уходит на согласование Жене. Подтверждение — акт приёмки и видео разгрузки, которые приёмка уже снимает.</div>
+</section>
+
+</div>
+<p style="margin:20px 0 0;font-size:12px;color:#6B6B6B">{{ "Учебные данные" if training else "Данные CRM" }} · фуры, заказы и документы приёмки. Цена рейса делится между ЖК сборного рейса пропорционально числу дверей.</p>
+{% endblock %}

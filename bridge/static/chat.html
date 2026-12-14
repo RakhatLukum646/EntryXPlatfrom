@@ -572,12 +572,21 @@ function trucksHTML(p) {
   const total = p.trucks.reduce((s, x) => s + (+x.cost || 0), 0);
   return `<div class="m"><div class="fcard"><b>Фуры этого заказа</b>${total ? `<span class="hint">Доля заказа в доставке: ${total.toLocaleString("ru-RU")} ₸</span>` : ""}${p.trucks.map(x => `<div><span>${x.request ? "Заявка " + esc(x.request) : "Фура " + x.no}${x.doors != null ? ` · ${x.doors} дверей` : ""}<br><small>${esc([x.driver, x.number, x.with.length ? "вместе с " + x.with.join(", ") : ""].filter(Boolean).join(" · "))}</small></span><b>${esc(x.status)}</b></div>`).join("")}</div></div>`;
 }
+function metricInput(t, key, label, type="text", choices=null) {
+  const k = "metric:" + t.id + ":" + key, val = S.draft[k] || "";
+  const control = choices
+    ? `<select data-k="${k}"><option value="">Выберите</option>${choices.map(item => `<option value="${esc(item.login)}" ${val === item.login ? "selected" : ""}>${esc(item.name)}</option>`).join("")}</select>`
+    : `<input data-k="${k}" type="${type}"${type === "number" ? ' min="0" step="any"' : ""} value="${esc(val)}">`;
+  return `<label class="fld-r"><span class="fld-l">${esc(label)}</span>${control}</label>`;
+}
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
   let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
   if ((t.head||"").startsWith("Шаг 10")) h += `<a class="btn" href="/unloading?deal_id=${encodeURIComponent(t.deal_id||S.pid)}">Вся подготовка разгрузки</a>`;
+  if (t.shift) h += metricInput(t, "shiftReason", "Причина переноса срока заводом");
+  if (t.metric_fields?.length) h += '<div class="fld">' + t.metric_fields.map(f => metricInput(t, f.key, f.label, f.type)).join("") + '</div>';
   if (t.ask) h += `<p class="tk-ask">${esc(t.ask)}</p>`;
   if (t.type === "letter") h += '<span class="hint">Напишите сами по почте или в WhatsApp, затем нажмите «Отправлено».</span>';
   if (t.crew_history) h += t.crews.length
@@ -601,6 +610,15 @@ function v5HTML(t) {
   if (t.message) h += `<div class="fcard mail"><div><span>${esc(t.message_label || "Текст водителю — скопируйте и отправьте")}</span><b class="mail-b">${esc(t.message)}</b></div></div>`;
   if (rsn !== undefined) {
     const o = t.opts[rsn];
+    if (o.claim) {
+      const choices = list => list.map(name => ({login:name, name}));
+      h += metricInput(t, "claimPosition", "Позиция рекламации")
+         + metricInput(t, "claimReason", "Причина рекламации", "text", choices(o.claim.reasons))
+         + metricInput(t, "claimSource", "Виновное звено", "text", choices(o.claim.sources));
+      if (o.claim.reviews?.length) h += metricInput(t, "claimReview", "Сверка, пропустившая ошибку", "text", o.claim.reviews);
+    }
+    if (o.loss_reasons?.length) h += metricInput(t, "lossReason", "Причина", "text", o.loss_reasons.map(name => ({login:name, name})));
+    if (o.defer) h += metricInput(t, "returnDate", "Дата возврата", "date") + metricInput(t, "returnOwner", "Ответственный", "text", t.return_owners);
     h += `<label class="sr" for="rsn-${t.id}">Что случилось</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="«${esc(o.label)}»: ${esc(o.reason_label || "что случилось и что известно")} — уйдёт в задачу следующему">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
       <div class="btns"><button class="btn pri" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>Отправить</button><button class="btn" data-rsnx="${t.id}"${wait ? " disabled" : ""}>Отмена</button></div>`;
   } else {
@@ -633,7 +651,7 @@ function v5HTML(t) {
   if (wait) h += `<span class="hint">«${esc(wait)}» — отправляю…</span>`;
   if (S.note[t.id] && !wait) h += `<span class="hint">${esc(S.note[t.id])}</span>`;
   if (err) h += `<span class="hint bad">${esc(err)}</span>`;
-  return `<div class="m task${t.branch ? " is-prob" : ""}" id="t-${t.id}">${h}</div>`;
+  return `<div class="m task${t.branch ? " is-prob" : ""}" id="t-${t.id}" data-activity="${esc(t.id)}">${h}${waitButton(t)}</div>`;
 }
 function logHTML(a, moved) {
   const at = new Date(a.at).getTime(), now = Date.now();
@@ -657,6 +675,11 @@ async function answer(t, i, files) {
   const o = t.opts[i];
   if (!o || S.picked[t.id]) return;
   const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: o.reason ? S.draft[`rsn:${t.id}:txt`] || "" : ""};
+  for (const f of t.metric_fields || []) body.fields["metric:" + f.key] = S.draft["metric:" + t.id + ":" + f.key] || "";
+  for (const key of ["lossReason","returnDate","returnOwner","shiftReason","claimPosition","claimReason","claimSource","claimReview"]) {
+    const value = S.draft["metric:" + t.id + ":" + key];
+    if (value) body.fields[key] = value;
+  }
   for (const f of t.fields) body.fields[f.key] = f.type === "date" ? isoOf(fieldVal(t, f)) : fieldVal(t, f);
   if (t.positions && t.positions.mode === "fact") t.positions.rows.forEach((r, i) => body.fields["fact:" + i] = S.draft[`fact:${t.id}:${i}`] || "");
   S.picked[t.id] = o.label; delete S.err[t.id]; renderPhone();
@@ -742,6 +765,24 @@ function clickAnswer(t, i) {
 }
 const uploadTask = pid => tasksOf(pid).filter(t => t.v5 && t.opts.some(o => o.upload));
 
+const openedSteps = new Set();
+async function stepAction(id, action) {
+  const r = await fetch("/api/task-activity", {method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({agent:S.agent, task_id:id, action})});
+  if (!r.ok) throw new Error("Не удалось обновить состояние задачи");
+  return (await r.json()).waiting;
+}
+const visibleSteps = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const id = entry.target.dataset.activity;
+    if (!entry.isIntersecting || document.hidden || openedSteps.has(id)) continue;
+    openedSteps.add(id);
+    stepAction(id, "open").catch(() => openedSteps.delete(id));
+  }
+});
+function waitButton(t) {
+  return `<button class="more" data-external="${esc(t.id)}">${t.waiting ? "Возобновить работу" : "Ждём внешнего ответа"}</button>`;
+}
 function taskHTML(t) {
   if (t.request_form) return requestHTML(t);
   if (t.v5) return v5HTML(t);
@@ -764,7 +805,7 @@ function taskHTML(t) {
     h += `<div class="btns">${t.options.map(o => `<button class="btn${o.pri ? " pri" : ""}" data-opt="${t.id}" data-q="${esc(o.cmd)}" data-l="${esc(o.label)}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}</div>`;
     if (wait) h += `<span class="hint">Ответ «${esc(wait)}» принят${S.chats[t.deal_id] && /причин/i.test(lastBot(t.deal_id)) ? " — напишите причину в строке ниже" : ", бот передаёт карточку дальше…"}</span>`;
   }
-  return `<div class="m task${d ? " is-done" : ""}${t.branch && !d ? " is-prob" : ""}" id="t-${t.id}">${h}</div>`;
+  return `<div class="m task${d ? " is-done" : ""}${t.branch && !d ? " is-prob" : ""}" id="t-${t.id}"${d ? "" : ` data-activity="${esc(t.id)}"`}>${h}${d ? "" : waitButton(t)}</div>`;
 }
 const lastBot = key => { const l = (S.chats[key] && S.chats[key].list) || []; const m = [...l].reverse().find(x => x.from === "bot"); return m ? m.text || "" : ""; };
 // Блок «Ваши дела сейчас» под старыми ответами агента: выполненные дела убираем (кнопка уже ничего не передаст),
@@ -969,6 +1010,8 @@ function renderPhone() {
     } else if (isChat) nb.scrollTop = !sc || sc.bottom || key !== S.key ? nb.scrollHeight : sc.top;
     else nb.scrollTop = sc && key === S.key ? sc.top : 0;
   }
+  visibleSteps.disconnect();
+  for (const el of host.querySelectorAll("[data-activity]")) visibleSteps.observe(el);
   S.key = key;
   if (foc) { const el = host.querySelector(`[data-k="${foc.k}"]`); if (el) { try { el.focus({preventScroll: true}); el.setSelectionRange(foc.s, foc.e); } catch (e) { /* поле без выделения */ } } }
   for (const m of Object.values(S.chats)) for (const x of m.list) x.fresh = false;
@@ -1139,6 +1182,15 @@ document.addEventListener("click", e => {
   const t = e.target.closest("button, a");
   if (!t) { if (S.pop) { S.pop = false; renderTop(); } return; }
   const ds = t.dataset;
+  if (ds.external) {
+    const task = S.me?.tasks.find(x => x.id === ds.external);
+    if (!task) return;
+    t.disabled = true;
+    stepAction(task.id, task.waiting ? "resume" : "wait").then(waiting => {
+      task.waiting = waiting; renderPhone();
+    }).catch(err => toast(err.message)).finally(() => { t.disabled = false; });
+    return;
+  }
   if (ds.feedback) { openStepFeedback(); return; }
   if (ds.review) {
     t.disabled = true; t.textContent = "Проверяю…";

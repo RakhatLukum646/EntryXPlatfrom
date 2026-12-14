@@ -50,7 +50,7 @@ class TruckCase(unittest.TestCase):
             for item in self.trucks.cargo(step["truck"]):
                 overrides.setdefault("ready:" + item["deal_id"], overrides.get("readyDate", "2000-01-01"))
         if options_of(step)[idx].get("reason"):
-            self.engine.answer(row[0], idx, reason="тест")
+            self.engine.answer(row[0], idx, reason="тест", fields=overrides)
             self.engine.on_task_done(row[0])
             return
         self.case.answer(row, idx, overrides)
@@ -231,7 +231,11 @@ class TruckStepsTests(TruckCase):
         decide = next(r for r in self.rows(deal_id=NUR) if step_of(r).get("branch") == "money_decide")
         self.assertEqual([o["label"] for o in options_of(step_of(decide))], ["Везём всё равно", "Убрать заказ из фуры"])
         self.find_machine(first, 1200000)
-        self.press(decide, "Убрать заказ из фуры")
+        with self.assertRaisesRegex(ValueError, "причину"):
+            self.press(decide, "Убрать заказ из фуры")
+        self.assertEqual(self.deal(NUR)["stage"], "PODGOTOVKA")
+        self.press(decide, "Убрать заказ из фуры", lossReason="У объекта нет денег",
+                   returnDate="2099-01-01", returnOwner="manager")
         self.assertEqual(self.deal(NUR)["stage"], "OTLOZHENA")
         self.assertEqual([c["deal_id"] for c in self.trucks.cargo(first)], [ELIT])
         self.assertEqual(self.deal(ELIT)["transportCost"], "1200000")

@@ -39,6 +39,8 @@ class CoreAccounts:
             db.execute('CREATE TABLE IF NOT EXISTS core_account_history(id TEXT PRIMARY KEY,login TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL,body TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS core_assignments(task_id TEXT PRIMARY KEY,deal_id TEXT NOT NULL,role TEXT NOT NULL,login TEXT NOT NULL,at TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS core_assignment_history(id TEXT PRIMARY KEY,task_id TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL,body TEXT NOT NULL)')
+            if 'deal_scope' not in {r['name'] for r in db.execute('PRAGMA table_info(core_accounts)')}:
+                db.execute('ALTER TABLE core_accounts ADD COLUMN deal_scope TEXT')
             if 'email' not in {r['name'] for r in db.execute('PRAGMA table_info(core_accounts)')}:
                 db.execute('ALTER TABLE core_accounts ADD COLUMN email TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS core_password_resets(token_hash TEXT PRIMARY KEY,login TEXT NOT NULL,version INTEGER NOT NULL,created REAL NOT NULL,expires REAL NOT NULL)')
@@ -58,7 +60,7 @@ class CoreAccounts:
 
     @staticmethod
     def public(row):
-        return {k: (json.loads(v) if k == 'roles' else bool(v) if k == 'active' else v)
+        return {k: (json.loads(v) if k in ('roles', 'deal_scope') and v else bool(v) if k == 'active' else v)
                 for k,v in dict(row).items() if k != 'password_hash'}
 
     def list(self):
@@ -73,7 +75,7 @@ class CoreAccounts:
                                 'session_version': str(r['version']), 'account_id': r['id']}
                     for r in db.execute('SELECT * FROM core_accounts WHERE active=1 AND password_hash IS NOT NULL')}
 
-    def save(self, login, name, roles, actor, *, active=False, twenty_member_id=None, password=None, email=None):
+    def save(self, login, name, roles, actor, *, active=False, twenty_member_id=None, password=None, email=None, deal_scope=None):
         login = login.strip().lower()
         if not login or any(c in login for c in '|\r\n') or len(login)>160:
             raise ValueError('Некорректный должностной логин')
@@ -95,7 +97,11 @@ class CoreAccounts:
             data = (login, old['id'] if old else str(uuid4()), name.strip(), json.dumps(sorted(set(roles))), encoded,
                     old['version']+1 if old else 1, int(active), twenty_member_id or None, old['created_at'] if old else now())
             db.execute('INSERT INTO core_accounts(login,id,name,roles,password_hash,version,active,twenty_member_id,created_at,email) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(login) DO UPDATE SET name=excluded.name,roles=excluded.roles,password_hash=excluded.password_hash,version=excluded.version,active=excluded.active,twenty_member_id=excluded.twenty_member_id,email=excluded.email', (*data, email))
-            body = {'before': self.public(old) if old else None, 'after': {'name': name.strip(), 'roles': roles, 'active': active, 'email': email}, 'password_reset': bool(password)}
+            if deal_scope is not None:
+                if deal_scope and db.execute("SELECT 1 FROM core_assignments WHERE login=? LIMIT 1", (login,)).fetchone():
+                    raise ValueError("Ограничение доступно до первого назначения")
+                db.execute("UPDATE core_accounts SET deal_scope=? WHERE login=?", (json.dumps(deal_scope) if deal_scope else None, login))
+            body = {'before': self.public(old) if old else None, 'after': {'name': name.strip(), 'roles': roles, 'active': active, 'email': email}, 'password_reset': bool(password), 'deal_scope':deal_scope}
             db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)', (str(uuid4()),login,actor,now(),json.dumps(body,ensure_ascii=False)))
         return next(r for r in self.list() if r['login']==login)
 
@@ -146,7 +152,8 @@ class CoreAccounts:
             return [dict(row) for row in db.execute('SELECT login,actor,at,body FROM core_account_history WHERE login=? ORDER BY at DESC', (login,))]
 
     def resolve(self, role, deal):
-        people = [p for p in self.list() if p['active'] and role in p['roles']]
+        people = [p for p in self.list() if p['active'] and role in p['roles']
+                  and (not p.get('deal_scope') or deal.get('id') in p['deal_scope'])]
         preferred = deal.get('managerLogin') if role=='manager' else None
         if preferred:
             return next((p for p in people if p['login']==preferred), None)
@@ -155,6 +162,8 @@ class CoreAccounts:
 
     def assign(self, task_id, deal_id, role, login, actor):
         person = next((p for p in self.list() if p['login']==login and p['active'] and role in p['roles']), None)
+        if person and person.get('deal_scope') and deal_id not in person['deal_scope']:
+            raise ValueError('Сделка вне разрешённого списка сотрудника')
         if not person:
             raise ValueError('Исполнитель должен быть активным сотрудником этой роли')
         with self.connect() as db:

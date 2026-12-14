@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Аналитика · {{ title }}</title>
+<link rel="stylesheet" href="/analytics/report.css">
+</head><body>
+
+<div style="background:#F3F2EF;min-height:100vh;padding:24px;box-sizing:border-box;font-family:Inter,system-ui,sans-serif;color:#1A1A1A;font-variant-numeric:tabular-nums">
+<main style="max-width:1392px;margin:0 auto;background:#fff;border:1px solid #E6E4DF;border-radius:18px;padding:24px;box-sizing:border-box">
+
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px">
+<div style="display:flex;align-items:center;gap:12px">
+<span style="width:36px;height:36px;border-radius:9px;background:#2549D8;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center">E</span>
+<div><div style="font-size:17px;font-weight:700">ENTRYX CRM</div><div style="font-size:13px;color:#6B6B6B">Поставки дверей · данные приходят из чатов Entryx AI</div></div>
+</div>
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<div style="display:flex;gap:4px;padding:4px;background:#F1F0ED;border-radius:10px;font-size:14px">
+<a href="/" style="padding:8px 14px;color:#3A3A3A">Воронка</a>
+<a href="/tasks" style="padding:8px 14px;color:#3A3A3A">Заказы</a>
+<span style="padding:8px 14px;background:#fff;border-radius:8px;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.08)">Аналитика</span>
+</div>
+<span style="font-size:13px;color:#6B6B6B">{{ now }}</span>
+</div>
+</header>
+
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-top:20px">
+<nav aria-label="Разделы аналитики" style="display:flex;flex-wrap:wrap;gap:4px;padding:4px;background:#F1F0ED;border-radius:10px;font-size:14px">
+<a href="/analytics/people?days={{ days }}{% if training %}&amp;training=1{% endif %}" {% if page == 'people' %}aria-current="page" style="padding:8px 16px;border-radius:8px;background:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.08)"{% else %}style="padding:8px 16px;border-radius:8px;color:#3A3A3A"{% endif %}>Люди</a>
+<a href="/analytics/deals?days={{ days }}{% if training %}&amp;training=1{% endif %}" {% if page == 'deals' %}aria-current="page" style="padding:8px 16px;border-radius:8px;background:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.08)"{% else %}style="padding:8px 16px;border-radius:8px;color:#3A3A3A"{% endif %}>Сделки и деньги</a>
+<a href="/analytics/logistics?days={{ days }}{% if training %}&amp;training=1{% endif %}" {% if page == 'logistics' %}aria-current="page" style="padding:8px 16px;border-radius:8px;background:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.08)"{% else %}style="padding:8px 16px;border-radius:8px;color:#3A3A3A"{% endif %}>Заводы и логистика</a>
+<a href="/analytics/quality?days={{ days }}{% if training %}&amp;training=1{% endif %}" {% if page == 'quality' %}aria-current="page" style="padding:8px 16px;border-radius:8px;background:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.08)"{% else %}style="padding:8px 16px;border-radius:8px;color:#3A3A3A"{% endif %}>Качество и потери</a>
+</nav>
+<form method="get" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px">
+{% if training %}<input type="hidden" name="training" value="1">{% endif %}
+<select aria-label="Период" name="days" onchange="this.form.submit()" style="padding:7px 12px;border:1px solid #E6E4DF;border-radius:8px">
+{% for value,label in periods %}<option value="{{ value }}" {% if value == days %}selected{% endif %}>{{ label }}</option>{% endfor %}
+</select>
+<select aria-label="{{ all_groups }}" name="group" onchange="this.form.submit()" style="padding:7px 12px;border:1px solid #E6E4DF;border-radius:8px">
+{% for value,label in groups %}<option value="{{ value }}" {% if value == group %}selected{% endif %}>{{ label }}</option>{% endfor %}
+</select>
+<span style="padding:7px 12px;border-radius:8px;background:#FBEFD8;color:#7A4500">{{ "Учебные данные" if training else "Данные CRM" }}</span>
+</form>
+</div>
+
+{% block body %}{% endblock %}
+</main></div>
+</body></html>

@@ -129,7 +129,7 @@ function requestHTML(t) {
   let h = `<div class="tk-top"><span class="pill act">Нужно действие</span><span class="tk-meta">Шаг 3 · Заявка на логистику${t.due_date ? " · до " + esc(t.due_date) : ""}</span></div>`;
   if (!st.form) h += st.error ? `<span class="hint bad">${esc(st.error)}</span><button type="button" class="btn sm" data-lg="reload" data-id="${t.id}">Повторить</button>` : '<span class="hint">Собираю заказы, которые ждут логистику…</span>';
   else h += st.step === 2 && st.check ? lgUnloadHTML(t, st) : lgLoadingHTML(t, st);
-  return `<div class="m task lgf" id="t-${t.id}">${h}</div>`;
+  return `<div class="m task lgf" id="t-${t.id}" data-activity="${esc(t.id)}">${h}${waitButton(t)}</div>`;
 }
 
 async function lgCheck(id) {

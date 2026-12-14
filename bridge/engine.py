@@ -24,6 +24,8 @@ import yaml
 import carrier
 import doc_check
 import logistics
+import report_journal as metrics
+import report_inputs
 from deal_names import short_name
 from deal_split import DealParts
 from logistics_request import LogisticsRequests
@@ -309,6 +311,7 @@ class Store:
     def __init__(self, path: Path) -> None:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.RLock()  # одно соединение на потоки опроса, чата и агентов
+        metrics.setup(self.db)
         self.db.executescript(
             """
             create table if not exists deal(id text primary key, stage text, wave integer, held text);
@@ -486,7 +489,10 @@ class Store:
 
     def set_deal(self, deal_id: str, stage: str, wave: int, held: str | None = None) -> None:
         with self.lock:
+            previous = self.deal(deal_id)[0]
             self.db.execute("insert or replace into deal values (?,?,?,?)", (deal_id, stage, wave, held))
+            if previous != stage:
+                metrics.record(self, deal_id, "transition", stage=stage, previous=previous)
             self.db.commit()
 
     def add_task(self, task_id: str, deal_id: str, stage: str, wave: int, step: dict, due: str | None = None) -> None:
@@ -549,6 +555,7 @@ class Store:
             row = self.db.execute("select deal_id, stage, wave from task where id=? and done=0", (task_id,)).fetchone()
             if row:
                 self.db.execute("update task set done=1 where id=?", (task_id,))
+                metrics.record(self, row[0], "closed", task_id)
                 self.db.commit()
             return row
 
@@ -802,6 +809,7 @@ class Engine:
             deal = self.crm.get("opportunities", deal["id"])
         from sales_book import book_of
         book_of(self).poll(deal)
+        metrics.observe(self.store, deal)
         stage_key = deal.get("stage")
         if stage_key not in STAGES:
             return
@@ -1355,6 +1363,8 @@ class Engine:
         task = self.crm.create("tasks", payload)
         self.crm.create("taskTargets", {"taskId": task["id"], "targetOpportunityId": deal["id"]})
         self.store.add_task(task["id"], deal["id"], stage["key"], wave, step, payload.get("dueAt"))
+        metrics.record(self.store, deal["id"], "assigned", task["id"], hidden=hidden,
+                       login=(person or {}).get("login"), title=draft["title"], due=payload.get("dueAt"))
         if person:
             self.accounts.assign(task['id'],deal['id'],step['role'],person['login'],'system')
         self.store.log(deal["id"], "info" if hidden else "task", f"Задача для {person_name}: {draft['title']}")
@@ -1462,6 +1472,11 @@ class Engine:
         # Что человек написал текстом в чате — под полями формы: форма уже показывала эти значения.
         draft = self.store.draft(task_id)
         fields = {**draft, **{k: v for k, v in (fields or {}).items() if str(v).strip() or k not in draft}}
+        closure = metrics.outcome(self, stage_key, opt.get("stage"), reason, fields)
+        additional = report_inputs.clean(step, opt, fields)
+        if additional.get("review") and not any(
+                r["login"] == additional["review"] for r in report_inputs.reviews(self.store, deal_id)):
+            raise ValueError("Выберите завершённую сверку СмартПТО этой сделки.")
         if opt.get("reason") and not (reason or "").strip():
             raise ValueError(f"{opt.get('reason_label') or 'Напишите, что случилось'}: это уйдёт в задачу следующему.")
         # Пункты проверки — подсказка, а не замок (замечание босса): отмеченные записываем в ответ, пустые не мешают.
@@ -1585,6 +1600,8 @@ class Engine:
 
         if opt.get("save"):
             validate_schedule(deal, stored, self.store.loaded_on(deal_id))
+            if step.get("branch") == "factory_shift" and not str(fields.get("shiftReason") or "").strip():
+                raise ValueError("Укажите причину переноса срока заводом.")
 
         review = self.document_reviewer.validate(step, opt, {**deal, **stored}, files, checks, task_id) if self.document_reviewer else {}
         extracted = {k: v for k, v in review.get("prefill", {}).items() if k in PROCESS["fields"] and k not in stored}
@@ -1619,6 +1636,9 @@ class Engine:
         if ((values or stored) and opt.get("save")) or extracted:
             if stored:
                 self.crm.update("opportunities", deal_id, stored)
+                if any(k in stored for k in metrics.PLANS):
+                    metrics.observe(self.store, deal)
+                    metrics.observe(self.store, {**deal, **stored}, fields.get("shiftReason") or reason)
             deal = self.trucks.view({**deal, **stored}, step)
             for other_id, changes in others.items():
                 if changes:
@@ -1714,7 +1734,13 @@ class Engine:
             reason = f"{reason.rstrip('. ')}. {field_defs[key]['label']}: {fill('{' + key + '}', deal)}"
         if sales_book:
             sales_book.after(step, opt, deal, task_id, saved, files_dir, public_url)
-        res = self.apply_option(task_id, idx, reason, "\n\n".join(lines))
+        res = self.apply_option(task_id, idx, reason, "\n\n".join(lines), closure=closure)
+        metrics.record(self.store, deal_id, "response", task_id, step=step.get("id"),
+                       branch=step.get("branch"), returned=bool(opt.get("back")),
+                       single=not (files or reason or checks or values), signed=bool(opt.get("sign")),
+                       fields={k: v for k,v in values.items() if k in ("factoryBillSum","customerContractSum","transportCost","loadersCost")},
+                       truck=step.get("truck"), opt=idx, extra=additional, origin=step.get("claim_origin"),
+                       next_branch=opt.get("then"), decision=opt["label"])
         reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
         if registry_link:
             reply += f" Строка: {registry_link}"
@@ -1957,7 +1983,8 @@ class Engine:
             self.store.drop(task_id)
             self.store.log(deal_id, "info", f"Задача «{task.get('title') or name}» снята — {why}")
 
-    def apply_option(self, task_id: str, idx: int, reason: str | None = None, note_md: str = "") -> dict:
+    def apply_option(self, task_id: str, idx: int, reason: str | None = None, note_md: str = "", *,
+                     closure: dict | None = None) -> dict:
         """Человек выбрал вариант ответа: флаги в сделку, задача ветки, итог в задачу, задача закрыта.
 
         Переход по волнам делает обычная синхронизация: она увидит закрытую задачу в CRM.
@@ -1976,6 +2003,8 @@ class Engine:
             self.before_apply(row, idx)  # может отказать (ValueError): например, ПТО ещё не закончил
         opts = options_of(step_of(row))
         opt = opts[idx] if 0 <= idx < len(opts) else opts[0]
+        if opt.get("stage") in ("OTLOZHENA", "OTMENENA") and not closure:
+            raise ValueError("Укажите причину закрытия в карточке задачи.")
         from core_context import task_person
         person = task_person(self,task_id,role)
         if opt.get("set"):
@@ -1999,6 +2028,8 @@ class Engine:
             waiting=any(json.loads(s or '{}').get('branch')==key for (s,) in self.store.db.execute('select spec from task where deal_id=? and done=0',(deal_id,)).fetchall())
             if waiting or cur_stage not in STAGES:continue
             created = {**BRANCHES[key], 'branch':key}
+            if key in ("claim","claim_delivery","claim_escalate"):
+                created["claim_origin"] = (step_of(row) or {}).get("claim_origin") or task_id
             if key == 'money_decide' and self.trucks.shares_truck(deal_id):
                 created['opts'] = 'money_decide_truck'
             if truck := (step_of(row) or {}).get('truck'):
@@ -2009,8 +2040,11 @@ class Engine:
             # Справка ветки (долг и просрочка для Жени) — строками в самой задаче: цифры на момент передачи.
             why += "".join(f"**{i['label']}:** {value}\n\n" for i in created.get("info") or []
                            if (value := fill(i["value"], deal)))
-            self._create_task(deal, STAGES[cur_stage], cur_wave, created, Agents._template(created),
-                              f"**Откуда задача:** {note}\n\n{why}")
+            branch_id = self._create_task(deal, STAGES[cur_stage], cur_wave, created, Agents._template(created),
+                                          f"**Откуда задача:** {note}\n\n{why}")
+            if branch_id and created["role"] == "zhenya":
+                metrics.record(self.store, deal_id, "escalation", branch_id, source_task=task_id,
+                               reason=reason or opt["label"])
         if opt.get("back") and stage_key in STAGES:
             branch = rework_step(step_of(row), opt["back"], person, reason or "")
             self._create_task(deal, STAGES[stage_key], wave, branch, Agents._template(branch, deal),
@@ -2044,6 +2078,8 @@ class Engine:
             self.store.log(self.store.task_row(twin)[1], "answer", note)
         if opt.get("stage"):
             self.move(deal, opt["stage"], note)
+            if closure:
+                metrics.record(self.store, deal_id, "outcome", task_id, **closure)
             if opt.get("drop_from_truck"):
                 self.trucks.remove_deal(deal_id, note)
             if opt.get("restart"):

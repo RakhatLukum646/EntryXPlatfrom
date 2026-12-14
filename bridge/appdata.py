@@ -15,6 +15,8 @@ from engine import (BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_va
                     options_of, step_of)
 from pto import card_service, launch_link
 from core_context import task_person
+import report_journal as metrics
+import report_inputs
 from deal_names import short_name
 
 COLORS = ["#2457D6", "#7C3AED", "#0E7490", "#15803D", "#B45309", "#BE185D", "#4338CA", "#16181D"]
@@ -215,6 +217,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
             shown["positionsCount"] = str(len(positions))
     return {
         "v5": True,
+        "shift": step.get("branch") == "factory_shift",
+        "metric_fields": report_inputs.fields(step),
+        "return_owners": metrics.owners(views.engine) if any(o.get("stage") == "OTLOZHENA" for o in opts) else [],
         # Задачу заявки на логистику закрывают формой: машина, точки погрузки, порядок разгрузки.
         "request_form": views.engine.requests.uses_form(row[0]),
         "sales_workspace": bool(step.get('sales_workspace')),
@@ -271,6 +276,10 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                   "mail": bool(o.get("mail")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
                   "reason_label": o.get("reason_label") or "",
+                  "loss_reasons": metrics.reasons(row[2]) if o.get("stage") in ("OTLOZHENA", "OTMENENA") else [],
+                  "defer": o.get("stage") == "OTLOZHENA",
+                  "claim": {"reasons":report_inputs.CLAIM_TYPES, "sources":report_inputs.SOURCES,
+                            "reviews":report_inputs.reviews(store, row[1])} if o.get("then")=="claim" else None,
                   "all": bool(o.get("all_checks")),
                   "keep": bool(o.get("keep")),
                   "pri": i == 0 and o["label"] != "Загрузить"} for i, o in enumerate(opts)],
@@ -497,12 +506,16 @@ def me(views: ChatViews, agent: str) -> dict:
         body = without_title(re.sub(r"\n{3,}", "\n\n", NOISE.sub("", raw)).strip(), title)
         lab, hot = urgency(task)
         step = step_of(row) or {}
+        if not step.get("title") and (step.get("branch")=="claim" or any(
+                o.get("stage") in ("OTLOZHENA", "OTMENENA") for o in options_of(step))):
+            step = {**step, "title": title, "ask": step.get("task") or title}
         whole = views.engine.trucks.view(deal, step)  # общий шаг фуры подписан всеми её заказами
         label = short_name(whole.get("name"))
         if len(views.engine.trucks.of_deal(row[1])) > 1 and step.get("truck"):
             label += f" · Фура {views.engine.trucks.get(step['truck'])['no']}"
         tasks.append({
             "id": row[0], "deal_id": row[1], "deal": label, "deal_full": whole.get("name") or "",
+            "waiting": metrics.waiting(views.engine.store, row[0]),
             "color": color_of(row[1]), "letter": letter_of(deal.get("name")),
             "title": title, "body": body[:2500], "card": row[5], "person": task_person(views.engine,row[0],row[4]),
             "stage": STAGES[row[2]]["label"] if row[2] in STAGES else row[2],
