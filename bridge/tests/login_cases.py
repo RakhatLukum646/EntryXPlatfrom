@@ -78,6 +78,64 @@ class OtherRolesAreClosed(Base):
             self.assertEqual(client.post(path, json={}).status_code, 401, path)
         self.assertEqual(client.get("/app", follow_redirects=False).status_code, 303)
 
+    def test_foreman_only_assigned_installation(self):
+        login='crew-test'
+        app.auth.accounts.save(login,'Бригадир',['foreman'],'test',active=True,password=PASSWORD,deal_scope=['deal-a'])
+        app.auth.refresh()
+        c=self.client(login)
+        self.assertEqual(c.get('/app',follow_redirects=False).headers['location'],'/installation')
+        self.assertEqual(c.get('/api/agents').status_code,403)
+        self.assertEqual(c.get('/api/installation/deal-b').status_code,404)
+        self.assertEqual(c.get('/api/installation/deal-a/flow').status_code,200)
+        self.assertEqual(c.post('/api/installation/deal-a/flow',json={'version':0,'action':'finish'}).status_code,403)
+
+    def test_installation_defect_files(self):
+        admin = self.client(ADMIN)
+        base = '/api/installation/deal-b'
+        url = base + '/files?day=2026-12-14&kind=label'
+        files = {'file': ('door.mp4', b'\x00\x00\x00\x20ftypisom')}
+        self.assertEqual(admin.post(url, files=files).status_code, 422)
+        with patch.object(app.crm, 'attach', return_value={'id':'video'}) as attach:
+            result = admin.post(url+'&door=204', files=files)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertTrue(result.json()['synced'])
+            self.assertEqual(attach.call_args.args[2], 'deal-b')
+        doc = next(d for d in admin.get(base).json()['docs'] if d['id']==result.json()['id'])
+        self.assertEqual(doc['door'], '204')
+        self.assertEqual(doc['kind'], 'install_label')
+
+    def test_installation_dossier(self):
+        user = self.client(MANAGER)
+        base = '/api/installation/deal-a'
+        self.assertEqual(user.get('/installation').status_code, 200)
+        self.assertEqual([p['id'] for p in user.get('/api/installation').json()['items']], ['deal-a'])
+        self.assertEqual(user.get('/api/installation/deal-b').status_code, 404)
+        self.assertEqual(self.client(ACCOUNTANT).get('/api/installation').status_code, 403)
+        pdf = b'%PDF-1.5\nexample'
+        files = {'file': ('акт.pdf', pdf)}
+        url = base + '/files?day=2026-12-14&kind='
+        self.assertEqual(user.post(url+'daily', files=files).status_code, 403)
+        self.assertEqual(user.post(url+'avr', files={'file': ('bad.pdf', b'bad')}).status_code, 422)
+        with patch.object(app.crm, 'attach', side_effect=RuntimeError('offline')):
+            result = user.post(url+'avr', files=files)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertFalse(result.json()['synced'])
+        uid = result.json()['id']
+        path = '/files/'+uid
+        self.assertEqual(user.get(path).content, pdf)
+        self.assertEqual(self.client(OTHER).get(path).status_code, 404)
+        self.assertEqual(self.client(ACCOUNTANT).get(path).status_code, 404)
+        with patch.object(app.crm, 'attach', return_value={'id':'crm-1'}) as attach:
+            self.assertTrue(user.post(base+'/retry/'+uid).json()['synced'])
+            self.assertTrue(user.post(base+'/retry/'+uid).json()['synced'])
+            self.assertTrue(user.post(url+'avr', files=files).json()['duplicate'])
+            attach.assert_called_once_with('акт.pdf', pdf, 'deal-a')
+        docs = [d for d in user.get(base).json()['docs'] if d['id']==uid]
+        self.assertEqual(len(docs), 1)
+        self.assertTrue(docs[0]['synced'])
+        self.assertEqual(docs[0]['actor'], MANAGER)
+        self.assertEqual(docs[0]['kind'], 'install_avr')
+
     def test_employee_cannot_open_screens_of_another_role(self):
         client = self.client(ACCOUNTANT)
         for path in ("/app?agent=manager", "/api/me?agent=manager", "/api/me?agent=", "/api/inbox?agent=manager",

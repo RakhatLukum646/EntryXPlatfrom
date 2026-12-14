@@ -45,6 +45,7 @@ def configure_staff(app, auth, engine, crm, process):
     def people(request:Request):
         admin(request)
         roles={k:{'name':r['name'],'agent':r['agent']} for k,r in process['roles'].items()}
+        roles['foreman']={'name':'Бригадир · только монтаж','agent':None}
         roles[ADMIN_ROLE]={'name':'Администратор (видит все сделки)','agent':None}
         return {'items':auth.accounts.list(), 'roles':roles}
 
@@ -56,7 +57,9 @@ def configure_staff(app, auth, engine, crm, process):
     @app.post('/api/admin/staff')
     def save(change:StaffChange,request:Request):
         actor = admin(request)
-        if any(role not in process['roles'] and role != ADMIN_ROLE for role in change.roles):
+        if 'foreman' in change.roles and (change.roles!=['foreman'] or (change.active and not change.deal_scope)):
+            raise HTTPException(422,'Бригадиру нужна отдельная роль и список объектов')
+        if any(role!='foreman' and role not in process['roles'] and role != ADMIN_ROLE for role in change.roles):
             raise HTTPException(422,'Выберите роли процесса')
         login = change.login.strip().lower()
         if login in auth.users and login not in auth._core_logins:

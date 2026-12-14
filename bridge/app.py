@@ -138,6 +138,11 @@ async def require_login(request: Request, call_next):
             return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
         return JSONResponse({"detail": "Войдите в приложение"}, status_code=401)
     agents = auth.agents_of(login)
+    if agents == ['foreman']:
+        if path in {'/','/app'}:
+            return RedirectResponse('/installation',status_code=303)
+        if path not in {'/installation','/app.css','/api/installation','/api/logout','/api/whoami'} and not path.startswith(('/api/installation/','/files/')):
+            return JSONResponse({'detail':'Доступен только монтаж'},status_code=403)
     # Адреса для Dify и Twenty из браузера: менять процесс может только админ, читать — каждый только свою роль.
     if path in INTERNAL and agents is not None and (path in {'/sync','/twenty/webhook'} or request.query_params.get('agent') not in agents):
         return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
@@ -780,6 +785,8 @@ async def bot_letter(request: Request) -> dict:
 
 
 FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+from installations import configure_installations, access as installation_access
+configure_installations(app, crm, engine, FILES_DIR, service_desk)
 from open_today import configure_open_today
 configure_open_today(app, engine, lock)
 from voice import configure_voice
@@ -1140,13 +1147,19 @@ async def pto_api(request: Request) -> dict:
 
 
 @app.get("/files/{doc_id}", include_in_schema=False)
-def file_api(doc_id: str) -> FileResponse:
+def file_api(doc_id: str, request: Request) -> FileResponse:
     doc = engine.store.doc(doc_id)
     if doc and not can_see_deal(engine,doc['deal_id']):
         raise HTTPException(404,'Файл не найден')
     path = next((FILES_DIR / doc["deal_id"]).glob(f"{doc_id}_*"), None) if doc else None
     if not path:
         raise HTTPException(404, "Файл не найден")
+    if request.state.agents == ['foreman'] and doc['kind'] not in ('layout','gpr','site_act','biot_docs','acceptance_act') and not doc['kind'].startswith('install_'):
+        raise HTTPException(404,'Файл не найден')
+    if doc['kind'].startswith('install_'):
+        installation_access(request, engine, doc['deal_id'])
+        return FileResponse(path, filename=doc["name"], media_type="application/octet-stream",
+                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
     return FileResponse(path, filename=doc["name"], content_disposition_type="inline")
 
 

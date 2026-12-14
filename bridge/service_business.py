@@ -216,9 +216,12 @@ class ServiceBusiness:
             if not (handed:=as_day(deal.get('serviceHandoverDate'))) or handed>today():continue
             identifier=uuid5(NAMESPACE_URL,'entryx-handover:'+deal['id'])
             if self.object(identifier) or any(o.get('core_deal_id')==deal['id'] for o in self.objects()):continue
+            values=dict(address=deal.get('objectAddress') or '',factory=deal.get('factory') or '',
+                        brigade=deal.get('brigadeName') or '',contract_number=deal.get('customerContractNumber') or '')
+            if hasattr(self,'installation_terms'):
+                values.update(self.installation_terms(deal['id']))
             self.save_object(ServiceObject(id=identifier,name=deal.get('name') or 'Объект',core_deal_id=UUID(deal['id']),
-                address=deal.get('objectAddress') or '',factory=deal.get('factory') or '',brigade=deal.get('brigadeName') or '',
-                contract_number=deal.get('customerContractNumber') or '',handover_date=handed),'core-handover')
+                **values,handover_date=handed),'core-handover')
             created+=1
         return created
 

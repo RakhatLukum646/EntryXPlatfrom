@@ -1,0 +1,344 @@
+"""Installation stream keyed by Twenty opportunity. No changes to the supply funnel."""
+import json
+import os
+from datetime import date, datetime, timedelta, timezone
+from threading import RLock
+
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, Field
+from business_calendar import add_bank_days
+
+TITLES = ['Главная','Объекты и стадии','Условия старта','Раскладка ПТО','Первый день',
+          'Передача бригаде','План дверей','Промежуточный акт','Дефект при вскрытии',
+          'Рекламация заводу','Запрос фурнитуры','Комиссия','Двери подняты','Сдача ЖК',
+          'АВР и гарантия','Подписание','Проверка комплекта','Гарантия · С1','Лента проекта']
+STAGES = ['Договор','Подготовка','Готов к монтажу','Ожидает старта','Монтаж идёт',
+          'Двери подняты','Сдача','Сдан']
+AGENT = {'montazh':'Александр','pto':'ПТО','foreman':'Бригадир','manager':'Менеджер',
+         'rukovoditel':'Опердир','zakupka':'Юлия','priemka':'Ерканат','biot':'БиОТ'}
+PRE = {'mont_contract_signed':'Подписанный договор','mont_prepay':'Предоплата за монтаж',
+       'smr_contract':'Договор СМР','biot_docs':'Допуски БиОТ','site_act':'Акт стройготовности',
+       'layout':'Раскладка по проёмам','gpr':'ГПР','acceptance_act':'Акт приёма-передачи',
+       'install_hardware':'Ведомость фурнитуры'}
+TZ = timezone(timedelta(hours=5))
+FINAL = ['three','hidden','avr','scheme']
+# (screen, roles, label, fields, supporting files)
+OPS = {
+ 'layout':(3,'pto','Подтвердить раскладку','doors hardware crew checked',''),
+ 'start':(2,'montazh','Разрешить выход','advance register ready',''),
+ 'first':(4,'foreman montazh','Принять объект','itr safety project','safety'),
+ 'accept':(5,'foreman montazh','Подтвердить передачу','received fittings reason accepted','handover'),
+ 'day':(6,'foreman montazh','Завершить смену','day plan',''),
+ 'daily':(7,'foreman montazh','Подтвердить акт','day number itrSign visa reasons included','daily'),
+ 'pack':(7,'foreman montazh','Подтвердить упаковку','packed',''),
+ 'defect':(8,'foreman montazh','Передать Юлии','door day','door defect label'),
+ 'claim':(9,'zakupka','Сохранить ответ завода','ticket sent reply',''),
+ 'request':(10,'foreman montazh','Запросить фурнитуру','item qty need move',''),
+ 'route':(10,'montazh','Передать Ерканату','ticket',''),
+ 'issue':(10,'priemka','Выдать по акту','ticket day','issue'),
+ 'schedule':(11,'montazh','Назначить комиссию','door day',''),
+ 'commission':(11,'montazh','Подтвердить вскрытие','ticket participants signed','commission'),
+ 'lift':(12,'montazh','Подтвердить подъём','lifted',''),
+ 'submit':(13,'pto','Передать менеджеру','ks2','hidden scheme'),
+ 'terms':(14,'manager','Передать Александру','amount paid years rate due sla factory crew contract','avr'),
+ 'sign':(15,'montazh','Передать на проверку','signed','three'),
+ 'finish':(16,'pto','Сдать и передать в сервис','day review',''),
+ 'service':(17,'rukovoditel','Подтвердить приём в сервис','checked zip',''),
+ 'stop':(2,'rukovoditel','Приостановить монтаж','comment',''),
+ 'resume':(2,'rukovoditel','Возобновить монтаж','comment',''),
+ 'training':(2,'','Подтвердить учебные условия старта','ready',''),
+}
+FIELD = {
+ 'doors':'Список дверей ПТО, по одной в строке','hardware':'Фурнитура по ведомости, шт.',
+ 'crew':'Бригада','checked':'Документы проверены','advance':'Подтверждена предоплата 30%',
+ 'register':'СМР в реестре','ready':'Стройготовность и условия выхода подтверждены',
+ 'itr':'Представитель ИТР','safety':'Инструктаж по ТБ пройден','project':'Есть проверенный проект',
+ 'received':'Принято дверей','fittings':'Получено фурнитуры','reason':'Объяснение расхождения',
+ 'accepted':'Передача по акту подтверждена','day':'Дата','number':'Дверей за смену по акту',
+ 'itrSign':'Есть подпись ИТР','visa':'Есть виза начальника участка','reasons':'Причины отражены',
+ 'included':'Фурнитура указана','packed':'Двери упакованы','door':'Номер двери',
+ 'sent':'Рекламация отправлена заводу вручную','item':'Фурнитура','qty':'Количество','need':'Нужно к',
+ 'move':'С другого объекта по акту с подписью Жени','participants':'Заказчик, надзор и СБ',
+ 'signed':'Все подписи собраны','lifted':'Двери подняты по плану','ks2':'Заказчик требует КС-2',
+ 'amount':'Сумма заявки, ₸','paid':'Оплачено по акту, ₸','years':'Гарантия, лет',
+ 'rate':'Удержание, %','due':'Возврат удержания','sla':'Срок сервиса по договору, дней',
+ 'factory':'Завод','contract':'Номер договора','zip':'ЗИП и оговорки','comment':'Основание решения'}
+CHECKS = 'checked advance register ready safety project accepted itrSign visa reasons included packed sent move signed lifted ks2'.split()
+NUM = 'hardware received fittings number qty amount paid years rate sla'.split()
+BOOL_OPT = ('project','move','ks2')
+REPLIES = ['Ждём ответа','Скидка','Замена за счёт завода','Отказ']
+
+class Change(BaseModel):
+    version: int
+    action: str
+    data: dict = Field(default_factory=dict, max_length=40)
+
+def require(ok, msg):
+    if not ok:
+        raise HTTPException(422, msg)
+
+def calendar_day(s):
+    try:
+        return date.fromisoformat(s)
+    except (TypeError, ValueError):
+        raise HTTPException(422, 'Укажите дату') from None
+
+def demo(d):
+    return (d.get('name') or '').startswith(('[УЧЕБНАЯ] ', 'ДЕМО ЖК-'))
+
+def eligible(d):
+    return d.get('stage') == os.getenv('INSTALL_START_STAGE','OPLACHENO')
+
+def allowed(op, state, admin, agents, training):
+    if op == 'training':
+        return admin and training and not state.get('started')
+    return admin or any(a in agents for a in OPS[op][1].split())
+
+def stage(s, d, kinds):
+    if s.get('stage'):
+        return s['stage']
+    if eligible(d) or s.get('training'):
+        return 4
+    if set(PRE)-{'install_hardware','acceptance_act'} <= kinds:
+        return 3
+    return 2 if 'mont_contract_signed' in kinds else 1
+
+def change(s, op, raw, d, files, today, training):
+    _, _, _, fields, attachments = OPS[op]
+    x = {k:raw.get(k) for k in fields.split()}
+    for k,v in x.items():
+        if k in CHECKS:
+            require(isinstance(v,bool) and (v or k in BOOL_OPT),FIELD[k])
+        elif k in NUM:
+            require(type(v) is int and 0 <= v <= 10**12,FIELD[k])
+        elif k in ('day','due','need'):
+            calendar_day(v)
+        elif k not in ('plan','review','reason'):
+            require(isinstance(v,str) and v.strip() and len(v)<= (30000 if k=='doors' else 500),FIELD.get(k,'Выберите запись'))
+    docs = {}
+    for f in files:
+        docs[f['kind']] = f
+    st = stage(s,d,set(docs))
+    require(st<8 or op=='service','Объект уже сдан')
+    if s.get('stop') and op!='resume':
+        raise HTTPException(409,'Монтаж приостановлен')
+    if op in ('stop','resume'):
+        require(st==5 and bool(s.get('stop'))==(op=='resume'),'Проверьте статус монтажа')
+        s['stop']=x['comment'] if op=='stop' else ''
+        return x
+    if op=='training':
+        require(training,'Только для учебной сделки')
+        s['training']=True
+        return x
+    if op=='layout':
+        require(not s.get('started'),'Раскладка уже принята')
+        items=[n.strip() for n in x['doors'].splitlines() if n.strip()]
+        require(0<len(items)<=1000 and len(set(items))==len(items) and all(len(n)<=50 and n not in ('__proto__','constructor','prototype') for n in items),'Укажите уникальные номера дверей')
+        s.update(doors=items,hardware=x['hardware'],crew=x['crew'])
+        return x
+    if op=='start':
+        require(not s.get('started') and s.get('doors'),'Проверьте раскладку ПТО')
+        if not (training and s.get('training')):
+            require(eligible(d),'Не достигнута настроенная стадия поставки')
+            require(set(PRE)<=set(docs),'Нужны документы подготовки и передачи')
+        s['started']=True
+        s['stage']=4
+        return x
+    if op in ('first','accept'):
+        require(st==4 and s.get('started') and bool(s.get('first'))==(op=='accept'),'Проверьте условия первого дня')
+    elif op in ('lift','day','daily','pack','request','defect','schedule'):
+        require(st==5,'Монтаж должен идти')
+    elif op in ('submit','terms','sign','finish','service'):
+        require(s.get('next','submit')==op and st==dict(submit=6,terms=7,sign=7,finish=7,service=8)[op],'Проверьте предыдущий шаг сдачи')
+    ticket=None
+    if 'ticket' in x:
+        ticket=s['tickets'].get(x['ticket'])
+        require(ticket and ticket['next']==op,'Выберите открытую задачу')
+    if 'door' in x:
+        require(x['door'] in s['doors'],'Нет двери в раскладке')
+    if 'day' in x:
+        require(op=='schedule' or calendar_day(x['day'])<=today,'Дата ещё не наступила')
+    needs=attachments.split()
+    if x.get('project'): needs.append('project')
+    if x.get('move'): needs.append('transfer')
+    if op=='finish': needs=FINAL+(['ks2'] if s['ks2'] else [])
+    x['files']={}
+    for k in needs:
+        day=x.get('day') if op in ('daily','defect','issue') else None
+        door=x.get('door') or (ticket or {}).get('door')
+        if op=='commission': day=ticket['day']
+        match=next((f for f in reversed(files) if f['kind']=='install_'+k and f.get('synced')
+                    and (not day or f['day']==day) and (not door or f['door']==door)
+                    and (op not in ('issue','commission','transfer','defect','request') or f['id'] not in s['used'])),None)
+        require(match,'Нужен подтверждённый файл соответствующего типа, даты и двери · '+k)
+        x['files'][k]=match['id']
+        s['used'].append(match['id'])
+    if op=='first':
+        s['first']=x
+    elif op=='accept':
+        if x['received']!=len(s['doors']) or x['fittings']!=s['hardware']:
+            require(isinstance(x['reason'],str) and x['reason'].strip(),'Объясните расхождение')
+        s.update(stage=5,accept=x)
+    elif op=='day':
+        day=x['day']
+        require(not s.get('pending') and not s.get('packing') and day>max(s['days'],default=''),'Закройте предыдущую смену и проверьте дату')
+        plan=x['plan']
+        require(isinstance(plan,dict) and set(plan)==set(s['doors']),'Отметьте все двери')
+        require(all(isinstance(v,str) and v.strip() and len(v)<=300 for v in plan.values()),'Укажите причины неустановки')
+        done=[n for n,v in plan.items() if v=='✓']
+        require(set(s['done'])<=set(done),'Нельзя снять принятые двери')
+        s['days'][day]={'plan':plan,'number':len(done)-len(s['done']),'due':str(add_bank_days(calendar_day(day),1))}
+        s.update(pending=day,done=done)
+    elif op=='daily':
+        require(x['day']==s.get('pending'),'Нужен акт за открытую смену')
+        shift=s['days'][x['day']]
+        require(training or str(today)>=shift['due'],'Акт принимается на следующий рабочий день')
+        require(shift['number']==x['number'],'Число дверей не совпадает с планом')
+        shift['act']=x
+        s.update(pending=None,packing=True)
+    elif op=='pack':
+        require(s.get('packing'),'Сначала примите акт')
+        s['packing']=False
+    elif op in ('defect','request','schedule'):
+        if op=='request':
+            require(x['qty'] and calendar_day(x['need'])>=today+timedelta(days=2),'Запросите за два дня')
+        if op=='schedule': require(calendar_day(x['day'])>=today,'Нельзя назначить прошедшую дату')
+        key=str(s['version']+1)
+        s['tickets'][key]=dict(x,next={'defect':'claim','request':'route','schedule':'commission'}[op],source='Монтаж',created=str(today))
+    elif ticket:
+        if op=='commission': require(calendar_day(ticket['day'])<=today,'Дата комиссии не наступила')
+        if op=='claim': require(x['reply'] in REPLIES,'Укажите решение завода')
+        ticket[op]=x
+        ticket['next']='issue' if op=='route' else 'claim' if x.get('reply')==REPLIES[0] else ''
+    elif op=='lift':
+        require(not s.get('pending') and not s.get('packing') and len(s['done'])==len(s['doors']),'Закройте смены и акты по всем дверям')
+        require('site_act' in docs or training,'Нет акта стройготовности')
+        s.update(stage=6,next='submit')
+    elif op=='submit':
+        s.update(ks2=x['ks2'],stage=7,next='terms')
+    elif op=='terms':
+        require(0<=x['paid']<=x['amount'] and x['amount'] and x['years'] in (2,3,5) and 3<=x['rate']<=5 and 1<=x['sla']<=3650 and calendar_day(x['due'])>=today,'Сверьте сумму, сроки, гарантию и удержание')
+        s.update(terms=x,next='sign')
+    elif op=='sign':
+        s['next']='finish'
+    elif op=='finish':
+        require(not any(t['next'] for t in s['tickets'].values()),'Есть незакрытые задачи')
+        require(isinstance(x['review'],dict),'Сверьте сканы')
+        for k in needs:
+            r=x['review'].get(k)
+            require(isinstance(r,dict) and r.get('id')==x['files'][k] and r.get('seal') is True and r.get('signature') is True
+                    and r.get('date')==docs['install_'+k]['day']<=str(today)
+                    and r.get('amount')==s['terms']['amount'] and r.get('qty')==len(s['doors']),'Сверьте подписи, даты, печати, количество и сумму · '+k)
+        require(x['day']>=max(docs['install_'+k]['day'] for k in needs),'Сдача раньше даты документов')
+        start=calendar_day(x['day'])
+        try: end=start.replace(year=start.year+s['terms']['years'])
+        except ValueError: end=start.replace(year=start.year+s['terms']['years'],day=28)
+        s.update(stage=8,next='service',handover=x['day'],end=str(end),bundle=x['files'])
+    elif op=='service':
+        s.update(next='closed',service=x)
+    if op in ('lift','submit','terms','sign','finish'):
+        s['due']=str(add_bank_days(today,1 if op=='finish' else int(os.getenv('INSTALL_STEP_DAYS','5'))))
+    return x
+
+def configure_flow(app, engine, crm, project, service, root):
+    store=engine.store
+    db=store.db
+    lock=RLock()
+    with store.lock, db:
+        db.execute('CREATE TABLE IF NOT EXISTS installation_state(deal TEXT PRIMARY KEY,body TEXT)')
+        db.execute('CREATE TABLE IF NOT EXISTS installation_log(deal TEXT,version INTEGER,body TEXT,PRIMARY KEY(deal,version))')
+
+    def read(key):
+        row=db.execute('SELECT body FROM installation_state WHERE deal=?',(key,)).fetchone()
+        if row: return json.loads(row[0])
+        return dict(version=0,doors=[],done=[],days={},tickets={},used=[])
+
+    def terms_for_service(key):
+        with store.lock:
+            saved=read(key)
+        if not saved.get('handover') or saved.get('demo'):return {}
+        t=saved['terms']
+        return dict(factory=t['factory'],brigade=t['crew'],contract_number=t['contract'],
+                    warranty_start=saved['handover'],warranty_end=saved['end'],sla_days=t['sla'],
+                    retention_amount=round(t['amount']*t['rate']/100,2),retention_due=t['due'])
+    if service is not None and hasattr(service,'business'):
+        service.business.installation_terms=terms_for_service
+
+    def files(key):
+        rows=db.execute('SELECT id,day,door,crm_id FROM install_upload WHERE deal=?',(key,))
+        meta={i:dict(day=day,door=door,synced=bool(cid)) for i,day,door,cid in rows}
+        return [dict(f,**meta.get(f['id'],{})) for f in store.docs(key) if f['id'] in meta or f['kind'] in PRE]
+
+    def summary(d):
+        with store.lock:
+            s=read(d['id'])
+            kinds={x['kind'] for x in store.docs(d['id'])} if not s.get('stage') else set()
+            return dict(index=stage(s,d,kinds),demo=demo(d),done=len(s['done']),count=len(s['doors']),
+                        due=s.get('due') if s.get('next')!='closed' else None,paused=bool(s.get('stop')))
+
+    @app.get('/api/installation/{deal_id}/flow')
+    def view(request:Request,deal_id:str):
+        agents,d=project(request,deal_id)
+        with store.lock:
+            s=read(deal_id)
+            feed=[json.loads(r[0]) for r in db.execute('SELECT body FROM installation_log WHERE deal=? ORDER BY version DESC',(deal_id,))]
+            kinds={f['kind'] for f in files(deal_id)}
+        admin=request.state.agents is None
+        forms={k:v for k,v in OPS.items() if allowed(k,s,admin,agents,demo(d))}
+        if request.state.agents==['foreman']:
+            s={k:v for k,v in s.items() if k not in ('terms','bundle','service')}
+            feed=[f for f in feed if f['action'] not in ('terms','finish','service')]
+        return dict(state=s,feed=feed,titles=TITLES,stages=STAGES,ops=forms,fields=FIELD,roles=AGENT,
+                    checks=CHECKS,numbers=NUM,optional=BOOL_OPT,replies=REPLIES,prep=PRE,
+                    missing=list(set(PRE)-kinds),today=str(datetime.now(TZ).date()),final=FINAL,
+                    foreman=request.state.agents==['foreman'],admin=admin)
+
+    @app.post('/api/installation/{deal_id}/flow')
+    def apply(request:Request,deal_id:str,body:Change):
+        agents,d=project(request,deal_id)
+        op=body.action
+        if op not in OPS: raise HTTPException(422,'Нет такого действия')
+        if len(json.dumps(body.data,ensure_ascii=False))>450000:raise HTTPException(413,'Слишком много данных')
+        with lock:
+            with store.lock:
+                s=read(deal_id)
+                docs=files(deal_id)
+            if body.version!=s['version']:raise HTTPException(409,'Карточка обновилась. Перезагрузите страницу')
+            if not allowed(op,s,request.state.agents is None,agents,demo(d)):raise HTTPException(403,'Действие другой роли')
+            if s.get('demo') and not demo(d):raise HTTPException(409,'Учебная сделка переименована')
+            s['demo']=demo(d)
+            if s.get('training') and not demo(d):raise HTTPException(409,'Учебная сделка переименована')
+            now=datetime.now(TZ)
+            x=change(s,op,body.data,d,docs,now.date(),demo(d))
+            if op=='finish' and not demo(d):
+                if d.get('serviceHandoverDate') and d['serviceHandoverDate'][:10]!=s['handover']:
+                    raise HTTPException(409,'В CRM другая дата сдачи')
+                crm.update('opportunities',deal_id,{'serviceHandoverDate':s['handover']})
+            s['version']+=1
+            entry=dict(at=now.isoformat(timespec='seconds'),actor=request.state.user,action=op,
+                       title=OPS[op][2],screen=OPS[op][0],data=x,version=s['version'])
+            with store.lock, db:
+                db.execute('INSERT INTO installation_state VALUES (?,?) ON CONFLICT(deal) DO UPDATE SET body=excluded.body',(deal_id,json.dumps(s)))
+                db.execute('INSERT INTO installation_log VALUES (?,?,?)',(deal_id,s['version'],json.dumps(entry)))
+        return dict(version=s['version'],stage=s.get('stage'))
+
+    @app.get('/service-install/{deal_id}')
+    def warranty(request:Request,deal_id:str,doc:str=''):
+        from fastapi.responses import FileResponse, HTMLResponse
+        from html import escape
+        if getattr(request.state,'service_view',{}).get('role')!='lead':raise HTTPException(403)
+        with store.lock:
+            s=read(deal_id)
+            if not s.get('handover') or s.get('demo'):raise HTTPException(404,'Нет комплекта сдачи')
+            bundle=[store.doc(i) for i in s['bundle'].values()]
+        if doc:
+            f=next((f for f in bundle if f and f['id']==doc and f['deal_id']==deal_id),None)
+            if not f:raise HTTPException(404)
+            return FileResponse(root/deal_id/(doc+'_'+f['name']),filename=f['name'],media_type='application/octet-stream',headers={'Cache-Control':'no-store'})
+        t=s['terms']
+        lines=['Договор '+t['contract'],'Завод · '+t['factory'],'Бригада · '+t['crew'],
+               'Гарантия · '+s['handover']+' — '+s['end'],f"Срок сервиса · {t['sla']} дн.",
+               f"Удержание · {t['amount']*t['rate']/100:,.2f} ₸ до {t['due']}"]
+        return HTMLResponse('<meta charset=utf-8><meta name=viewport content="width=device-width"><main style="font:16px system-ui;margin:5%"><h2>Объект на гарантии · С1</h2>'+
+            ''.join('<p>'+escape(v)+'</p>' for v in lines)+''.join('<p><a href="?agent=service-lead&doc='+f['id']+'">'+escape(f['name'])+'</a></p>' for f in bundle if f)+'</main>',headers={'Cache-Control':'no-store'})
+    return summary

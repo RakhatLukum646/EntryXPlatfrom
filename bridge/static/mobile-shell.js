@@ -61,7 +61,7 @@
     let serviceRole = service ? selected : ['rukovoditel','biot'].includes(state.key) ? lead : state.key === 'montazh' ? tech : null;
     // Only offer navigation to roles actually returned by the server. Never invent role permissions.
     const core = !service ? selected : state.user.admin && (selected.key === 'service-lead' || alex) ? coreRoles.find(r => r.key === (alex ? 'montazh' : 'biot')) : null;
-    return {core, service:serviceRole, install:['montazh','rukovoditel'].includes(state.key) || (service && alex)};
+    return {core, service:serviceRole, install:state.user.admin || coreRoles.some(r=>['montazh','rukovoditel','manager','pto','zakupka','biot','priemka'].includes(r.key))};
   }
   function url(path, key, hash) {
     const u = new URL(path, location.origin); if (key) u.searchParams.set('agent', key);
@@ -119,7 +119,7 @@
     const serviceTile = a.service ? tile('service','Сервис',serviceLead?'Все заявки, назначения, гарантии':'Выезды к жильцам, ремонт, фотоотчёты',serviceLead?(summary?summary.active+' активных':'Заявки сервиса'):(state.visits?visits.length+' выездов':'Мои выезды'),serviceLead?(summary?summary.new+' новых заявок':'Открыть заявки'):(visits.length?'План выездов на сегодня':'На сегодня выездов нет'),url('/service',a.service.key,'today'),serviceLead || (wide && !a.core)) : null;
     if (serviceLead) tiles.push(serviceTile);
     if (a.core) tiles.push(tile('funnel','Воронка','Сделки по ЖК: спецификация, договор, отгрузка, оплата',state.core?quantity(projects.length,['сделка','сделки','сделок']):'Сделки по ЖК',state.core?`${quantity(tasks.length,['дело','дела','дел'])} сегодня${hot?' · '+hot+' срочно':''}`:'Открыть свои задачи',url('/app',a.core.key,'today'),wide && !serviceLead));
-    if (a.install) tiles.push(tile('install','Монтаж','Монтаж дверей на объектах','','','',false,true));
+    if (a.install) tiles.push(tile('install','Монтаж','Монтаж дверей на объектах','','Объекты и документы','/installation',false));
     if (serviceTile && !serviceLead) tiles.push(serviceTile);
     const mine = visible().filter(r => !terminal(r));
     tiles.push(tile('requests','Заявки','Аванс, счета, отпуск, компенсации',mine.length?mine.length+' в работе':'Личные заявки',waiting.length?'Ждёт вашего решения · '+waiting.length:'Аванс — на согласование',url(location.pathname,state.key,'requests'),false));

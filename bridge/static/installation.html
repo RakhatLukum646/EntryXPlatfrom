@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Монтаж · Entryx AI</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+*{box-sizing:border-box}body{margin:0;display:block;height:auto;overflow:auto;background:#f4f4f2;color:#16181d;font:14px/1.45 Inter,Arial,sans-serif}
+main{max-width:650px;margin:auto;padding:16px 12px 70px}header,section,.project,details{display:block;background:white;margin:0 0 12px;border:1px solid #e5e6e8;border-radius:18px;padding:18px;overflow-wrap:anywhere}
+h1{font-size:24px;letter-spacing:-.65px;margin:14px 0 4px}h2{font-size:18px;margin:0 0 10px}p{margin:6px 0}small,label{display:block;color:#60646e;font-size:13px}label{margin-top:12px}
+a{color:#2457d6;text-decoration:none;font-weight:600}a:hover{text-decoration:underline}.project{color:inherit;font-size:17px}.project small{font-weight:400;margin-top:6px}
+input,select,button{font:inherit;width:100%;min-width:0;padding:12px;border-radius:11px;background:white;color:inherit;border:1px solid #dadce0;margin:5px 0}button{background:#2457d6;color:white;cursor:pointer;font-weight:600;border:none;margin-top:14px}button:disabled{opacity:.55}summary{cursor:pointer;font-weight:650}
+.entry{border-top:1px solid #eee;padding:12px 0}.tag,#msg:not(:empty){display:inline-block;padding:5px 8px;border-radius:8px;background:#edf2ff;color:#2457d6;font-size:12px;font-weight:600}.ok{background:#e7f7ed;color:#137045}.bad,#msg.bad:not(:empty){background:#fff1e8;color:#ac410b}
+#msg:not(:empty){font-size:14px;padding:12px;margin-bottom:12px;display:block}input[type=search]{margin-bottom:14px}#msg{position:sticky;top:5px;z-index:2;overflow-wrap:anywhere}[hidden]{display:none!important}
+textarea,fieldset{width:100%;min-width:0;border:1px solid #dadce0;border-radius:12px;margin:8px 0;padding:10px;font:inherit}button{text-align:center}.counts,.tick,.steps{display:flex;gap:8px;justify-content:space-between;align-items:center;margin:10px 0}.tick{justify-content:flex-start;color:#16181d;font-size:14px}.tick input{flex:none;width:20px;height:20px;accent-color:#2457d6}.steps{gap:4px}.steps i{flex:1;border-radius:5px;height:6px;background:#eee}.steps .past{background:#2457d6}.door{border-bottom:1px solid #eee}select{font-size:15px}#nav{margin-top:14px}#msg:not(:empty){box-shadow:0 2px 10px #0001}
+</style>
+<main><header><a id="back" href="/app">‹ Entryx AI</a><h1>Монтаж</h1><div id="intro"></div></header>
+<div role="status" id="msg"></div><div id="view"></div></main>
+<script>
+const $=id=>document.getElementById(id)
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const id=new URLSearchParams(location.search).get('deal_id')
+const url='/api/installation'+(id?'/'+encodeURIComponent(id):'')
+function status(text,bad=false){$('msg').textContent=text;$('msg').className=bad?'bad':''}
+async function api(path,body){
+ const r=await fetch(path,body?{method:'POST',body,headers:typeof body==='string'?{'Content-Type':'application/json'}:{}}:{})
+ if(r.status===401){location.href='/login';throw Error('Войдите в приложение')}
+ const d=await r.json().catch(()=>null)
+ if(!r.ok||!d)throw Error(typeof d?.detail==='string'?d.detail:'Не удалось получить подтверждение. Обновите страницу и проверьте документы.')
+ return d
+}
+function dossier({project:p,docs,types,prep,writable}){
+ $('back').href='/installation';$('back').textContent='‹ Все объекты'
+ document.querySelector('h1').textContent=p.name
+ $('intro').innerHTML='<small>Стадия поставки · '+esc(p.stage||'—')+'</small><p class="tag '+(p.paid?'ok':'bad')+'">'+(p.paid?'Этап старта достигнут':'Ожидается этап старта')+'</p><small>Загрузка документов не меняет стадию сделки и не подтверждает готовность объекта.</small>'
+ const entry=d=>'<div class="entry"><a href="/files/'+encodeURIComponent(d.id)+'">'+esc(d.name)+'</a><small>'+esc([d.day||d.at.slice(0,10),d.door,d.actor||d.role,Math.ceil(d.size/1024)+' КБ'].filter(Boolean).join(' · '))+'</small>'+
+ (d.synced===undefined?'':d.synced?'<span class="tag ok">В CRM</span>':'<span class="tag bad">Сохранён в Entryx · CRM не подтвердила</span>'+(writable.includes(d.kind)?'<button data-retry="'+esc(d.id)+'">Повторить отправку в CRM</button>':''))+'</div>'
+ const group=(map,empty)=>Object.entries(map).map(([key,title])=>{
+ const files=docs.filter(d=>d.kind===key)
+ return !files.length&&!empty?'':'<details '+(files.some(d=>d.synced===false)?'open':'')+'><summary>'+esc(title)+' · '+files.length+'</summary>'+ (files.map(entry).join('')||'<small>Пока нет файлов</small>')+'</details>'
+ }).join('')
+ $('view').innerHTML=(writable.length?'<section><h2>Добавить документ</h2><form id="upload"><label>Тип документа<select id="kind">'+writable.map(k=>'<option value="'+k.slice(8)+'">'+esc(types[k])+'</option>').join('')+'</select></label><label>Дата документа<input required type="date" id="day"></label><label id="num">Номер двери<input maxlength="50" id="door"></label><label><span id="format"></span><input required id="file" type="file"></label><button>Сохранить и отправить в CRM</button></form></section>':'')+
+ '<h2>Документы монтажа</h2>'+(group(types,false)||'<section>Файлов монтажа пока нет</section>')+'<h2>Подготовка · 2.1</h2>'+group(prep,true)
+ if(writable.length){
+ $('day').value=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Qyzylorda'})
+ $('kind').onchange=()=>{
+ const k=$('kind').value
+ $('door').required=['door','defect','label','commission'].includes(k)
+ $('num').hidden=!$('door').required
+ $('file').value=''
+ $('file').accept=k==='label'?'.mp4,.mov':['door','defect'].includes(k)?'.jpg,.jpeg,.png':'.pdf,.jpg,.jpeg,.png'
+ $('format').textContent=$('file').accept.replaceAll('.','').replaceAll(',',', ').toUpperCase()+' · до 25 МБ'
+ }
+ $('kind').onchange()
+ $('upload').onsubmit=e=>{
+ e.preventDefault()
+ const file=$('file').files[0]
+ if(!file.size||file.size>25*1024*1024)return status('Выберите непустой файл до 25 МБ',true)
+ const body=new FormData();body.append('file',file)
+ save('/files?'+new URLSearchParams({kind:$('kind').value,day:$('day').value,door:$('door').value}),body)
+ }
+ }
+ document.querySelectorAll('[data-retry]').forEach(b=>b.onclick=()=>save('/retry/'+b.dataset.retry,new FormData()))
+}
+async function save(suffix,body){
+ document.querySelectorAll('button,input,select').forEach(b=>b.disabled=true)
+ status('Сохраняем…')
+ try{
+ const r=await api(url+suffix,body)
+ status((r.duplicate?'Этот документ уже сохранён. ':'')+(r.synced?'Файл есть в Entryx и CRM.':'Файл в Entryx. Проверьте вкладку «Файлы» сделки перед повторной отправкой.'),!r.synced)
+ try{await load(true)}catch{status('Файл сохранён в Entryx. Обновите страницу для проверки статуса CRM.',true)}
+ }catch(e){status(e.message,true)}
+ finally{document.querySelectorAll('button,input,select').forEach(b=>b.disabled=false)}
+}
+let flow,record,rows,page
+function logout(foreman){
+ if(!foreman)return
+ $('back').textContent='Выйти'
+ $('back').onclick=async e=>{e.preventDefault();await fetch('/api/logout',{method:'POST'});location.href='/login'}
+}
+function list(data){
+ rows=data.items
+ logout(data.foreman)
+ const step=location.hash==='#1'?1:0
+ $('intro').textContent=(data.foreman?'Мои объекты':'Сделки CRM')+' · '+rows.length
+ if(!step){
+ $('view').innerHTML='<section><h2>Главная</h2><a class="project" href="#1">Объекты и стадии ›<small>'+rows.length+' доступно · '+rows.filter(p=>p.index===5).length+' в работе</small></a>'+
+ data.stages.map((s,i)=>'<a class="counts" href="#1-'+(i+1)+'">'+s+'<b>'+rows.filter(p=>p.index===i+1).length+'</b></a>').join('')+'</section>'
+ if(!location.hash.startsWith('#1-'))return
+ }
+ $('view').innerHTML='<input type="search" id="q" aria-label="Поиск" placeholder="Объект или номер заказа"><select id="filter" aria-label="Стадия"><option value="0">Все стадии</option>'+data.stages.map((s,i)=>'<option value="'+(i+1)+'">'+s+'</option>').join('')+'</select><div id="rows"></div>'
+ $('filter').value=location.hash.split('-')[1]||'0'
+ $('filter').onchange=$('q').oninput=()=>{
+ const q=$('q').value.trim().toLowerCase()
+ $('rows').innerHTML=rows.filter(p=>(!+$('filter').value||p.index===+$('filter').value)&&(p.name+' '+(p.order??'')).toLowerCase().includes(q)).map(p=>
+ '<a class="project" href="?deal_id='+encodeURIComponent(p.id)+'#2"><span class="tag '+(p.demo||p.paused?'bad':'')+'">'+(p.demo?'Учебная · ':'')+(p.paused?'Приостановлен':data.stages[p.index-1])+'</span><p>'+esc(p.name)+'</p><small>'+(p.order?'№ '+esc(p.order)+' · ':'')+esc(p.stage||'Стадия не указана')+' · '+p.done+' из '+p.count+' дверей'+(p.due?' · до '+p.due:'')+'</small></a>').join('')||'<section>Нет доступных сделок по этому запросу</section>'
+ }
+ $('q').oninput()
+}
+const link=(i,title)=>'<a href="'+(i<2?'/installation':'')+'#'+i+'">'+esc(title||flow.titles[i])+'</a>'
+const option=(v,l)=>'<option value="'+esc(v)+'">'+esc(l)+'</option>'
+const check=(k,l,required=true)=>'<label class="tick"><input type="checkbox" name="'+k+'" '+(required?'required':'')+'>'+esc(l)+'</label>'
+function field(k,op){
+ const s=flow.state,l=flow.fields[k],t=s.terms
+ if(k==='plan')return s.doors.map((n,i)=>'<div class="door">'+check('done'+i,n,false).replace('type="checkbox"', 'type="checkbox" '+(s.done.includes(n)?'checked disabled':''))+(s.done.includes(n)?'':'<input name="why'+i+'" placeholder="Причина, если не установлена" maxlength="300">')+'</div>').join('')
+ if(k==='review')return flow.final.concat(s.ks2?['ks2']:[]).map(key=>{
+ const d=record.docs.find(d=>d.kind==='install_'+key&&d.synced)
+ return '<fieldset><legend>'+record.types['install_'+key]+'</legend>'+(d?'<a href="/files/'+d.id+'">'+esc(d.name)+'</a><input type="hidden" name="'+key+'id" value="'+d.id+'">':'<p>Нужен скан</p>')+check(key+'seal','Печать заказчика')+check(key+'signature','Подпись заказчика')+'<label>Дата на скане<input type="date" name="'+key+'date" required></label><label>Дверей<input type="number" required name="'+key+'qty"></label><label>Сумма, ₸<input type="number" required name="'+key+'amount"></label></fieldset>'
+ }).join('')
+ if(flow.checks.includes(k))return check(k,l,!flow.optional.includes(k))
+ if(k==='ticket')return '<label>Задача<select required name="ticket">'+Object.entries(s.tickets).filter(([i,t])=>t.next===op).map(([i,t])=>option(i,'№ '+i+' · '+(t.door||t.item)+' · '+(t.day||t.need))).join('')+'</select></label>'
+ if(k==='door'||k==='reply')return '<label>'+esc(l||'Ответ завода')+'<select required name="'+k+'">'+(k==='door'?s.doors:flow.replies).map(v=>option(v,v)).join('')+'</select></label>'
+ if(k==='doors')return '<label>'+esc(l)+'<textarea required rows="5" name="doors">'+esc(s.doors.join('\n'))+'</textarea></label>'
+ const type=flow.numbers.includes(k)?'number':['day','need','due'].includes(k)?'date':'text'
+ const val=k==='day'?(op==='daily'?s.pending:flow.today):k==='crew'?s.crew:k==='hardware'?s.hardware:k==='factory'?record.project.factory:k==='contract'?record.project.contract:''
+ return '<label>'+esc(l)+'<input name="'+k+'" type="'+type+'" value="'+esc(val)+'" '+(k==='reason'?'':'required')+'></label>'
+}
+function active(op,s,p){
+ const st=p.index
+ if(st===8)return op==='service'&&s.next==='service'
+ if(s.stop)return op==='resume'
+ if(op==='stop')return st===5
+ if(op==='resume')return false
+ if(['layout','start','training'].includes(op))return !s.started&&!(op==='training'&&s.training)
+ if(op==='first'||op==='accept')return s.started&&st===4&&Boolean(s.first)===(op==='accept')
+ if(['route','issue','commission','claim'].includes(op))return Object.values(s.tickets).some(t=>t.next===op)
+ if(op==='daily')return !!s.pending
+ if(op==='pack')return s.packing
+ if(op==='day')return st===5&&!s.pending&&!s.packing
+ if(['request','schedule','defect','lift'].includes(op))return st===5
+ return op===s.next
+}
+const tabDocs={2:['hardware'],4:['safety','project'],5:['handover'],7:['daily'],8:['door','defect','label'],10:['issue','transfer'],11:['commission'],13:['hidden','scheme'],14:['avr'],15:['three'],16:['three','hidden','avr','scheme','ks2']}
+const block=(h,txt)=>'<section><h2>'+esc(h)+'</h2>'+txt+'</section>'
+function explain(i,s,p){
+ const terms=s.terms
+ const progress='<p>Установлено · '+s.done.length+' из '+s.doors.length+'</p>'
+ if(i===2)return '<p class="tag '+(p.paid?'ok':'bad')+'">Поставка · '+esc(p.stage)+'</p>'+(s.training?'<p>Учебный допуск подтверждён. Оплата в CRM не менялась.</p>':'')+Object.entries(flow.prep).map(([k,v])=>'<p>'+(flow.missing.includes(k)?'— ':'✓ ')+esc(v)+'</p>').join('')+'<p>Раскладка · '+s.doors.length+' дверей · '+link(3)+'</p>'+(s.started?link(4):'')
+ if(i===3)return '<p>Бригада · '+esc(s.crew||'—')+'</p>'+s.doors.map(n=>esc(n)).join(', ')
+ if(i===4)return s.first?'ИТР · '+esc(s.first.itr)+' · '+link(5):'Проверьте ТБ, представителя ИТР и проект перед приёмкой.'
+ if(i===5)return 'По ведомости · '+s.doors.length+' дверей, фурнитура · '+(s.hardware??'—')+' шт.'
+ if(i===6||i===7||i===12)return progress+(s.pending||s.packing?link(7,'Закрыть акт и упаковку'):'')+Object.entries(s.days).map(([day,r])=>'<p>'+day+' · '+r.number+' шт. · '+(r.act?'<a href="/files/'+r.act.files.daily+'">Акт принят</a>':'Акт к '+r.due)+'</p>'+Object.entries(r.plan).filter(([n,v])=>v!=='✓').map(([n,v])=>'<small>'+esc(n)+' · '+esc(v)+'</small>').join('')).join('')+(i===6?'<p>'+link(8,'Дефект')+' · '+link(10,'Фурнитура')+'</p>':'')
+ if(i>=8&&i<=11)return (i<=9?'Номер, два фото и видео с этикеткой. Юлия отправляет вручную. Ответ завода через 3–5 дней.':i===10?'Запрос за два дня. Для перемещения между объектами нужен акт с подписью Жени.':'Назначьте дату и приложите акт за дату комиссии.')+Object.entries(s.tickets).filter(([n,t])=>i===10?t.item:i===11?t.participants||t.commission||t.next==='commission':t.door&&!t.commission&&t.next!=='commission').map(([n,t])=>'<p>№ '+n+' · '+esc(t.item?t.item+' × '+t.qty+' к '+t.need:t.door+' · '+t.day)+' · '+esc(t.next?({claim:'Юлия',issue:'Ерканат',route:'Александр',commission:'Комиссия'})[t.next]:t.claim?.reply||'Закрыто')+'</p>').join('')
+ if(i===13)return 'ПТО готовит акт скрытых работ и исполнительную схему.'
+ if(i===15)return 'Соберите подписи на бумаге и передайте сканы в ПТО.'
+ if(i===17&&!s.handover)return 'Гарантия начнётся после проверки комплекта сдачи.'
+ if(i>=14&&i<=17)return (s.handover?'<p>Объект на гарантии · '+s.handover+' — '+s.end+'</p>':'')+(terms?'<p>Договор '+esc(terms.contract)+' · '+esc(terms.factory)+' · '+esc(terms.crew)+'</p><p>'+s.doors.length+' дверей · '+terms.amount+' ₸ · остаток '+(terms.amount-terms.paid)+' ₸</p><p>Удержание '+terms.amount*terms.rate/100+' ₸ до '+terms.due+' · сервис '+terms.sla+' дн.</p>':'Сверьте договор и сумму по акту.')+(s.service?'<p>Принято · '+esc(s.service.zip)+'</p>':'')
+ return ''
+}
+function render(){
+ const {state:s,titles,ops,feed,stages}=flow,p=record.project
+ page=Number(location.hash.slice(1))||2
+ if(page<2||page>18)page=2
+ if(flow.foreman&&[9,13,14,15,16,17].includes(page))page=6
+ $('back').href='/installation#1'
+ $('intro').innerHTML=(p.demo?'<p class="tag bad">Учебная сделка · без передачи в рабочий сервис</p>':'')+'<div class="steps">'+stages.map((n,i)=>'<i class="'+(i<p.index?'past':'')+'"></i>').join('')+'</div><b>'+stages[p.index-1]+'</b> · '+p.index+' из 8'+(s.stop?'<p>Остановлено · '+esc(s.stop)+'</p>':'')+(s.due&&s.next!=='closed'?'<p class="tag '+(s.due<flow.today?'bad':'')+'">Срок · '+s.due+'</p>':'')+'<select aria-label="Экран монтажа" id="nav">'+titles.map((v,i)=>flow.foreman&&[9,13,14,15,16,17].includes(i)?'':option(i,(i+1)+' · '+v)).join('')+'</select><div class="counts">'+link(1,'Объекты')+link(6,'План')+link(18,'Лента')+'</div>'
+ $('nav').value=page
+ $('nav').onchange=()=>{let i=+$('nav').value;location.href=i<2?'/installation#'+i:'#'+i}
+ const forms=Object.entries(ops).filter(([k,v])=>v[0]===page&&active(k,s,p))
+ const timeline=feed.filter(e=>page===18||e.screen===page).map(e=>'<details><summary>'+esc(e.title)+'</summary><small>'+esc(e.actor)+' · '+esc(e.at.slice(0,16).replace('T',' '))+'</small>'+Object.entries(e.data).filter(([k,v])=>typeof v!=='object'&&v!==''&&k!=='doors').map(([k,v])=>'<p>'+esc(flow.fields[k]||({ticket:'Задача',reply:'Ответ'})[k]||k)+' · '+esc(typeof v==='boolean'?v?'Да':'Нет':v)+'</p>').join('')+'</details>').join('')
+ const html=block(titles[page],explain(page,s,p)||'События проекта записываются автоматически.')+
+ forms.map(([k,v])=>'<section><small>'+v[1].split(' ').map(a=>flow.roles[a]||'Администратор').join(' · ')+'</small><form data-op="'+k+'">'+v[3].split(' ').map(f=>field(f,k)).join('')+'<button>'+esc(v[2])+'</button></form></section>').join('')+timeline
+ const kinds=tabDocs[page]||[]
+ const upload=$('upload')
+ if(upload){
+ const relevant=Array.from($('kind').options).filter(o=>kinds.includes(o.value))
+ if(relevant.length){$('kind').value=relevant[0].value;$('kind').onchange()}
+ upload.closest('section').hidden=!relevant.length||p.index===8
+ if(page===7&&s.pending)$('day').value=s.pending
+ if(page===8||page===11)$('num').hidden=false
+ }
+ $('view').insertAdjacentHTML('afterbegin','<div id="work">'+html+'</div>')
+ if(upload&&!upload.closest('section').hidden)$('work').firstElementChild.after(upload.closest('section'))
+ document.querySelectorAll('[data-op]').forEach(f=>f.onsubmit=e=>submitStep(e,f))
+}
+async function submitStep(e,f){
+ e.preventDefault()
+ const op=f.dataset.op,s=flow.state,fd=new FormData(f),data={}
+ for(const k of flow.ops[op][3].split(' ')){
+ if(k==='plan')data.plan=Object.fromEntries(s.doors.map((n,i)=>[n,s.done.includes(n)||fd.has('done'+i)?'✓':fd.get('why'+i)]))
+ else if(k==='review'){
+ data.review={}
+ for(const a of flow.final.concat(s.ks2?['ks2']:[]))data.review[a]={id:fd.get(a+'id'),date:fd.get(a+'date'),seal:fd.has(a+'seal'),signature:fd.has(a+'signature'),qty:+fd.get(a+'qty'),amount:+fd.get(a+'amount')}
+ }else data[k]=flow.checks.includes(k)?fd.has(k):flow.numbers.includes(k)?+fd.get(k):fd.get(k)
+ }
+ f.querySelector('button').disabled=true
+ try{
+ const r=await api(url+'/flow',JSON.stringify({version:s.version,action:op,data}))
+ const next=({training:3,layout:2,start:4,first:5,accept:6,day:7,pack:6,defect:9,lift:13,submit:14,terms:15,sign:16,finish:17})[op]
+ if(next&&(!flow.foreman||![9,13,14,15,16,17].includes(next)))history.replaceState(null,'','#'+next)
+ await load()
+ status('Сохранено в карточке · '+r.version)
+ }catch(err){status(err.message,true);f.querySelector('button').disabled=false}
+}
+function snapshot(){
+ return Object.fromEntries([...document.querySelectorAll('form[data-op] input,form[data-op] select,form[data-op] textarea')].filter(el=>el.type!=='hidden').map(el=>[el.form.dataset.op+el.name,el.type==='checkbox'?el.checked:el.value]))
+}
+async function load(keep=false){
+ const draft=keep?snapshot():{}
+ if(!id){list(await api(url));return}
+ ;[record,flow]=await Promise.all([api(url),api(url+'/flow')])
+ dossier(record)
+ render()
+ for(const el of document.querySelectorAll('form[data-op] input,form[data-op] select,form[data-op] textarea')){
+ const value=draft[el.form.dataset.op+el.name]
+ if(value!==undefined){if(el.type==='checkbox')el.checked=value;else el.value=value}
+ }
+ if(!keep)scrollTo(0,0)
+}
+function openView(){status('Загрузка…');load().then(()=>status('')).catch(e=>status(e.message,true))}
+window.onhashchange=openView
+openView()
+</script></html>

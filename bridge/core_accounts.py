@@ -70,7 +70,7 @@ class CoreAccounts:
     def users(self, process):
         with self.connect() as db:
             return {r['login']: {'encoded_password': r['password_hash'], 'name': r['name'], 'roles': json.loads(r['roles']),
-                                'agents': None if ADMIN_ROLE in json.loads(r['roles']) else
+                                'agents': None if ADMIN_ROLE in json.loads(r['roles']) else ['foreman'] if json.loads(r['roles'])==['foreman'] else
                                           sorted({process['roles'][role]['agent'] for role in json.loads(r['roles']) if role in process['roles']}),
                                 'session_version': str(r['version']), 'account_id': r['id']}
                     for r in db.execute('SELECT * FROM core_accounts WHERE active=1 AND password_hash IS NOT NULL')}
@@ -186,5 +186,8 @@ class CoreAccounts:
 
     def visible_deal(self, deal_id, login):
         with self.connect() as db:
+            account=db.execute('SELECT roles,deal_scope,active FROM core_accounts WHERE login=?',(login,)).fetchone()
+            if account and json.loads(account['roles'])==['foreman']:
+                return bool(account['active'] and deal_id in json.loads(account['deal_scope'] or '[]'))
             rows=db.execute('SELECT a.role,u.roles,u.active FROM core_assignments a JOIN core_accounts u USING(login) WHERE a.deal_id=? AND a.login=?',(deal_id,login))
             return any(row['active'] and row['role'] in json.loads(row['roles']) for row in rows)
