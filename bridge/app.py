@@ -142,7 +142,7 @@ async def require_login(request: Request, call_next):
     if path in INTERNAL and agents is not None and (path in {'/sync','/twenty/webhook'} or request.query_params.get('agent') not in agents):
         return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
     if auth.users[login].get('service_role') and not agents:
-        if not (path.startswith('/api/service/') or path.startswith('/service') or
+        if not (path.startswith('/api/service/') or path.startswith('/api/advances') or path.startswith('/service') or
                 path in {'/app','/','/api/agents','/api/whoami','/api/logout','/mobile-shell.js','/mobile-shell.css'}):
             return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     if agents is not None and not auth.users[login].get('service_role') and path in {'/status','/api/tracker','/api/tasks','/tasks'}:
@@ -244,6 +244,9 @@ def whoami(request: Request) -> dict:
 
 from push import configure_push
 push_service = configure_push(app, crm, engine, DB_PATH, auth=auth)
+
+from advances import configure_advances
+advance_store = configure_advances(app, auth, DB_PATH.with_name('advances.db'))
 
 from service import configure_service
 service_desk = configure_service(app, auth=auth, crm=crm)
