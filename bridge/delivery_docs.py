@@ -246,8 +246,9 @@ def compare(invoice, specification, aliases=None):
     actual, expected = grouped(left,aliases), grouped(right)
     if actual is None or expected is None:
         return result(unknown=["В таблице не распознаны наименование или количество."])
-    problems, unknown = [], []
+    problems, unknown, positions = [], [], []
     for key in sorted(expected.keys() | actual.keys()):
+        before = len(problems), len(unknown)
         a, b = actual.get(key), expected.get(key)
         if not a:
             problems.append(f"Нет в накладной: {b['name']} ({b['qty']} шт).")
@@ -261,6 +262,9 @@ def compare(invoice, specification, aliases=None):
                     problems.append(f"{a['name']}: сумма {a['sum']}, в спецификации {b['sum']}.")
             else:
                 unknown.append(f"{a['name']}: не распознана сумма позиции.")
+        positions.append({"name": (a or b)["name"], "size": key[1],
+                          "result": "mismatch" if len(problems) > before[0] else
+                                    "unknown" if len(unknown) > before[1] else "match"})
     for source in (invoice, specification):
         unknown.extend(source.get("notes") or [])
     for key, label in (("sum", "сумма"), ("qty", "количество")):
@@ -278,6 +282,7 @@ def compare(invoice, specification, aliases=None):
         problems = [head, *problems[:8],
                     *([f"И ещё расхождений: {more}."] if more > 0 else [])]
     report = result(problems, unknown, [f"Сверено позиций: {len(actual)} / {len(expected)}"])
+    report["positions"] = positions
     # Частичная отгрузка и другое написание у завода выглядят так же, как ошибка: решает человек.
     report["soft"] = True
     return report

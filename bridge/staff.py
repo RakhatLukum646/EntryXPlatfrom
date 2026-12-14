@@ -13,6 +13,7 @@ class StaffChange(BaseModel):
     roles: list[str] = Field(min_length=1, max_length=30)
     active: bool = False
     twenty_member_id: UUID | None = None
+    deal_scope: list[UUID] | None = None
     issue_password: bool = False
     email: str | None = Field(default=None, max_length=160)
 
@@ -63,9 +64,12 @@ def configure_staff(app, auth, engine, crm, process):
         password = secrets.token_urlsafe(18) if change.issue_password else None
         if change.twenty_member_id and str(change.twenty_member_id) not in {m['id'] for m in crm.list('workspaceMembers')}:
             raise HTTPException(422,'Участник CRM не найден')
+        scope = [str(d) for d in change.deal_scope] if change.deal_scope is not None else None
+        if scope and not set(scope).issubset({d['id'] for d in crm.list('opportunities')}):
+            raise HTTPException(422, 'Сделка не найдена')
         try:
             person = auth.accounts.save(login,change.name,change.roles,actor,active=change.active,
-                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password,email=change.email)
+                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password,email=change.email,deal_scope=scope)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
         auth.refresh()

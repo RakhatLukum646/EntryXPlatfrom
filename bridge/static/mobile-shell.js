@@ -89,7 +89,7 @@
       if(this.roleSignature!==signature){
         this.roleSignature=signature;
         this.querySelector('[data-header-roles]').innerHTML=state.roles.map(r=>`<a href="${esc(url('/app',r.key,'home'))}" ${r.key===state.key?'aria-current="page"':''}><b>${esc(r.people?.join(', ')||r.title)}</b><small>${esc(r.roles?.join(', ')||'')}</small></a>`).join('');
-        this.querySelector('[data-header-tools]').innerHTML=(state.user.admin?'<a href="/staff">Сотрудники и назначения</a><a href="/step-feedback">Сообщения о проблемах</a><a href="/sales/register">Сводная продаж и реестр</a><a href="/">Трекер проектов</a><a href="/tasks">Задачи процесса</a>':'')+(a.service?.key==='service-lead'?`<a href="${esc(url('/service',a.service.key,'new-task'))}">Создать задачу сервиса</a>`:'');
+        this.querySelector('[data-header-tools]').innerHTML=(state.user.admin?'<a href="/staff">Сотрудники и назначения</a><a href="/step-feedback">Сообщения о проблемах</a><a href="/sales/register">Сводная продаж и реестр</a><a href="/">Трекер проектов</a><a href="/analytics">Аналитика</a><a href="/tasks">Задачи процесса</a>':'')+(a.service?.key==='service-lead'?`<a href="${esc(url('/service',a.service.key,'new-task'))}">Создать задачу сервиса</a>`:'');
       }
     }
   }

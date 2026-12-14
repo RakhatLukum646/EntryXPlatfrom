@@ -25,6 +25,17 @@ class CoreAccountTests(unittest.TestCase):
     def activate(self,login=None,name='Данил',password='one-time-password'):
         return self.account.save(login or self.person,name,['manager'],'admin',active=True,password=password)
 
+    def test_manager_scope(self):
+        self.account.save(self.person,'Данил',['manager'],'admin',active=True,password='initial-password',
+                          deal_scope=['one','two'])
+        self.activate()
+        for k in ['one','two']:
+            self.assertEqual(self.account.resolve('manager',{'id':k})['login'],self.person)
+            self.account.assign(k,k,'manager',self.person,'system')
+        self.assertIsNone(self.account.resolve('manager',{'id':'third','managerLogin':self.person}))
+        with self.assertRaises(ValueError):
+            self.account.assign('task','third','manager',self.person,'system')
+
     def test_roster_is_persistent_and_starts_without_shared_passwords(self):
         self.assertEqual(len(self.account.list()),16)  # 15 должностей и администратор
         self.assertFalse(any(p['active'] for p in self.account.list()))

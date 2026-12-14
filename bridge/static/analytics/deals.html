@@ -1,0 +1,188 @@
+{% extends "base.html" %}
+{% block body %}
+<div style="display:flex;flex-direction:column;gap:16px;margin-top:20px">
+
+<div style="display:flex;flex-wrap:wrap;gap:12px">
+<div style="flex:1 1 180px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">В работе</div><div style="font-size:26px;font-weight:700;margin-top:4px">{{ k[0].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[0].note }}</div></div>
+<div style="flex:1 1 180px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Оплачено за период</div><div style="font-size:26px;font-weight:700;margin-top:4px;color:#1E7A3E">{{ k[1].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[1].note }}</div></div>
+<div style="flex:1 1 180px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Ждём оплату</div><div style="font-size:26px;font-weight:700;margin-top:4px;color:#A15C00">{{ k[2].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[2].note }}</div></div>
+<div style="flex:1 1 180px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Средний цикл</div><div style="font-size:26px;font-weight:700;margin-top:4px">{{ k[3].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[3].note }}</div></div>
+<div style="flex:1 1 180px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Дошли до оплаты</div><div style="font-size:26px;font-weight:700;margin-top:4px">{{ k[4].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[4].note }}</div></div>
+<div style="flex:1 1 180px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:14px 16px"><div style="font-size:13px;color:#6B6B6B">Средняя маржа</div><div style="font-size:26px;font-weight:700;margin-top:4px">{{ k[5].v }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:2px">{{ k[5].note }}</div></div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:stretch">
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 id="orders" style="margin:0;font-size:16px;font-weight:600">Заказы по этапам</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сколько заказов и денег сейчас на каждом этапе.</div>
+<div style="display:flex;flex-direction:column;gap:10px;margin-top:16px">
+{% for s in stages %}
+<div style="display:grid;grid-template-columns:170px minmax(0,1fr) 24px 90px;gap:12px;align-items:center;font-size:14px">
+<span>{{s.label}}<span style="display:block;font-size:11px;color:#6B6B6B">{{s.note}}</span></span>
+<span style="height:10px;border-radius:5px;background:#EEEDEA"><span style="display:block;height:10px;border-radius:5px;width:{{s.w}};background:{{s.c}}"></span></span>
+<span style="text-align:right;font-weight:600">{{s.n}}</span>
+<span style="text-align:right;color:#6B6B6B">{{s.sum}}</span>
+</div>
+{% endfor %}
+</div>
+</section>
+
+<div style="flex:1 1 560px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<section style="background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Деньги в работе по возрасту</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сколько дней сделка стоит на текущем этапе. {{ total }} всего.</div>
+<div style="display:flex;gap:4px;height:28px;margin-top:16px">
+<span style="width:{{ ages[0].w }};background:#2549D8;border-radius:6px"></span>
+<span style="width:{{ ages[1].w }};background:#8FB0EE;border-radius:6px"></span>
+<span style="width:{{ ages[2].w }};background:#D92D20;border-radius:6px"></span>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:24px;margin-top:12px;font-size:13px">
+<div><div style="display:flex;align-items:center;gap:6px;color:#6B6B6B"><span style="width:10px;height:10px;border-radius:2px;background:#2549D8"></span>до 7 дней</div><div style="font-size:16px;font-weight:600;margin-top:2px">{{ ages[0].v }}</div></div>
+<div><div style="display:flex;align-items:center;gap:6px;color:#6B6B6B"><span style="width:10px;height:10px;border-radius:2px;background:#8FB0EE"></span>8–30 дней</div><div style="font-size:16px;font-weight:600;margin-top:2px">{{ ages[1].v }}</div></div>
+<div><div style="display:flex;align-items:center;gap:6px;color:#6B6B6B"><span style="width:10px;height:10px;border-radius:2px;background:#D92D20"></span>больше 30 дней</div><div style="font-size:16px;font-weight:600;margin-top:2px;color:#B42318">{{ ages[2].v }}</div></div>
+</div>
+</section>
+<section style="flex:1;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Застряли дольше нормы</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сделки, которые стоят на этапе дольше его нормы.</div>
+<div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">
+{% for s in stuck %}
+<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;border-radius:10px;background:#FAFAF8;border:1px solid #EEEDEA;font-size:14px">
+<span style="min-width:0"><span style="display:block;font-weight:600">{{s.t}}</span><span style="display:block;font-size:12px;color:#6B6B6B">{{s.stage}} · {{s.who}}</span></span>
+<span style="flex:none;text-align:right"><span style="display:block;font-weight:700;color:#B42318">{{s.d}}</span><span style="display:block;font-size:12px;color:#6B6B6B">{{s.sum}}</span></span>
+</div>
+{% endfor %}
+</div>
+</section>
+</div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:stretch">
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Где сделка теряет время</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Медиана дней на этапе против нормы. Вправо — дольше нормы, влево — быстрее.</div>
+<div style="display:grid;grid-template-columns:170px 70px minmax(0,1fr) 56px;gap:12px;margin-top:16px;font-size:12px;color:#6B6B6B">
+<span>Этап</span><span style="text-align:right">Медиана</span><span style="text-align:center">быстрее · дольше нормы</span><span style="text-align:right">Откл.</span>
+</div>
+<div style="display:flex;flex-direction:column;gap:10px;margin-top:8px">
+{% for s in lose %}
+<div style="display:grid;grid-template-columns:170px 70px minmax(0,1fr) 56px;gap:12px;align-items:center;font-size:14px">
+<span>{{s.label}}</span>
+<span style="text-align:right"><b>{{s.med}}</b><span style="color:#6B6B6B;font-size:12px"> / {{s.norm}}</span></span>
+<span style="display:grid;grid-template-columns:1fr 1fr;height:10px">
+<span style="display:flex;justify-content:flex-end;border-right:2px solid #1A1A1A"><span style="height:10px;width:{{s.negW}};background:#12B76A;border-radius:5px 0 0 5px"></span></span>
+<span><span style="display:block;height:10px;width:{{s.posW}};background:#D92D20;border-radius:0 5px 5px 0"></span></span>
+</span>
+<span style="text-align:right;font-weight:600;color:{{s.tc}}">{{s.dev}}</span>
+</div>
+{% endfor %}
+</div>
+</section>
+
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Итог сделок и причины</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">{{ finished }} закрыто за период. Закрыть сделку без причины и комментария нельзя.</div>
+<div style="display:flex;gap:4px;height:28px;margin-top:16px">
+<span style="width:{{ outcomes[0].w }};background:#12B76A;border-radius:6px"></span>
+<span style="width:{{ outcomes[1].w }};background:#F79009;border-radius:6px"></span>
+<span style="width:{{ outcomes[2].w }};background:#D92D20;border-radius:6px"></span>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:24px;margin-top:12px;font-size:13px">
+<div><div style="display:flex;align-items:center;gap:6px;color:#6B6B6B"><span style="width:10px;height:10px;border-radius:2px;background:#12B76A"></span>Оплачено</div><div style="font-size:16px;font-weight:600;margin-top:2px">{{ outcomes[0].v }}</div></div>
+<div><div style="display:flex;align-items:center;gap:6px;color:#6B6B6B"><span style="width:10px;height:10px;border-radius:2px;background:#F79009"></span>Отложено</div><div style="font-size:16px;font-weight:600;margin-top:2px">{{ outcomes[1].v }}</div></div>
+<div><div style="display:flex;align-items:center;gap:6px;color:#6B6B6B"><span style="width:10px;height:10px;border-radius:2px;background:#D92D20"></span>Отменено</div><div style="font-size:16px;font-weight:600;margin-top:2px">{{ outcomes[2].v }}</div></div>
+</div>
+<h3 style="margin:24px 0 4px;font-size:15px">Почему не дошли до оплаты</h3>
+<div style="font-size:13px;color:#6B6B6B">По деньгам, {{ lost }} не дошли</div>
+<div style="display:flex;flex-direction:column;gap:10px;margin-top:12px">
+{% for r in reasons %}
+<div style="display:grid;grid-template-columns:200px minmax(0,1fr) 110px;gap:12px;align-items:center;font-size:14px">
+<span>{{r.r}}</span>
+<span style="height:10px;border-radius:5px;background:#EEEDEA"><span style="display:block;height:10px;border-radius:5px;width:{{r.w}};background:#D92D20"></span></span>
+<span style="text-align:right"><b>{{r.sum}}</b><span style="color:#6B6B6B;font-size:12px"> · {{r.n}}</span></span>
+</div>
+{% endfor %}
+</div>
+<div style="margin-top:16px;padding:12px;border-radius:10px;background:#F3F2EF;font-size:13px;line-height:1.5;color:#3A3A3A">Отложенные возвращаются в работу: у каждой есть дата возврата и ответственный. Ближайшая — {{ next_return }}.</div>
+</section>
+</div>
+
+<section style="background:#fff;border:1px solid #E6E4DF;border-radius:12px;overflow:hidden">
+<div style="padding:20px 20px 12px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Менеджеры</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сколько денег закрывает каждый, сколько в работе и какие сделки дошли до оплаты.</div>
+</div>
+<div style="overflow-x:auto">
+<div style="min-width:1200px">
+<div style="display:grid;grid-template-columns:minmax(180px,1.5fr) 90px 110px 90px 120px 180px 130px 110px 90px 110px;gap:12px;padding:10px 20px;font-size:12px;color:#6B6B6B;background:#FAFAF8;border-top:1px solid #EEEDEA;border-bottom:1px solid #EEEDEA">
+<div>Менеджер</div><div style="text-align:right">В работе</div><div style="text-align:right">На сумму, млн ₸</div><div style="text-align:right">Оплачено</div><div style="text-align:right">Оплачено, млн ₸</div><div>План за период</div><div style="text-align:right">Дошли до оплаты</div><div style="text-align:right">Средний чек</div><div style="text-align:right">Маржа</div><div style="text-align:right">С проблемами</div>
+</div>
+{% for m in managers %}
+<div style="display:grid;grid-template-columns:minmax(180px,1.5fr) 90px 110px 90px 120px 180px 130px 110px 90px 110px;gap:12px;align-items:center;padding:12px 20px;border-bottom:1px solid #EEEDEA;font-size:14px">
+<span style="display:flex;align-items:center;gap:10px"><span style="width:28px;height:28px;border-radius:50%;background:{{m.col}};color:#fff;font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center;flex:none">{{m.ini}}</span><b style="font-weight:600">{{m.name}}</b></span>
+<span style="text-align:right">{{m.wipN}}</span>
+<span style="text-align:right">{{m.wip}}</span>
+<span style="text-align:right">{{m.won}}</span>
+<span style="text-align:right;font-weight:600">{{m.closed}}</span>
+<span style="display:flex;align-items:center;gap:8px"><span style="flex:1;height:8px;border-radius:4px;background:#EEEDEA"><span style="display:block;height:8px;border-radius:4px;width:{{m.planW}};background:{{m.planC}}"></span></span><span style="width:44px;text-align:right;font-weight:600;color:{{m.planT}}">{{m.plan}}</span></span>
+<span style="text-align:right">{{m.win}}</span>
+<span style="text-align:right">{{m.avg}}</span>
+<span style="text-align:right">{{m.margin}}</span>
+<span style="text-align:right">{{m.prob}}</span>
+</div>
+{% endfor %}
+</div>
+</div>
+</section>
+
+<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:stretch">
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;overflow:hidden">
+<div style="padding:20px 20px 12px">
+<h2 style="margin:0;font-size:16px;font-weight:600">Дебиторка: кто и как платит</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Средний срок оплаты считается от подписи накладных до денег на счёте.</div>
+</div>
+<div style="overflow-x:auto">
+<div style="min-width:600px">
+<div style="display:grid;grid-template-columns:minmax(170px,1.6fr) 90px 80px 100px 100px;gap:12px;padding:10px 20px;font-size:12px;color:#6B6B6B;background:#FAFAF8;border-top:1px solid #EEEDEA;border-bottom:1px solid #EEEDEA">
+<div>Заказчик</div><div style="text-align:right">Ждём сейчас</div><div style="text-align:right">Срок по договору</div><div style="text-align:right">Средний срок оплаты</div><div style="text-align:right">Оплачено позже срока</div>
+</div>
+{% for d in debt %}
+<div style="display:grid;grid-template-columns:minmax(170px,1.6fr) 90px 80px 100px 100px;gap:12px;align-items:center;padding:12px 20px;border-bottom:1px solid #EEEDEA;font-size:14px">
+<span>{{d.name}}</span>
+<span style="text-align:right;font-weight:600">{{d.now}}</span>
+<span style="text-align:right">{{d.term}}</span>
+<span style="text-align:right;font-weight:600;color:{{d.c}}">{{d.dso}}</span>
+<span style="text-align:right;color:{{d.c}}">{{d.late}}</span>
+</div>
+{% endfor %}
+</div>
+</div>
+</section>
+
+<section style="flex:1 1 560px;min-width:0;background:#fff;border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 id="funnel" style="margin:0;font-size:16px;font-weight:600">Воронка продаж до подписи</h2>
+<div style="font-size:13px;color:#6B6B6B;margin-top:4px">Сделки, вошедшие в воронку за период. Справа — переход с прошлого этапа.</div>
+<div style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
+{% for s in funnel %}
+<div style="display:grid;grid-template-columns:190px minmax(0,1fr) 36px 48px;gap:12px;align-items:center;font-size:14px">
+<span>{{s.label}}</span>
+<span style="height:20px;border-radius:5px;background:#F3F2EF"><span style="display:block;height:20px;border-radius:5px;width:{{s.w}};background:#2549D8"></span></span>
+<span style="text-align:right;font-weight:600">{{s.v}}</span>
+<span style="text-align:right;font-size:12px;color:#6B6B6B">{{s.conv}}</span>
+</div>
+{% endfor %}
+</div>
+<h3 style="margin:20px 0 10px;font-size:15px">Причины проигрыша до подписи</h3>
+<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:13px">
+<span style="padding:6px 10px;border-radius:999px;background:#F1F0ED">Цена · {{ losses[0] }}</span>
+<span style="padding:6px 10px;border-radius:999px;background:#F1F0ED">Срок поставки · {{ losses[1] }}</span>
+<span style="padding:6px 10px;border-radius:999px;background:#F1F0ED">Ушли к конкуренту · {{ losses[2] }}</span>
+<span style="padding:6px 10px;border-radius:999px;background:#F1F0ED">Нет бюджета · {{ losses[3] }}</span>
+<span style="padding:6px 10px;border-radius:999px;background:#F1F0ED">Не прошли стандарты заказчика · {{ losses[4] }}</span>
+</div>
+</section>
+</div>
+
+</div>
+<p style="margin:20px 0 0;font-size:12px;color:#6B6B6B">{{ "Демо-данные" if demo else "Учебные данные" if training else "Данные CRM" }} · договоры, счета заводов, платежи и журнал переходов по этапам.</p>
+{% endblock %}

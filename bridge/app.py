@@ -43,6 +43,8 @@ from chat_views import (  # noqa: E402
 )
 from inbox import hot_count, inbox  # noqa: E402
 from tracker import all_tasks, tracker  # noqa: E402
+import report_journal as metrics
+from entryx_reports import configure_reports
 from twenty import Twenty  # noqa: E402
 import appdata  # noqa: E402
 from logistics_request import USE_FORM  # noqa: E402
@@ -377,6 +379,7 @@ def overdue_posts() -> int:
         with store.lock:
             store.db.execute("insert or ignore into overdue_post values (?,?)", (task_id, now.isoformat(timespec="seconds")))
             store.db.commit()
+        metrics.record(store, deal_id, "reminder", task_id)
         store.log(deal_id, "group", f"В группу: {title}")
         posted += 1
     return posted
@@ -523,6 +526,9 @@ def context(agent: str = "") -> str:
 def tracker_page() -> FileResponse:
     """Вкладка «Трекер проектов»: доска по 7 фазам, на ком сделка, что дальше, история."""
     return FileResponse(Path(__file__).with_name("static") / "tracker.html")
+
+
+configure_reports(app, engine, crm, own_task)
 
 
 @app.get("/api/tracker")
@@ -1014,7 +1020,9 @@ async def check_api(request: Request) -> dict:
             reads = [reviewer.read(name, data) for name, data in files]
             read = reviewer.bundle(reads) if body["kind"] in delivery_docs.BUNDLED else reads[0]
             return reviewer.file_review(body["kind"], read, deal)
-        return await run_in_threadpool(review)
+        result = await run_in_threadpool(review)
+        metrics.checked(engine.store, row, body["kind"], result)
+        return result
     try:
         data = base64.b64decode(body.get("data") or "", validate=True)
     except ValueError as exc:
@@ -1033,6 +1041,7 @@ async def check_api(request: Request) -> dict:
                 out["message"] = note
             elif note:
                 out["ask"] = [*out.get("ask", []), note]
+        metrics.checked(engine.store, row, body.get("kind"), out)
         return out
     except Exception as exc:  # проверка — помощь, а не замок: не вышло — файл всё равно можно отправить
         log.warning("doc check %s: %s", body.get("name"), exc)
@@ -1048,7 +1057,10 @@ async def document_review_api(request: Request) -> dict:
     if (step_of(row) or {}).get("document_review") != "invoice_spec":
         raise HTTPException(400, "На этом шаге сверка документов не предусмотрена.")
     try:
-        return await run_in_threadpool(reviewer.review_task, task_id, row[1])
+        result = await run_in_threadpool(reviewer.review_task, task_id, row[1])
+        metrics.record(engine.store, row[1], "comparison", task_id, positions=result.get("positions", []),
+                       problems=result.get("problems", []), unknown=result.get("unknown", []))
+        return result
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
