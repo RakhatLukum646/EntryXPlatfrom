@@ -63,9 +63,12 @@
 </style>
 <link rel="manifest" href="/entryx.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="/mobile-shell.css?v=2">
+<script>window.entryxInitialHash=location.hash;</script>
+<script src="/mobile-shell.js?v=2" defer></script>
 </head>
 <body>
-<header class="top" id="top"></header>
+<entryx-app-header></entryx-app-header>
 <main class="stage noconsole app">
   <section class="phones" aria-label="Приложение роли">
     <div class="ph-col"><div class="phone"><div class="screen" id="screen"></div></div></div>
@@ -264,11 +267,9 @@ function shown(q) {
 /* ---------- шапка страницы и выбор роли ---------- */
 const avatar = (a, i, cls = "cav") => `<span class="${cls}" style="background:${NC[i % NC.length]}" aria-hidden="true">${esc((a.people[0] || a.title || "?")[0])}</span>`;
 function renderTop() {
-  const a = meAgent(), i = S.agents.indexOf(a), n = S.me ? S.me.tasks.length : 0;
-  const pop = S.pop ? `<div class="pop" role="menu"><p class="cap3">Кто вы в этой вкладке</p>${S.isAdmin?`<a class="pop-i" href="/staff">Сотрудники и назначения</a><a class="pop-i" href="/step-feedback">Сообщения о проблемах</a><a class="pop-i" href="/sales/register">Сводная продаж и реестр</a>`:""}${S.agents.map((x, k) => `<button class="pop-i" role="menuitemradio" aria-checked="${x.key === S.agent}" data-agent="${x.key}">${avatar(x, k)}<span class="t"><b>${esc(x.people.join(", "))}</b><small>${esc(x.roles.join(", ").toLowerCase())}</small></span></button>`).join("")}<button class="pop-i" role="menuitem" data-logout="1"><span class="t"><b>Выйти</b><small>${esc(S.who || "")}</small></span></button></div>` : "";
-  $("top").innerHTML = `<div class="brand"><span class="logo">${ic("spark", 18, 2.2)}</span><div><b>Entryx AI <small class="ver">v1</small></b><span class="sub">Процесс ENTRYX v4 · сделки из CRM, агенты ролей в Dify</span></div></div>
-  <div class="top-r"><button class="tbtn" type="button" onclick="location.reload()">${ic("refresh", 16)}Обновить</button>${S.isAdmin?`<a class="tbtn" href="/tasks">${ic("panel", 16)}Задачи</a><a class="tbtn" href="/">${ic("panel", 16)}Трекер проектов</a>`:""}<div class="rel"><button class="rolebtn" data-pop="1" aria-haspopup="true" aria-expanded="${S.pop}">${avatar(a, Math.max(i, 0))}<span><b>${esc(a.people.join(", "))}</b><small>${esc(a.roles.join(", "))}</small></span>${n ? `<span class="badge">${n}</span>` : ""}</button>${pop}</div></div>`;
-  document.title = (n ? `(${n}) ` : "") + (a.people.join(", ") || "Entryx") + " · Entryx AI";
+  const a=meAgent(),n=S.me?S.me.tasks.length:0;
+  window.dispatchEvent(new CustomEvent('entryx:header-update',{detail:{agent:S.agent,count:n}}));
+  document.title=(n?`(${n}) `:'')+(a.people.join(', ')||'Entryx')+' · Entryx AI';
 }
 
 /* ---------- экраны телефона ---------- */
@@ -1089,6 +1090,7 @@ document.addEventListener("click", e => {
     })();
     return;
   }
+  if(t.closest("#entryx-mobile-shell")) return;
   if (ds.pop) { S.pop = !S.pop; renderTop(); return; }
   if (ds.logout) { logout(); return; }
   if (ds.progress) { S.prog = !S.prog; renderPhone(); return; }
@@ -1099,7 +1101,7 @@ document.addEventListener("click", e => {
     else { S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true}; S.key = ""; }
     renderPhone(); return;
   }
-  if (ds.agent) { S.pop = false; pickAgent(ds.agent).then(ok => {if(ok!==false)go("today");}); return; }
+  if (ds.agent) { location.assign('/app?agent='+encodeURIComponent(ds.agent)+'#home'); return; }
   if (S.pop) { S.pop = false; renderTop(); }
   if (ds.go) { go(ds.go); return; }
   if (ds.alldue) { S.allDue = !S.allDue; renderPhone(); return; }
@@ -1167,6 +1169,7 @@ document.addEventListener("drop", e => {
   answer(t, o.i, e.dataTransfer.files);
 });
 document.addEventListener("submit", e => {
+  if (e.target.closest("#entryx-mobile-shell")) return;
   e.preventDefault();
   const f = e.target.closest("form"); if (!f) return;
   const key = f.dataset.form, inp = f.querySelector("input"), v = inp.value.trim();
@@ -1200,16 +1203,17 @@ $("screen").addEventListener("touchend", e => {
     const rows=await response.json();S.agents=Array.isArray(rows)?rows:[];
   } catch (e) { S.agents = []; }
   try { const w = await (await fetch("/api/whoami")).json(); S.login = w.login || ""; S.isAdmin = !!w.admin; S.who = w.login ? `${w.name} · ${w.login}` : ""; } catch (e) { S.who = ""; }
-  const qs = new URLSearchParams(location.search);
+  const qs = new URLSearchParams(location.search), initialHash = window.entryxInitialHash;
   const want = qs.get("agent") || store.get("entryx.agent") || "manager";
   if(await pickAgent(S.agents.some(a => a.key === want) ? want : (S.agents[0] || {key: "manager"}).key)===false)return;
   // Ссылки снаружи: #inbox из чата Dify → «Уведомления»; ?ask=… со страницы уведомлений; #deal=<id> → чат сделки.
-  const ask = qs.get("ask"), h = location.hash;
+  const ask = qs.get("ask"), h = initialHash;
   if (ask) { const u = new URL(location.href); u.searchParams.delete("ask"); history.replaceState(null, "", u); if (ask === "Мои проекты") go("notif"); else go("today"); }
   else if (h === "#inbox" || h === "#notif") go("notif");
-  else if (h === "#achat") go("achat");
+  else if (h === "#achat") { go("achat"); if(qs.get("question")){const question=qs.get("question");const u=new URL(location.href);u.searchParams.delete("question");history.replaceState(null,"",u);send("a",question);} }
   else if (h.startsWith("#deal=")) go("pchat", h.slice(6));
   else if (h.startsWith("#group=")) go("grp", h.slice(7));
+  if(h === "#home" || h.startsWith("#request")){history.replaceState(null,"",h);window.EntryxMobile?.render();}
   setInterval(() => { loadMe(); loadInbox(); }, 15000);
   // В фоне браузер почти останавливает таймер: вернулись на вкладку — сразу берём свежие задачи.
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderPhone(); loadMe(); loadInbox(); } });

@@ -6,19 +6,21 @@
 <title>Сервис · Entryx</title>
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/service.css">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="/mobile-shell.css?v=2">
+<script>window.entryxInitialHash=location.hash;</script>
+<script src="/mobile-shell.js?v=2" defer></script>
 </head>
 <body>
+<entryx-app-header></entryx-app-header>
 <div class="service-shell">
-  <header class="service-head"><div><b>Entryx</b><br><small>Сервис</small></div><div class="service-head-actions"><details class="service-role-dropdown"><summary><span><b id="service-role-name">Сотрудник</b><small id="service-role-title">Сервис</small></span><span aria-hidden="true">⌄</span></summary><div class="service-role-options"><p>Выбор роли</p><div id="service-role-options"></div><button type="button" id="service-logout">Выйти</button></div></details><button class="service-button primary" id="new-task">Создать задачу</button></div></header>
   <main class="service-main" id="main" aria-busy="true">
     <div id="service-pull" class="service-pull" role="status" aria-live="polite"><span aria-hidden="true">↓</span><span data-pull-label>Потяните вниз, чтобы обновить</span></div>
     <div id="message" role="alert"></div>
     <div id="content"><div class="service-empty">Загружаю заявки…</div></div>
   </main>
-  <nav class="service-nav" aria-label="Разделы">
-    <a href="/service" aria-current="page"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg>Сегодня</a>
-    <a href="/service#inbox"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>Уведомления</a>
-  </nav>
+
 </div>
 <script src="/service-chat.js"></script>
 <script src="/service-workflow-ui.js"></script>

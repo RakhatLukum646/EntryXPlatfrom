@@ -58,7 +58,7 @@ async function loadServiceNotifications(append=false){
   try{
     const data=await api('notifications?offset='+(append?serviceNotifications.length:0));if(g!==generation)return;
     serviceNotifications=append?[...serviceNotifications,...data.items]:data.items;
-    content.innerHTML=`<h1>Уведомления</h1><p class="service-sub">Изменения по ${serviceIdentity.role==='technician'?'вашим выездам':'заявкам сервиса'}</p><div class="service-list service-notifications">${serviceNotifications.map(n=>`<button class="service-card" data-request="${esc(n.request_id)}"><small>${esc(serviceWorkflowUI.when(n.at))}</small><p>${esc(n.body)}</p><span class="service-card-open">Открыть заявку →</span></button>`).join('')||'<div class="service-empty"><b>Пока нет уведомлений</b>Здесь появятся назначения и изменения заявок.</div>'}</div>${data.has_more?'<button class="service-button service-more" data-more-notifications>Показать ещё</button>':''}`;
+    content.innerHTML=`<button class="service-button service-back" data-back>← Сегодня</button><h1 style="margin-top:18px">Уведомления</h1><p class="service-sub">Изменения по ${serviceIdentity.role==='technician'?'вашим выездам':'заявкам сервиса'}</p><div class="service-list service-notifications">${serviceNotifications.map(n=>`<button class="service-card" data-request="${esc(n.request_id)}"><small>${esc(serviceWorkflowUI.when(n.at))}</small><p>${esc(n.body)}</p><span class="service-card-open">Открыть заявку →</span></button>`).join('')||'<div class="service-empty"><b>Пока нет уведомлений</b>Здесь появятся назначения и изменения заявок.</div>'}</div>${data.has_more?'<button class="service-button service-more" data-more-notifications>Показать ещё</button>':''}`;
     return true;
   }catch(e){if(g===generation){message.textContent=e.message;content.innerHTML='<button class="service-button" data-retry>Повторить</button>';}return false;}
   finally{if(g===generation)main.setAttribute('aria-busy','false');}
@@ -67,7 +67,8 @@ function selectedId(){const h=location.hash.slice(1);return /^[0-9a-f-]{36}$/i.t
 function refresh(){
   if(busy)return;
   const hash=location.hash.slice(1);
-  document.querySelectorAll('.service-nav a').forEach(el=>{if(new URL(el.href).hash===(hash==='inbox'?'#inbox':''))el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
+  if(hash==='home'||hash.startsWith('request')){++generation;main.setAttribute('aria-busy','false');return;}
+  document.querySelectorAll('.service-notifications-button').forEach(el=>{if(hash==='inbox')el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
   if(hash==='inbox')return loadServiceNotifications();
   if(serviceIdentity.role==='technician'&&(hash==='tasks'||hash==='new-task'||hash.startsWith('task/'))){location.hash='';return;}
   if(hash==='new-task'){if(!document.getElementById('create-task-form'))renderTaskForm();return;}
@@ -84,7 +85,7 @@ content.addEventListener('click',e=>{
   else if(b.hasAttribute('data-task-back')){location.hash='tasks';}
   else if(b.dataset.taskStatus){changeTaskStatus(b.dataset.taskStatus);}
   else if(b.dataset.request){location.hash=b.dataset.request;}
-  else if(b.hasAttribute('data-back')){location.hash='';}
+  else if(b.hasAttribute('data-back')){location.hash='today';}
   else if(b.dataset.filter){filter=b.dataset.filter;loadList();}
   else if(b.hasAttribute('data-retry')){refresh();}
   else if(b.id==='more'){b.disabled=true;loadList(true);}
@@ -95,7 +96,7 @@ content.addEventListener('click',e=>{
 });
 window.addEventListener('hashchange',()=>{refresh();window.scrollTo(0,0);});
 installServiceRefresh({canRefresh:()=>!busy&&main.getAttribute('aria-busy')!=='true'&&['','tasks','inbox'].includes(location.hash.slice(1))&&!document.querySelector('dialog[open]'),refresh});
-document.getElementById('new-task').addEventListener('click',()=>{if(!busy){newTaskId=crypto.randomUUID();location.hash='new-task';}});
+
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('#service-chat textarea')?.value.trim()&&!document.getElementById('work-report'))refresh();});
 async function start(){
   try{
@@ -103,18 +104,7 @@ async function start(){
     serviceSource=c.source||'doorapp';serviceAgent=c.active_role||serviceAgent;
     if(serviceAgent){const u=new URL(location.href);u.searchParams.set('agent',serviceAgent);history.replaceState(null,'',u);document.querySelectorAll('.service-nav a,.service-head-actions>a').forEach(a=>{const link=new URL(a.href);link.searchParams.set('agent',serviceAgent);a.href=link.pathname+link.search+link.hash;});}
     document.body.classList.toggle('service-technician',serviceIdentity.role==='technician');
-    document.querySelector('.service-head small').textContent='Сервис';
-    document.getElementById('service-role-name').textContent=serviceIdentity.name;
-    document.getElementById('service-role-title').textContent=serviceIdentity.role==='technician'?'Сервисник':'Руководитель сервиса';
-    if(serviceIdentity.role==='technician')document.querySelectorAll('.service-head-actions>a,#new-task').forEach(el=>el.hidden=true);
-    {
-      try{
-        const response=await fetch('/api/agents');if(!response.ok)throw Error();
-        const agents=await response.json();
-        document.getElementById('service-role-options').innerHTML=agents.map(a=>`<a href="${esc(a.url||'/app?agent='+encodeURIComponent(a.key))}" ${a.key===c.active_role?'aria-current="page"':''}><b>${esc((a.people||[]).join(', ')||a.title)}</b><small>${esc((a.roles||[]).join(', '))}</small></a>`).join('');
-      }catch{document.getElementById('service-role-options').innerHTML='<a href="/app">Открыть выбор роли в приложении</a>';}
-    }
-    if(readOnly)document.querySelector('.service-head small').textContent='Сервис · только просмотр';
+    window.dispatchEvent(new CustomEvent('entryx:header-update',{detail:{agent:serviceAgent,name:serviceIdentity.name}}));
     refresh();
   }catch(e){message.textContent=e.message;content.innerHTML='';main.setAttribute('aria-busy','false');}
 }
@@ -155,5 +145,4 @@ content.addEventListener('submit',async e=>{
   catch(err){message.textContent=err.message;}
   finally{busy=false;const b=form.querySelector('button[type=submit]');if(b)b.disabled=false;}
 });
-document.getElementById('service-logout').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST'});location.assign('/login');});
 start();

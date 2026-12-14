@@ -139,7 +139,7 @@ async def require_login(request: Request, call_next):
         return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
     if auth.users[login].get('service_role') and not agents:
         if not (path.startswith('/api/service/') or path.startswith('/service') or
-                path in {'/app','/','/api/agents','/api/whoami','/api/logout'}):
+                path in {'/app','/','/api/agents','/api/whoami','/api/logout','/mobile-shell.js','/mobile-shell.css'}):
             return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     if agents is not None and not auth.users[login].get('service_role') and path in {'/status','/api/tracker','/api/tasks','/tasks'}:
         return JSONResponse({'detail':'Откройте свои задачи в приложении'},status_code=403)
@@ -579,6 +579,16 @@ def chat_page(request: Request):
 @app.get("/app.css", include_in_schema=False)
 def app_css() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "app.css", media_type="text/css")
+
+
+@app.get('/mobile-shell.js', include_in_schema=False)
+@app.get('/mobile-shell.css', include_in_schema=False)
+def mobile_shell_asset(request: Request) -> FileResponse:
+    """Static mobile presentation only; permissions and workflow APIs are unchanged."""
+    name = request.url.path.rsplit('/', 1)[-1]
+    return FileResponse(Path(__file__).with_name('static') / name,
+                        media_type='text/javascript' if name.endswith('.js') else 'text/css',
+                        headers={'Cache-Control': 'no-store'})
 
 
 @app.get("/api/me")
