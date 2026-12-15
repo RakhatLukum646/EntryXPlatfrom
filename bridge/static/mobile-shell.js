@@ -115,14 +115,15 @@
     const a = access(), tiles = [], tasks = state.core?.tasks || [], projects = state.core?.projects || [];
     const visits = state.visits?.items || [], waiting = pending(), hot = tasks.filter(t => t.hot).length;
     const summary = state.service, serviceLead = a.service?.key === 'service-lead';
+    const serviceFirst = serviceLead || role().section === 'service';
     const count = Number(!!a.core) + Number(!!a.service) + Number(a.install) + 1, wide = count < 4;
     const serviceTile = a.service ? tile('service','Сервис',serviceLead?'Все заявки, назначения, гарантии':'Выезды к жильцам, ремонт, фотоотчёты',serviceLead?(summary?summary.active+' активных':'Заявки сервиса'):(state.visits?visits.length+' выездов':'Мои выезды'),serviceLead?(summary?summary.new+' новых заявок':'Открыть заявки'):(visits.length?'План выездов на сегодня':'На сегодня выездов нет'),url('/service',a.service.key,'today'),wide && (serviceLead || !a.core)) : null;
-    if (serviceLead) tiles.push(serviceTile);
+    if (serviceTile && serviceFirst) tiles.push(serviceTile);
     if (a.core) tiles.push(tile('funnel','Воронка','Сделки по ЖК: спецификация, договор, отгрузка, оплата',state.core?quantity(projects.length,['сделка','сделки','сделок']):'Сделки по ЖК',state.core?`${quantity(tasks.length,['дело','дела','дел'])} сегодня${hot?' · '+hot+' срочно':''}`:'Открыть свои задачи',url('/app',a.core.key,'today'),wide && !serviceLead));
     if (a.install) tiles.push(tile('install','Монтаж','Монтаж дверей на объектах',state.installationAlerts?.length?'Новых · '+state.installationAlerts.length:'','Объекты и документы','/installation',false));
-    if (serviceTile && !serviceLead) tiles.push(serviceTile);
+    if (serviceTile && !serviceFirst) tiles.push(serviceTile);
     const mine = visible().filter(r => !terminal(r));
-    tiles.push(tile('requests','Заявки','Аванс, счета, отпуск, компенсации',mine.length?mine.length+' в работе':'Личные заявки',waiting.length?'Ждёт вашего решения · '+waiting.length:'Аванс — на согласование',url(location.pathname,state.key,'requests'),false));
+    tiles.push(tile('requests','Заявки','Аванс, счета, отпуск, компенсации',mine.length?mine.length+' в работе':'Личные заявки',waiting.length?'Ждёт вашего решения · '+waiting.length:'Аванс — на согласование',url(location.pathname,state.key,'requests'),count===2 && !!serviceTile));
     const today = [
       ...(state.installationAlerts||[]).map(m=>({kind:'install',label:'Монтаж',text:m.name+' · '+m.text,href:m.href})),
       ...waiting.map(r => ({kind:'requests',label:'Заявки',text:`${r.step === 2?'Выплата':'Аванс'}: ${r.authorName} · ${money(r.amount)}`,href:'#request/'+r.id})),
