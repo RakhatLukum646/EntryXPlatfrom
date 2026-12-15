@@ -929,6 +929,7 @@ function pchatHTML() {
   // Ход сделки целиком остаётся за кнопкой в шапке.
   const progOpen = !!S.prog;
   const turn = p && !p.closed ? `<button class="turn turn-one" data-prog="1">${ic("pin", 15)}<span><b>Текущий шаг</b></span></button>${progOpen ? progHTML(p) : ""}` : p && progOpen ? progHTML(p) : "";
+  const open = tasksOf(S.pid), ids = new Set(open.map(t => t.id));
   let chat = "";
   if (p) {
     // Приветствие «Здесь всё по ЖК…» убрано (правка Юсупа): чат начинается с первой записи ленты.
@@ -940,13 +941,15 @@ function pchatHTML() {
     // Переписка с ботом — в той же ленте по времени: «Сделано» не встаёт выше старых реплик.
     let last = 0;
     const talk = ((S.chats[S.pid] || {}).list || []).map(m => ({at: (last = m.at || last), html: messageHTML(m, S.pid)}));
+    // При совпадении секунд карточка предшествует ответу. Выбор шага меняет только прокрутку.
+    const steps = open.map(t => ({at: Date.parse(t.opened_at) || 0, ev: -1, html: taskHTML(t)}));
     const items = p.events.filter(e => ["problem", "held"].includes(e.kind)).slice(-20).map(e =>
       ({at: new Date(e.at).getTime(), ev: 1, html: `<div class="m"><p class="jr${e.kind === "problem" ? " prob" : ""}">${e.kind === "problem" ? "⚠️ " : ""}${esc(e.text)}</p></div>`})
     ).concat(log.map((a, k) => {
       const at = new Date(a.at).getTime(), next = k + 1 < log.length ? new Date(log[k + 1].at).getTime() : Infinity;
       return logHTML(a, stages.filter(s => s.at >= at - 1000 && s.at < Math.min(next, at + 15000)).map(s => s.text));
     })).concat((p.uploads || []).map(u => ({at: new Date(u.at).getTime(),
-      html: u.pto ? `<div class="m"><div class="doc-list"><span class="doc-t">Результат ПТО</span>${docLink(u)}</div></div>` : `<div class="m me"><div class="bub doc-bub">${u.task ? `<span class="doc-t">К задаче: ${esc(u.task)}</span>` : ""}${docLink(u)}<span class="doc-t">сохранён в сделке</span></div></div>`}))).concat(talk).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
+      html: u.pto ? `<div class="m"><div class="doc-list"><span class="doc-t">Результат ПТО</span>${docLink(u)}</div></div>` : `<div class="m me"><div class="bub doc-bub">${u.task ? `<span class="doc-t">К задаче: ${esc(u.task)}</span>` : ""}${docLink(u)}<span class="doc-t">сохранён в сделке</span></div></div>`}))).concat(steps, talk).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
     let prev = null;
     for (const it of items) {
       if (it.at && (prev === null || ddiff(it.at, prev) !== 0)) chat += `<div class="sep">${esc(relDay(it.at, now))}, ${hm(it.at)}</div>`;
@@ -955,16 +958,13 @@ function pchatHTML() {
     }
   }
   chat = trucksHTML(p) + chat;
-  const open = tasksOf(S.pid), ids = new Set(open.map(t => t.id));
   // Закрытая отсюда старая карточка видна, пока её ответ не появился в ленте «Сделано».
   const inLog = new Set(((p && p.log) || []).map(a => a.task_id));
   const closed = Object.values(S.seen).filter(t => t.deal_id === S.pid && !t.v5 && !ids.has(t.id) && S.done[t.id] && !inLog.has(t.id));
   chat += closed.map(taskHTML).join("");
   if (!p) chat += messagesHTML(S.pid);
   if (p && p.scheduled && p.scheduled.length) chat += `<div class="m"><div class="fcard">${p.scheduled.map(t => `<div><span>Следующий шаг · ${esc(t.date)}</span><b>${esc(t.title)}</b>${S.me.can_open_today && t.id ? `<button type="button" class="btn sm" data-open-today="${esc(t.id)}">Для теста: открыть сегодня</button>` : ""}</div>`).join("")}</div><span class="hint">В этот день задача появится на «Сегодня».</span></div>`;
-  // Keep the selected open task last, including after loading history and assistant replies.
-  const selected = S.draft["active:" + S.pid];
-  chat += open.filter(t => t.id !== selected).concat(open.filter(t => t.id === selected)).map(taskHTML).join("");
+  if (!p) chat += open.map(taskHTML).join("");
   const ph = /причин/i.test(lastBot(S.pid)) && /Отмена/.test(lastBot(S.pid)) ? "Напишите причину — запишу в сделку" : "Спросить по " + name;
   return `${head}${turn}<div class="body"><div class="chat">${chat}</div></div>${composerHTML(S.pid, ph)}`;
 }
@@ -980,7 +980,8 @@ const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 function renderPhone() {
   const host = $("screen"), old = host.querySelector(".body"), key = S.scr + ":" + (S.pid || "");
   const same = key === S.key, seen = same ? new Set(Array.from(host.querySelectorAll(LIVE), liveKey)) : null;
-  if (old && S.key) S.scroll[S.key] = {top: old.scrollTop, bottom: old.scrollHeight - old.scrollTop - old.clientHeight < 80};
+  if (old && S.key && !S.followSend) S.scroll[S.key] = {top: old.scrollTop, bottom: old.scrollHeight - old.scrollTop - old.clientHeight < 80};
+  S.followSend = false;
   const ae = document.activeElement; let foc = null;
   if (ae && host.contains(ae) && ae.dataset && ae.dataset.k) foc = {k: ae.dataset.k, s: ae.selectionStart, e: ae.selectionEnd};
   markRead();
@@ -1096,6 +1097,7 @@ async function send(key, query, label, opt) {
   c.list.push({from: "me", text: label || shown(query), at: now, fresh: true});
   const bot = {from: "bot", text: "", pending: true, at: now, fresh: true};
   c.list.push(bot);
+  S.focus = null; S.focusLit = false; S.followSend = true;
   S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
   renderPhone();
   let raf = 0;

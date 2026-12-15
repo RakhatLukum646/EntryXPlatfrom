@@ -499,6 +499,7 @@ def me(views: ChatViews, agent: str) -> dict:
     roles = views.roles(agent)
     deals = {d["id"]: d for d in views.crm.list("opportunities")}
     tasks = []
+    opened = dict(views.engine.store.db.execute("SELECT id, at FROM task WHERE done=0"))
     for _, _, _, row, task, _, holds in views.live_items(agent):
         deal = deals.get(row[1]) or {}
         title = clean_title(task.get("title"))
@@ -515,6 +516,7 @@ def me(views: ChatViews, agent: str) -> dict:
             label += f" · Фура {views.engine.trucks.get(step['truck'])['no']}"
         tasks.append({
             "id": row[0], "deal_id": row[1], "deal": label, "deal_full": whole.get("name") or "",
+            "opened_at": opened.get(row[0]) or task.get("createdAt"),
             "waiting": metrics.waiting(views.engine.store, row[0]),
             "color": color_of(row[1]), "letter": letter_of(deal.get("name")),
             "title": title, "body": body[:2500], "card": row[5], "person": task_person(views.engine,row[0],row[4]),
