@@ -92,7 +92,7 @@ LOCATED = re.compile(r"объект\w*[^;]{0,400}?(?:расположенн\w*|�
 OBJECT_AT = re.compile(r"(?:для|на)\s+объект\w*\s+[^;]{0,80}?,\s*((?:г\.|город\s).{5,150}?)"
                        r"(?=,?\s+в\s+(?:количестве|соответствии|сроки)|;|\s+\(|\.\s+\d+\.|$)", re.I)
 OURS = [("Entryx", re.compile(r"entryx|энтрикс|ентрикс", re.I)), ("MCPG", re.compile(r"mcpg|мспг|эмсипиджи", re.I))]
-TOTAL = re.compile(r"(?:всего\s+к\s+оплате|итого\s+к\s+оплате|к\s+оплате|итого|всего)\s*[:\-]?\s*"
+TOTAL = re.compile(r"(?:всего\s+к\s+оплате|итого\s+к\s+оплате|к\s+оплате|итого|всего)\s*(?:\(\s*с\s+НДС\s*\)\s*)?[:\-]?\s*"
                    r"((?:\d{1,3}(?:[\s ]\d{3})+|\d+)(?:[.,]\d{1,2})?)", re.I)
 # Счёт без «Итого»: «Сумма: 12 000 000», «Общая сумма заказа: …». «Сумма НДС» и «сумма аванса» — не итог.
 STATED_TOTAL = re.compile(r"(?<!\w)(?:сумма(?:\s+(?:сч[её]та|заказа|к\s+оплате))?|всего\s+на\s+сумму|стоимость\s+заказа)\s*[:\-–—=]\s*"
@@ -375,7 +375,9 @@ def invoice_facts(text: str, summary: dict, slot: str = "") -> dict:
     if total:
         facts.append(f"Сумма: {fmt(total)}")
     advance, percent = None, ""
-    if (m := ADVANCE_SUM.search(text)):
+    if total and slot == "factory_bill" and re.search(r"сч[её]т\s+на\s+(?:аванс|предоплат)", text, re.I):
+        advance = total
+    elif (m := ADVANCE_SUM.search(text)):
         percent, advance = m.group(1) or "", number(m.group(2))
     elif total and (m := re.search(r"(?:аванс|предоплат)\w*\s*[:\-–—]?\s*(\d{1,2})\s*%", text, re.I)):
         whole = slot in ("customer_invoice", "factory_invoice") and ADVANCE_INVOICE.search(text)
@@ -552,10 +554,15 @@ def check(text: str, summary: dict | None, expect: str | None, slot: str = "") -
         if slot == "spec_final":
             import logistics
             order = logistics.found(ORDER, text) or logistics.found(logistics.SPEC_NUMBER, text)
+            if not order and (label := re.search(r"спецификация\s+завода\s*№\s*([\w./-]*\d[\w./-]*)", text, re.I)):
+                order = label.group(1).rstrip("./-")
+                out["facts"].append(f"Номер заказа из спецификации № {order} — проверьте")
             if order:
                 out["prefill"]["orderNumber"] = order
             if (match := READY.search(text)) and (day := parse_day(*match.groups())):
                 out["prefill"]["factoryReadyDate"] = day.isoformat()
+            if (period := re.search(r"срок изготовления\s*[-—:]\s*(\d+)\s+(?:календарных\s+)?дней после (?:получения )?аванса", flat(text), re.I)):
+                out["facts"].append(f"Готовность через {period[1]} дн. после аванса — уточните дату у завода")
         if (kind := door_kind(text)):
             out["facts"].append(f"Двери: {kind.lower()}")
         t = summary.get("totals") or {}

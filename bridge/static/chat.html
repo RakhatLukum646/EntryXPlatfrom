@@ -749,6 +749,10 @@ function mailHTML(t) {
 // Файл выбран в слоте: бот проверяет, тот ли это документ, и подставляет найденное в пустые поля карточки.
 async function checkSlot(tid, kind, file) {
   const box = S.chk[tid] = S.chk[tid] || {};
+  // При замене файла сбрасываем только его неизменённые автоподстановки.
+  for (const [key, value] of Object.entries(box[kind]?.autoValues || {})) {
+    if (S.draft[key] === value) delete S.draft[key];
+  }
   box[kind] = {busy: true}; renderPhone();
   let res;
   try {
@@ -769,6 +773,7 @@ async function checkSlot(tid, kind, file) {
     const f = t && t.fields.find(x => x.key === k);
     if (f && S.draft[`fld:${tid}:${k}`] === undefined && !f.value) {
       S.draft[`fld:${tid}:${k}`] = f.type === 'date' ? isoOf(v) : v;
+      (res.autoValues ||= {})[`fld:${tid}:${k}`] = S.draft[`fld:${tid}:${k}`];
       scheduleTaskDraft(tid);
     }
   }
@@ -799,6 +804,10 @@ function clickAnswer(t, i) {
   // Пункты проверки необязательные (замечание босса), кроме кнопок, которым нужны все: говорим до выбора файла.
   if (o.all && checked(t).length < t.checks.length) { S.err[t.id] = `Отметьте все пункты: без этого «${o.label}» не принять.`; renderPhone(); return; }
   if (o.slots.length) {
+    const readyField = t.fields.find(f => f.key === "factoryReadyDate");
+    if (readyField && !isoOf(fieldVal(t, readyField))) {
+      S.err[t.id] = "Укажите дату готовности по счёту завода."; renderPhone(); return;
+    }
     const got = S.slots[t.id] || {}, miss = o.slots.filter(s => !got[s.kind]);
     if (miss.length) { S.err[t.id] = "Выберите файл: " + miss.map(s => "«" + s.label + "»").join(", "); renderPhone(); return; }
     if (o.slots.some(s => ((S.chk[t.id] || {})[s.kind] || {}).busy)) { S.err[t.id] = "Подождите: проверяю файл."; renderPhone(); return; }
