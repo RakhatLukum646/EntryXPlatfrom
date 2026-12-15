@@ -17,7 +17,7 @@ import logging
 import mimetypes
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from datetime import date, datetime, timedelta, timezone
 
 import httpx
@@ -671,6 +671,7 @@ class Checker:
     def __init__(self, store, client, seal: "SealClient | None" = None, truck: "TruckClient | None" = None) -> None:
         self.store, self.client, self.seal_client, self.truck_client = store, client, seal, truck
         self.pool = ThreadPoolExecutor(max_workers=2)
+        self._seal_jobs = {}
         with store.lock:
             store.db.execute("create table if not exists doc_check(sha text primary key, result text, at text)")
             store.db.execute("create table if not exists doc_truck(sha text primary key, result text)")
@@ -720,7 +721,8 @@ class Checker:
     # --- подпись и печать ------------------------------------------------------
     def seal(self, digest: str) -> dict:
         """Состояние проверки подписи и печати: none | running | done (text, ok) | failed."""
-        row = self.store.db.execute("select status, result from doc_seal where sha=?", (digest,)).fetchone()
+        with self.store.lock:
+            row = self.store.db.execute("select status, result from doc_seal where sha=?", (digest,)).fetchone()
         if not row:
             return {"status": "none"}
         status, result = row
@@ -743,15 +745,30 @@ class Checker:
 
     def start_seal(self, name: str, data: bytes, both_only: bool = False) -> dict:
         digest = sha(data)
-        state = self.seal(digest)
-        if state["status"] in ("running", "done"):
-            return {**state, "sha": digest}
         with self.store.lock:
+            state = self.seal(digest)
+            if state["status"] in ("running", "done"):
+                return {**state, "sha": digest}
             self.store.db.execute("insert or replace into doc_seal values (?,?,?,?,?)",
                                   (digest, "running", "", "", datetime.now(timezone.utc).isoformat(timespec="seconds")))
             self.store.db.commit()
-        self.pool.submit(self._seal, digest, name, data, both_only)
+            job = self.pool.submit(self._seal, digest, name, data, both_only)
+            self._seal_jobs[digest] = job
+            job.add_done_callback(lambda _: self._seal_jobs.pop(digest, None))
         return {**self.seal(digest), "sha": digest}
+
+    def wait_seal(self, digest: str, timeout: float) -> dict:
+        """Wait for a signature job already started for this file, without holding the workflow lock."""
+        job = self._seal_jobs.get(digest)
+        if job:
+            try:
+                job.result(timeout=max(0, timeout))
+            except FutureTimeoutError:
+                return self.seal(digest)
+            except Exception:
+                log.exception("seal job failed for %s", digest[:12])
+                return {"status": "failed"}
+        return self.seal(digest)
 
     def _seal(self, digest: str, name: str, data: bytes, both_only: bool = False) -> None:
         try:

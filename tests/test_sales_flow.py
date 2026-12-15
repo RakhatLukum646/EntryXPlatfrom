@@ -109,6 +109,32 @@ class SalesFlowTests(unittest.TestCase):
         self.assertIsNone(self.row('1/1'))  # no repeated upload task from the legacy entry
         self.assertTrue(any(r[0] for r in self.store.db.execute("select id from task where stage='SVERKA' and done=0")))
 
+    def test_signed_sales_files_pass_to_yulia_after_one_wait_for_both_checks(self):
+        from doc_check import Checker
+
+        class Seal:
+            def check(self, name, data):
+                return {'customer_signature': 'yes', 'supplier_signature': 'yes', 'customer_stamp': 'yes'}
+
+        self.to_sign()
+        for screen in ('П7/1', 'П7/2', 'П7/3', 'П7/4', 'П7/5'):
+            self.finish(screen)
+        total = self.book.version('sale')['contract']
+        contract = ('Договор поставки № 1\nПоставщик ТОО ENTRYX и Покупатель ТОО Тест. '
+                    'Предмет договора: поставка дверей.\nСумма договора: ' + total + ' тенге.\nИтого ' + total)
+        spec = 'Спецификация № 1. Двери 10 шт. Итого ' + total
+        checker = Checker(self.store, None, Seal())
+        self.engine.sales_checker = checker
+        try:
+            digests = [checker.start_seal(name, data.encode(), True)['sha'] for name, data in
+                       (('contract.txt', contract), ('spec.txt', spec))]
+            self.assertTrue(all(checker.wait_seal(digest, 5)['status'] == 'done' for digest in digests))
+            self.finish('П7/6', {'needCustomerAdvance': 'Не нужен'})
+            self.assertEqual(self.crm.get('opportunities', 'sale')['stage'], 'SVERKA')
+            self.assertEqual(self.row('1/2a')[4], 'yulia')
+        finally:
+            checker.pool.shutdown(wait=True)
+
     def test_low_margin_waits_for_zhenya_and_is_reset_by_new_calculation(self):
         self.to_compare()
         self.finish('П4/1', {"salesRevenue": "100000", "salesCost": "95000"})

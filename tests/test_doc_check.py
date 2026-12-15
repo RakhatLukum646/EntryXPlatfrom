@@ -269,6 +269,36 @@ class SealTests(unittest.TestCase):
         self.assertNotIn("seal", c.run("spec.pdf", b"%PDF-2", "spec"))
         self.assertEqual(seal.calls, ["contract.pdf"])
 
+    def test_wait_seal_completes_both_signed_files_without_a_second_attempt(self):
+        from doc_check import Checker
+
+        class Seal:
+            def check(self, name, data):
+                return {"customer_signature": "yes", "supplier_signature": "yes", "customer_stamp": "yes"}
+
+        checker = Checker(self.store, None, Seal())
+        try:
+            digests = [checker.start_seal(name, data, True)["sha"] for name, data in
+                       (("contract.pdf", b"signed-contract"), ("spec.pdf", b"signed-spec"))]
+            self.assertTrue(all(checker.wait_seal(digest, 5)["status"] == "done" for digest in digests))
+            self.assertTrue(all(checker.seal(digest)["ok"] for digest in digests))
+        finally:
+            checker.pool.shutdown(wait=True)
+
+    def test_wait_seal_reports_failed_signature_service(self):
+        from doc_check import Checker
+
+        class Seal:
+            def check(self, name, data):
+                raise RuntimeError('signature service unavailable')
+
+        checker = Checker(self.store, None, Seal())
+        try:
+            digest = checker.start_seal('contract.pdf', b'signed-contract', True)['sha']
+            self.assertEqual(checker.wait_seal(digest, 5)['status'], 'failed')
+        finally:
+            checker.pool.shutdown(wait=True)
+
     def test_all_signed_text(self):
         from doc_check import seal_text
         text, ok = seal_text({"customer_signature": "yes", "supplier_signature": "yes", "customer_stamp": "yes"})

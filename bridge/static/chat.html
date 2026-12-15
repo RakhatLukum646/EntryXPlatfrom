@@ -694,7 +694,9 @@ async function answer(t, i, files) {
     if (files) body.files = await Promise.all([...files].map(f => readB64(f).then(x => ({...x, kind: f.kind || ""}))));
     const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.detail || "мост ответил " + r.status);
+    if (!r.ok) throw new Error(d.detail || (r.status >= 500
+      ? "Не удалось завершить действие. Обновите экран и проверьте статус задачи перед повторной попыткой."
+      : "Не удалось выполнить действие (" + r.status + ")."));
     if (d.pending) { S.note[t.id] = d.reply; delete S.picked[t.id]; await loadMe(); renderPhone(); return; }
     delete S.draft["rsn:" + t.id]; delete S.draft[`rsn:${t.id}:txt`]; delete S.slots[t.id]; delete S.chk[t.id]; delete S.note[t.id];
     // Задача осталась у человека («Напомнить завтра», «Не подписал») — ответ бота виден прямо в карточке.

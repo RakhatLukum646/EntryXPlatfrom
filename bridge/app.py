@@ -835,6 +835,20 @@ async def answer_api(request: Request) -> dict:
                 for name, data, kind in files:
                     if kind not in ('sales_render', 'sales_design'):
                         book_of(engine).read(name, data)  # OCR/model work before the shared workflow lock.
+            if step.get('id') == 'П7/6' and opts[idx].get('save'):
+                # Start both checks together, then wait outside the shared workflow lock.
+                # Otherwise the first click always fails while the first document is still being checked.
+                signed = [(name, data) for name, data, kind in files if kind in ('contract', 'spec')]
+                if signed and not checker.seal_client:
+                    raise ValueError('Проверка подписей не подключена. Обратитесь к администратору.')
+                digests = [checker.start_seal(name, data, True)['sha'] for name, data in signed]
+                deadline = time.monotonic() + 50
+                for digest in digests:
+                    state = checker.wait_seal(digest, deadline - time.monotonic())
+                    if state.get('status') == 'failed':
+                        raise ValueError('Не удалось проверить подписи в документе. Попробуйте ещё раз; задача остаётся у вас.')
+                    if state.get('status') != 'done':
+                        raise ValueError('Проверка подписей ещё идёт. Подождите и повторите отправку с теми же файлами.')
         with lock:
             if engine.requests.uses_form(task_id):
                 raise ValueError(USE_FORM)
@@ -852,6 +866,9 @@ async def answer_api(request: Request) -> dict:
         return {"ok": True, "pending": True, "reply": str(exc), "files": [], "fields": {}}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        log.exception('answer failed for task %s', task_id)
+        raise HTTPException(503, 'Не удалось завершить отправку документов. Обновите экран и проверьте статус задачи перед повторной попыткой.') from exc
     return {"ok": True, "label": res["option"]["label"], "reply": res["reply"], "files": res["files"],
             "fields": res["fields"]}
 
