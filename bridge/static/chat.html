@@ -483,8 +483,33 @@ const checked = t => t.checks.filter((c, i) => S.draft[`ck:${t.id}:${i}`]);
 // Чипы подписантов как в прототипе: подписал — голубой с галочкой, ждём — пунктир.
 const sgHTML = list => `<div class="sgs">${list.map(s => `<span class="sg${s.done ? " on" : ""}">${s.done ? ic("check", 13, 3) : ""}${esc(s.person)}</span>`).join("")}</div>`;
 const fieldVal = (t, f) => S.draft[`fld:${t.id}:${f.key}`] ?? f.value ?? "";
+const draftTimers = {}, draftWrites = {}, draftRevision = {};
+const nextDraftRevision = id => draftRevision[id] = Math.max(Date.now(), (draftRevision[id] || 0) + 1);
+function draftFields(id) {
+  const task = S.me?.tasks.find(t => t.id === id), fields = {};
+  if (task) for (const f of task.fields) {
+    const value = S.draft[`fld:${id}:${f.key}`];
+    if (value !== undefined) fields[f.key] = f.type === 'date' ? isoOf(value) : String(value);
+  }
+  return fields;
+}
+function saveTaskDraft(id) {
+  clearTimeout(draftTimers[id]);
+  const fields = draftFields(id);
+  if (!Object.keys(fields).length) return draftWrites[id] || Promise.resolve();
+  const agent = S.agent, revision = nextDraftRevision(id);
+  draftWrites[id] = (draftWrites[id] || Promise.resolve()).catch(() => {}).then(async () => {
+    const r = await fetch('/api/task-draft', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({agent, task_id:id, fields, revision})});
+    if (!r.ok) throw Error((await r.json().catch(() => ({}))).detail || 'Не удалось сохранить черновик.');
+  });
+  return draftWrites[id];
+}
+function scheduleTaskDraft(id) { clearTimeout(draftTimers[id]); draftTimers[id] = setTimeout(() => saveTaskDraft(id).catch(e => toast(e.message)), 500); }
 // Поле-дата: календарь вместо текста (замечание босса: «20 ночбря» принималось). В сделку уходит «20 ноября».
 const isoOf = txt => { // «20 ноября» / «20 ноября 2027» → 2026-11-20 (ближайшая такая дата не раньше, чем месяц назад)
+  const numeric = String(txt || '').match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})$/);
+  if (numeric) return `${numeric[3]}-${p2(+numeric[2])}-${p2(+numeric[1])}`;
   const m = String(txt || "").match(/^(\d{1,2}) ([а-я]+)(?: (\d{4}))?/); if (!m) return /^\d{4}-\d{2}-\d{2}$/.test(txt) ? txt : "";
   const mo = MON.indexOf(m[2]); if (mo < 0) return "";
   const now = new Date(); let y = +(m[3] || now.getFullYear());
@@ -496,6 +521,10 @@ const fieldShown = (t, f) => {
   const w = f.show_when, c = w && t.fields.find(x => x.key === w.key);
   return !w || (c && fieldVal(t, c) === w.value);
 };
+const fieldLabel = (t, f) => f.key === 'salesRequirements'
+  ? fieldVal(t, t.fields.find(x => x.key === 'salesTzSource')) === 'Составляю сам'
+    ? 'Требования заказчика' : 'Комментарий к ТЗ (необязательно)'
+  : f.label;
 const fieldInput = (t, f, wait) => f.type === "select" || f.type === "bool"
   ? `<select data-k="fld:${t.id}:${esc(f.key)}"${wait ? " disabled" : ""}><option value="">Выберите</option>${f.choices.map(c => `<option${fieldVal(t, f) === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`
   : f.type === "date"
@@ -606,10 +635,15 @@ function v5HTML(t) {
     h += `<div class="fcard"><b>Сверка накладной со спецификацией</b>${r ? `<span class="hint${r.status === "verified" ? "" : " bad"}">${esc(r.status === "verified" ? "Позиции, количества и суммы совпадают. Проверьте результат и подтвердите." : r.message)}</span>${r.status === "verified" ? "" : '<span class="hint">Частичная отгрузка или другое написание — отметьте все пункты и нажмите «Совпадает». Ошибка завода — «Есть ошибка».</span>'}` : '<span class="hint">Нажмите, чтобы проверить позиции, количества и суммы перед подтверждением.</span>'}<button class="btn" data-review="${t.id}"${wait ? " disabled" : ""}>Проверить документы</button><a class="btn" href="/document-aliases?task_id=${encodeURIComponent(t.id)}&agent=zakupka">Справочник названий</a></div>`;
   }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
+  if (t.return_note) h += `<div class="fcard"><b>Возврат задачи · ${esc(t.return_note.person)}</b><div><span>Причина доработки</span><b>${esc(t.return_note.reason)}</b></div></div>`;
+  if (t.sales_offers?.length) h += `<div class="fcard"><b>История КП</b>${t.sales_offers.map(o => `<div><span>Версия ${esc(o.version || '—')} · ${esc(new Date(o.at).toLocaleString('ru-RU'))} · ${esc(o.amount)} ₸</span>${o.docs.length ? o.docs.map(docLink).join('') : '<span>Файл не найден</span>'}</div>`).join('')}</div>`;
+  if (t.sales_approvals?.length) h += `<div class="fcard"><b>История согласования</b>${t.sales_approvals.map(a => `<div><span>${esc(a.step)} · ${esc(a.person)} · ${esc(new Date(a.at).toLocaleString('ru-RU'))}</span><b>${esc(a.decision)}</b></div>`).join('')}</div>`;
   if (t.truck) h += truckHTML(t, wait);
-  if (t.sales_workspace) h += `<div class="btns"><a class="btn" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">Просчёты, калькулятор и версии</a></div>`;
+  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Калькулятор','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор',
+    'П7/1':'Расчёт сделки','П7/2':'Расчёт сделки','П7/3':'Расчёт сделки','П7/4':'Расчёт сделки','П7/5':'Расчёт сделки'}[t.step_id];
+  if (t.sales_workspace && salesLink) h += `<div class="btns"><a class="btn" data-sales-workspace="${esc(t.id)}" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">${salesLink}</a></div>`;
   if (t.positions) h += posHTML(t, wait);
-  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(f.label)}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
+  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${f.key === 'salesRequirements' ? ` data-requirements="${esc(t.id)}"` : ''}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(fieldLabel(t, f))}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   if (t.checks.length) h += `<div class="cks">${t.checks.map((c, i) => `<label class="ck"><input type="checkbox" data-ck="${t.id}:${i}"${S.draft[`ck:${t.id}:${i}`] ? " checked" : ""}${wait ? " disabled" : ""}><span>${esc(c)}</span></label>`).join("")}</div>`;
   if (t.signers.length) h += sgHTML(t.signers);
   if (t.draft) h += `<div class="btns"><a class="btn" href="/api/carrier-draft?agent=${encodeURIComponent(S.agent)}&task_id=${encodeURIComponent(t.id)}" download>${esc(t.draft)}</a></div>`;
@@ -626,7 +660,7 @@ function v5HTML(t) {
     }
     if (o.loss_reasons?.length) h += metricInput(t, "lossReason", "Причина", "text", o.loss_reasons.map(name => ({login:name, name})));
     if (o.defer) h += metricInput(t, "returnDate", "Дата возврата", "date") + metricInput(t, "returnOwner", "Ответственный", "text", t.return_owners);
-    h += `<label class="sr" for="rsn-${t.id}">Что случилось</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="«${esc(o.label)}»: ${esc(o.reason_label || "что случилось и что известно")} — уйдёт в задачу следующему">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
+    h += `<label class="sr" for="rsn-${t.id}">${esc(o.reason_label || 'Что случилось')}</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="${esc(o.reason_label || 'Что случилось и что известно')}${o.keep && !t.branch ? '' : ' — уйдёт в задачу следующему'}">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
       <div class="btns"><button class="btn pri" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>Отправить</button><button class="btn" data-rsnx="${t.id}"${wait ? " disabled" : ""}>Отмена</button></div>`;
   } else {
     const up = t.opts.find(o => o.upload);
@@ -641,7 +675,7 @@ function v5HTML(t) {
     }).join("")}</div>`;
     for (const s of t.attach || []) {
       const f = (S.slots[t.id] || {})[s.kind];
-      h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${upText(f ? s.label : s.label + " (необязательно)", f ? f.name : "")}</button></div>`;
+      h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${upText(s.label + (s.required ? ' (обязательно)' : ' (необязательно)'), f ? f.name : "")}</button></div>`;
     }
     // Договор и спецификация в одной карточке про разные двери (квартирные / технические) — сказать до отправки.
     const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
@@ -733,7 +767,10 @@ async function checkSlot(tid, kind, file) {
   const t = S.me && S.me.tasks.find(x => x.id === tid);
   for (const [k, v] of Object.entries(res.prefill || {})) {
     const f = t && t.fields.find(x => x.key === k);
-    if (f && S.draft[`fld:${tid}:${k}`] === undefined && !f.value) S.draft[`fld:${tid}:${k}`] = v; // дату оставляем в ISO: без года «22 июня» уезжало на следующий год
+    if (f && S.draft[`fld:${tid}:${k}`] === undefined && !f.value) {
+      S.draft[`fld:${tid}:${k}`] = f.type === 'date' ? isoOf(v) : v;
+      scheduleTaskDraft(tid);
+    }
   }
   renderPhone();
 }
@@ -1189,6 +1226,13 @@ async function pickAgent(key) {
 }
 
 /* ---------- события ---------- */
+document.addEventListener('click', async e => {
+  const link = e.target.closest('a[data-sales-workspace]');
+  if (!link) return;
+  e.preventDefault(); e.stopPropagation();
+  try { await saveTaskDraft(link.dataset.salesWorkspace); location.assign(link.href); }
+  catch (error) { toast(error.message); }
+}, true);
 document.addEventListener("click", e => {
   const t = e.target.closest("button, a");
   if (!t) { if (S.pop) { S.pop = false; renderTop(); } return; }
@@ -1282,7 +1326,7 @@ document.addEventListener("click", e => {
   if (ds.retry && last) { const c = S.chats[last[0]]; if (c) c.list.splice(-2, 2); send(...last); return; }
   if (ds.q) { const key = S.scr === "pchat" ? S.pid : "a"; if (S.scr !== "pchat" && S.scr !== "achat") go("achat"); send(key, ds.q, ds.l, ds.opt); }
 });
-document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.k; if (k) S.draft[k] = e.target.value; });
+document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.k; if (k) { S.draft[k] = e.target.value; if (k.startsWith('fld:')) scheduleTaskDraft(k.split(':')[1]); } });
 document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
   if (e.target.dataset && e.target.dataset.pos) { S.draft["pos:" + e.target.dataset.pos] = e.target.checked; return; }
@@ -1293,7 +1337,13 @@ document.addEventListener("change", e => {
     if (ds.redraw) { S.draft[ds.k] = e.target.value; renderPhone(); return; }
     if (e.target.type === "date") showDateWarn(e.target);
     const [kind, tid] = (e.target.dataset && e.target.dataset.k || "").split(":");
+    if (kind === 'fld') { S.draft[e.target.dataset.k] = e.target.value; scheduleTaskDraft(tid); }
     const task = kind === "fld" && (S.me ? S.me.tasks : []).find(x => x.id === tid);
+    if (task && e.target.dataset.k === `fld:${tid}:salesTzSource`) {
+      const field = task.fields.find(x => x.key === 'salesRequirements');
+      const label = document.querySelector(`[data-requirements="${CSS.escape(tid)}"] .fld-l`);
+      if (field && label) label.textContent = fieldLabel(task, field);
+    }
     if (task) for (const f of task.fields.filter(x => x.show_when)) {
       const row = document.querySelector(`[data-sw="${CSS.escape(tid + ":" + f.key)}"]`);
       if (row) row.hidden = !fieldShown(task, f);
@@ -1304,6 +1354,13 @@ document.addEventListener("change", e => {
   S.draft["ck:" + ck] = e.target.checked;
   const id = ck.split(":")[0], t = (S.me ? S.me.tasks : []).find(x => x.id === id);
   if (S.err[id] && t && checked(t).length === t.checks.length) { delete S.err[id]; const el = document.querySelector(`#t-${id} .hint.bad`); if (el) el.remove(); }
+});
+window.addEventListener('pagehide', () => {
+  for (const id of Object.keys(draftTimers)) {
+    clearTimeout(draftTimers[id]); const fields = draftFields(id);
+    if (Object.keys(fields).length) navigator.sendBeacon('/api/task-draft', new Blob(
+      [JSON.stringify({agent:S.agent,task_id:id,fields,revision:nextDraftRevision(id)})], {type:'application/json'}));
+  }
 });
 // Перетащили файл в чат сделки: отдаём его задаче, которая ждёт файл (если она одна).
 document.addEventListener("dragover", e => { if (S.scr === "pchat" && e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); });

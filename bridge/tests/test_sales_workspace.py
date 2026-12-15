@@ -61,6 +61,37 @@ class SalesWorkspaceTests(unittest.TestCase):
             self.flow.engine.answer(row[0],0,fields={})
         self.assertEqual(self.flow.crm.get('opportunities','sale')['stage'],'SALES_CALC')
 
+    def test_factory_file_positions_and_mismatched_terms_are_kept(self):
+        text = ('Коммерческое предложение. Срок изготовления: 40 дней.\n'
+                'Условия оплаты: 50% аванс\n'
+                '| Наименование | Количество | Цена за ед. | Сумма |\n'
+                '| ДТ-1 | 120 | 88 000 | 10 560 000 |\n'
+                '| EI60 | 30 | 132 000 | 3 960 000 |\n'
+                'ИТОГО с НДС 16% за поставку 14 520 000 тенге')
+        response = self.client.post(self.url('/quotes'), json={'factory': 'Лидер', 'lead_days': 20,
+            'terms': 'Без аванса', 'status': 'received', 'name': 'quote.txt',
+            'data': base64.b64encode(text.encode()).decode()})
+        self.assertEqual(response.status_code, 200, response.text)
+        quote = response.json()
+        self.assertEqual(quote['price'], '14520000')
+        self.assertEqual([p['quantity'] for p in quote['positions']], [120, 30])
+        self.assertEqual([p['factory_price'] for p in quote['positions']], ['88000', '132000'])
+        self.assertEqual(len(quote['warnings']), 2)
+
+    def test_new_selected_factory_price_creates_manager_recalculation_task(self):
+        selected = self.ready()
+        self.flow.finish('П4/1'); self.flow.finish('П5/1')
+        self.flow.finish('П6/1', option=3, reason='Запросить скидку')
+        update = self.client.post(self.url('/quotes', 'П6/скидка', 'zakupka'), json={
+            'quote_id': selected['quote_id'], 'revision': selected['id'], 'factory': 'Завод А',
+            'lead_days': 30, 'terms': 'Без аванса', 'status': 'received', 'name': 'updated.txt',
+            'data': base64.b64encode('Коммерческое предложение. Итого 78 000 тенге.'.encode()).decode()})
+        self.assertEqual(update.status_code, 200, update.text)
+        self.assertIsNotNone(self.flow.row('П6/цена'))
+        state = self.client.get(self.url('', 'П6/1', 'manager')).json()
+        self.assertTrue(state['calculation_stale'])
+        self.assertEqual(len([q for q in state['quote_history'] if q['quote_id'] == selected['quote_id']]), 2)
+
     def test_quotes_read_only_for_manager_and_terms_are_hidden(self):
         self.quote(); self.flow.finish('П3/1')
         state=self.client.get(self.url('', 'П4/1','manager')).json()
@@ -90,7 +121,7 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.ready()
         self.flow.finish('П4/1')
         task=self.flow.row('П5/1')
-        with self.assertRaisesRegex(ValueError,'в калькуляторе'):
+        with self.assertRaisesRegex(ValueError,'в последнем расчёте'):
             self.flow.engine.answer(task[0],0,fields={'salesOfferDate':'2026-12-10'},files=[('bad.txt','Коммерческое предложение. Итого 1'.encode(),'sales_offer')])
         self.assertIsNotNone(self.flow.row('П5/1'))
         self.flow.finish('П5/1');self.flow.finish('П6/1')
@@ -116,6 +147,24 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.assertFalse(doors['needs_approval']);self.assertTrue(locks['needs_approval'])
         for bad in ('NaN','Infinity','-1'):
             with self.assertRaises(ValueError):calculate([self.row_input(factory_price=bad)])
+
+    def test_delivery_modes_keep_total_and_warn_when_unknown(self):
+        unit = calculate([self.row_input(delivery_mode='unit', delivery=100)])
+        total = calculate([self.row_input(delivery_mode='total', delivery=1000)])
+        self.assertEqual(unit['contract'], total['contract'])
+        self.assertEqual(total['rows'][0]['delivery_per_unit'], '100.00')
+        unknown = calculate([self.row_input(delivery_mode='unknown', delivery=1000)])
+        self.assertTrue(unknown['delivery_warning'])
+        self.assertEqual(unknown['rows'][0]['delivery_per_unit'], '0.00')
+        self.ready()
+        saved = self.client.post(self.url('/calculations', 'П4/1', 'manager'), json={
+            'request_id': str(uuid4()), 'rows': [self.row_input(delivery_mode='unknown', delivery=1000)]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertIn('0 ₸ — маржа завышена', [x['value'] for x in self.flow.book.info('sale', 'zhenya')])
+
+    def test_offer_date_with_slashes_is_read_for_prefill(self):
+        from doc_table import meta
+        self.assertEqual(meta('Коммерческое предложение от 15/12/2026')['date'], '15.12.2026')
 
     def test_document_kind_and_previously_uploaded_other_file_cannot_bypass_validation(self):
         self.ready();self.flow.finish('П4/1')
@@ -178,5 +227,40 @@ class SalesWorkspaceTests(unittest.TestCase):
         for key in ('П7/2','П7/3'):
             row=self.flow.row(key)
             card=card_of(views,step_of(row),deal,row)
-            self.assertEqual([i['value'] for i in card['info'] if i['label']=='Сумма КП, ₸'],['116000.00'])
-            self.assertEqual([i['value'] for i in card['info'] if i['label']=='Выручка без НДС, ₸'],['100000.00'])
+            self.assertEqual([i['value'] for i in card['info'] if i['label']=='Сумма КП, ₸'],['116 000'])
+            self.assertEqual([i['value'] for i in card['info'] if i['label']=='Выручка без НДС, ₸'],['100 000'])
+        for key in ('П7/2', 'П7/3', 'П7/4'):
+            self.flow.finish(key)
+        lawyer = self.flow.row('П7/5')
+        card = card_of(views, step_of(lawyer), self.flow.crm.get('opportunities', 'sale'), lawyer)
+        self.assertEqual({a['step'] for a in card['sales_approvals']}, {'П7/2', 'П7/3', 'П7/4'})
+
+    def test_sales_reply_return_and_document_history(self):
+        from types import SimpleNamespace
+        from appdata import card_of
+        from engine import money, step_of
+        self.assertEqual(money('6114163.39'), '6 114 163,39')
+        self.ready()
+        result = self.flow.finish('П4/1')
+        self.assertNotIn('При низкой марже', result['reply'])
+        self.flow.finish('П5/1')
+        offer = self.flow.row('П6/1')
+        views = SimpleNamespace(engine=self.flow.engine, crm=self.flow.crm, pto=None)
+        card = card_of(views, step_of(offer), self.flow.crm.get('opportunities', 'sale'), offer)
+        self.assertEqual(len(card['sales_offers']), 1)
+        self.assertEqual(len(card['sales_offers'][0]['docs']), 1)
+        self.flow.finish('П6/1')
+        self.flow.finish('П7/1')
+        self.flow.finish('П7/2')
+        self.flow.finish('П7/3', option=1, reason='Изменить срок поставки')
+        replacement = self.flow.row('П7/1')
+        body = self.flow.crm.get('tasks', replacement[0])['bodyV2']['markdown']
+        self.assertIn('Изменить срок поставки', body)
+        returned_card = card_of(views, step_of(replacement), self.flow.crm.get('opportunities', 'sale'), replacement)
+        self.assertEqual(returned_card['return_note']['reason'], 'Изменить срок поставки')
+
+    def test_low_margin_reply_matches_approval_task(self):
+        self.ready()
+        result = self.flow.finish('П4/1', fields={'salesRevenue': '100000', 'salesCost': '95000'})
+        self.assertIn('Женя получил задачу', result['reply'])
+        self.assertIsNotNone(self.flow.row('П4/2'))

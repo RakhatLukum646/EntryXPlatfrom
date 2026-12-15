@@ -96,14 +96,15 @@ def calendar_date(value: str) -> str:
 
 
 def money(value) -> str:
-    """«2400000» → «2 400 000». Не число — как есть."""
+    """«6114163.39» → «6 114 163,39». Не число — как есть."""
     try:
-        number = float(str(value).replace(" ", "").replace("\u00a0", "").replace(",", "."))
-    except ValueError:
+        number = Decimal(str(value).replace(" ", "").replace("\u00a0", "").replace(",", "."))
+    except InvalidOperation:
         return str(value)
-    if not math.isfinite(number):
+    if not number.is_finite():
         return str(value)
-    return f"{number:,.0f}".replace(",", " ") if number.is_integer() else f"{number:,.2f}".replace(",", " ")
+    formatted = f"{number:,.2f}".replace(",", " ").replace(".", ",")
+    return formatted[:-3] if formatted.endswith(",00") else formatted
 
 
 PLACEHOLDER = re.compile(r"\{(\w+)(?::(first))?(?:\|([^}]*))?\}")
@@ -1467,10 +1468,10 @@ class Engine:
             raise ValueError(f"Эта задача запланирована на {self.available_on(step, deal).strftime('%d.%m.%Y')}.")
         if step.get("id") == COMPOSE_STEP and not opt.get("keep"):
             self.trucks.check_composition(step.get("truck"))
-        problem = bool(opt.get("then") or opt.get("reason") or opt.get("stage"))
+        problem = not opt.get("normal_action") and bool(opt.get("then") or opt.get("reason") or opt.get("stage"))
         files, checks = files or [], checks or []
         # Что человек написал текстом в чате — под полями формы: форма уже показывала эти значения.
-        draft = self.store.draft(task_id)
+        draft = {k: v for k, v in self.store.draft(task_id).items() if not k.startswith('__')}
         fields = {**draft, **{k: v for k, v in (fields or {}).items() if str(v).strip() or k not in draft}}
         closure = metrics.outcome(self, stage_key, opt.get("stage"), reason, fields)
         additional = report_inputs.clean(step, opt, fields)
@@ -1524,6 +1525,10 @@ class Engine:
         optional = step.get("optional_docs") or []
         extra = [f for f in files if len(f) > 2 and f[2] in optional]
         files = [f for f in files if not (len(f) > 2 and f[2] in optional)]
+        if step.get('id') == 'П2/1' and opt.get('save') and deal.get('techDoors') is False:
+            if not any(f[2] == 'sales_render' for f in extra) and not any(
+                    d['task_id'] == task_id for d in self.store.docs(deal_id, 'sales_render')):
+                raise ValueError('Для квартирных дверей загрузите рендер.')
         kinds = upload_kinds(opt)
         had = self.store.docs(deal_id) if kinds else []
         if len(kinds) == 1 and not files and not any(d["task_id"] == task_id for d in had):
@@ -1536,8 +1541,11 @@ class Engine:
         suggested = self.suggested(step, deal)
         values = {k: str(fields.get(k) if k in fields else field_value(f, deal.get(k)) or suggested.get(k) or "").strip()
                   for k, f in field_defs.items()}
-        if opt.get("save") and any(not values[f["key"]] for f in step.get("fields") or [] if f.get("required", True)):
-            missing = [f['label'] for f in step.get('fields') or [] if f.get('required', True) and not values[f['key']]]
+        required_fields = [f for f in step.get('fields') or [] if f.get('required', True) or (
+            f.get('required_when') and values.get(f['required_when']['key']) == f['required_when']['value'])]
+        if opt.get("save") and any(not values[f["key"]] for f in required_fields):
+            missing = [('Требования заказчика' if f['key'] == 'salesRequirements' else f['label'])
+                       for f in required_fields if not values[f['key']]]
             raise ValueError('Не заполнено: ' + ', '.join(missing) + '.' if step.get('sales_workspace') else 'Заполните все поля.')
         for key in opt.get("need") or []:  # поле, обязательное только для этой кнопки («Нет» → через сколько дней)
             if key in field_defs and not values.get(key):
@@ -1741,7 +1749,8 @@ class Engine:
                        fields={k: v for k,v in values.items() if k in ("factoryBillSum","customerContractSum","transportCost","loadersCost")},
                        truck=step.get("truck"), opt=idx, extra=additional, origin=step.get("claim_origin"),
                        next_branch=opt.get("then"), decision=opt["label"])
-        reply = fill(opt.get("reply") or "", deal) or opt.get("reply") or ""
+        reply_deal = self.crm.get("opportunities", deal_id) or deal
+        reply = fill(opt.get("reply") or "", reply_deal) or opt.get("reply") or ""
         if registry_link:
             reply += f" Строка: {registry_link}"
         if mail_note:
@@ -2019,7 +2028,7 @@ class Engine:
         for name in as_list(opt.get("close")):
             self.close_branch(deal_id, name, f"{person}: «{opt['label']}»")
         note = f"{person}: «{opt['label']}»" + (f". Причина: {reason}" if reason else "")
-        problem = bool(opt.get("then") or opt.get("stage") or reason)
+        problem = not opt.get("normal_action") and bool(opt.get("then") or opt.get("stage") or reason)
         self.store.log(deal_id, "problem" if problem else "answer", note)
         branch = None
         cur_stage, cur_wave, _ = self.store.deal(deal_id)
@@ -2085,6 +2094,9 @@ class Engine:
             if opt.get("restart"):
                 # A sales revision starts a fresh task cycle, including same-stage contract returns.
                 # Old parallel approvals must not count towards the replacement document package.
+                if opt['stage'] == 'SALES_SIGN':
+                    self.crm.update('opportunities', deal_id, {'salesManagerReviewed': None})
+                    deal = {**deal, 'salesManagerReviewed': None}
                 rows = self.store.db.execute("select id,stage from task where deal_id=? and done=0", (deal_id,)).fetchall()
                 for old_id, old_stage in rows:
                     if old_stage.startswith("SALES_"):
@@ -2093,6 +2105,15 @@ class Engine:
                             self.crm.update("tasks", old_id, {"status": "DONE"})
                         self.store.drop(old_id)
                 self.open_wave({**deal, "stage": opt["stage"]}, opt["stage"], 0)
+                if reason and str(stage_key).startswith("SALES_"):
+                    for (new_id,) in self.store.db.execute(
+                            "select id from task where deal_id=? and stage=? and wave=0 and done=0",
+                            (deal_id, opt["stage"])).fetchall():
+                        replacement = self.crm.get("tasks", new_id)
+                        if replacement:
+                            current = ((replacement.get("bodyV2") or {}).get("markdown") or "").rstrip()
+                            self.crm.update("tasks", new_id, {"bodyV2": {
+                                "markdown": f"{current}\n\n**Возврат задачи — {person}. Причина:** {reason}"}})
         return {"option": opt, "person": person, "title": task.get("title"), "branch": branch,
                 "deal": deal, "stage": stage_key, "wave": wave, "card": card, "forecast": forecast}
 

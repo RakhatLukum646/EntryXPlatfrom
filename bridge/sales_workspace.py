@@ -102,9 +102,16 @@ def configure_workspace(app, crm, engine, lock):
                 quotes = [{k: v for k, v in q.items() if k != 'terms'} for q in quotes]
             selection = book.latest(deal['id'], 'selection')
             versions = book.records(deal['id'], 'calculation')
-            return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'), 'requested_days': deal.get('salesRequestedProductionDays')},
+            history = [{'quote_id': q['quote_id'], 'factory': q['factory'], 'price': q.get('price'), 'at': q['at']}
+                       for q in book.records(deal['id'], 'quote') if q.get('status') == 'received']
+            selected = book.selection(deal['id'])
+            latest = book.version(deal['id'])
+            return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'),
+                             'door_kind': 'technical' if deal.get('techDoors') is True else 'apartment',
+                             'requested_days': deal.get('salesRequestedProductionDays')},
                     'task': {'id': row[0], 'step': (step_of(row) or {}).get('id'), 'role': row[4]},
-                    'quotes': quotes, 'selection': selection, 'versions': versions,
+                    'quotes': quotes, 'quote_history': history, 'selection': selection, 'versions': versions,
+                    'calculation_stale': bool(selected and latest and latest.get('quote_revision') != selected['id']),
                     'can_quote': row[4] == 'yulia', 'can_calculate': row[4] == 'manager' and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE'),
                     'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',
                     'calculator_note': 'Правила из бизнес-прототипа. НДС 16%, двери 10%, замки 20%; технические двери: растаможка 0% по формуле файла. Значения настраиваются на сервере.',
@@ -129,7 +136,8 @@ def configure_workspace(app, crm, engine, lock):
             for row in version['rows']:
                 for cell, text in zip(table.add_row().cells, (row['name'], row['quantity'], row['unit_price'], row['contract'])):
                     cell.text = text
-            document.add_paragraph('Итого: ' + version['contract'] + ' тенге')
+            from sales_book import kzt
+            document.add_paragraph('Итого: ' + kzt(version['contract']))
             document.add_paragraph('Срок действия: до ' + add_bank_days(issued, 10).isoformat())
             document.add_paragraph('Перед отправкой проверьте реквизиты заказчика и условия поставки.')
             stream = io.BytesIO(); document.save(stream)
@@ -156,10 +164,12 @@ def configure_workspace(app, crm, engine, lock):
                     raise HTTPException(409, 'Просчёт уже изменён. Обновите страницу.')
                 if value.quote_id and not old:
                     raise HTTPException(404, 'Предложение не найдено')
-                document, price, currency = None, None, None
+                document, price, currency, facts = None, None, None, {}
                 if value.status == 'received':
                     content = raw(value.data)
                     read, price = book.verify('sales_factory_quotes', value.name, content, deal)
+                    from sales_book import quote_facts
+                    facts = quote_facts(read)
                     if price is None:
                         raise ValueError('Цена не распознана в просчёте. Загрузите файл с итоговой суммой.')
                     from sales_book import number
@@ -169,10 +179,19 @@ def configure_workspace(app, crm, engine, lock):
                     directory, public = paths()
                     docs = engine.save_files(deal['id'], task_id, 'sales_factory_quotes', [(value.name, content)], 'yulia', directory, public)
                     document = docs[-1]['id']
+                warnings = []
+                if facts.get('file_lead_days') and facts['file_lead_days'] != value.lead_days:
+                    warnings.append(f"В файле срок {facts['file_lead_days']} дней, введено {value.lead_days} дней.")
+                if facts.get('file_terms') and ' '.join(facts['file_terms'].lower().split()) != ' '.join(value.terms.lower().split()):
+                    warnings.append('Условия оплаты в файле отличаются от введённых: ' + facts['file_terms'])
                 record = book.add(deal['id'], 'quote', {'quote_id': identifier, 'factory': value.factory.strip(),
                     'lead_days': value.lead_days, 'terms': value.terms.strip(), 'status': value.status,
                     'price': str(price) if price is not None else None, 'currency': currency, 'document': document,
+                    'positions': facts.get('positions') or [], 'warnings': warnings,
                     'remind_on': (date.today() + timedelta(days=3)).isoformat()}, login)
+                if old and deal.get('stage') == 'SALES_NEGOTIATE' and book.latest(deal['id'], 'selection') and (
+                        book.latest(deal['id'], 'selection')['quote_id'] == identifier):
+                    book.price_revision(deal, old, record)
                 return record
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -246,7 +265,11 @@ def configure_workspace(app, crm, engine, lock):
                 fields = sales_fields({'sales_rule': 'offer'}, {'save': True}, {**deal, 'salesNeedsMarginApproval': False},
                                       {'salesOfferDate': value.issued.isoformat()}, date.today())
                 content = raw(value.data)
-                book.verify('sales_offer', value.name, content, deal, version['contract'])
+                read, _ = book.verify('sales_offer', value.name, content, deal, version['contract'])
+                from doc_table import meta
+                found_date = (read.get('summary') or {}).get('date') or meta(read['text']).get('date')
+                if found_date and found_date != value.issued.strftime('%d.%m.%Y'):
+                    raise ValueError(f"В файле дата КП {found_date}, в поле {value.issued.strftime('%d.%m.%Y')}. Исправьте дату.")
                 directory, public = paths()
                 saved = engine.save_files(deal['id'], task_id, 'sales_offer', [(value.name, content)], 'manager', directory, public)
                 crm.update('opportunities', deal['id'], fields)

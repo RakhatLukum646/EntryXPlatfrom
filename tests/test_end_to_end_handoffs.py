@@ -143,6 +143,8 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
                      for kind in upload_kinds(option)]
             if screen == "11/5":
                 files = [("storage.mp4", b"video", "storage_video")]
+            if screen == "П7/5":
+                values['salesContractRegistry'] = '1'
             if step.get("positions") == "fact":  # «по факту» = сколько в накладной
                 values = {**values, **{f"fact:{i}": r["qty"] for i, r in enumerate(reviewer.positions(row[1]))}}
             if step.get("document_review"):

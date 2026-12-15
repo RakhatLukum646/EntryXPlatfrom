@@ -88,7 +88,7 @@ fields:
   salesContractRegistry: Номер договора в юридическом реестре
   salesSignMethod: Как подписан договор
   salesOriginals: ЭДО / состояние оригиналов
-  objectAddress: "Адрес объекта (2ГИС)"
+  objectAddress: "Адрес объекта"
   siteChief:     "Начальник участка, телефон"
   siteChiefName:  "Начальник участка: имя"
   siteChiefPhone: "Начальник участка: телефон"
@@ -237,7 +237,7 @@ phases:
   - {name: "Закрытие", stages: [NAKLADNYE, OZHIDAET_OPLATU, OPLACHENO]}
 
 # Суммы: в текстах бота и карточках — «2 400 000», в сделке хранится число.
-money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum, customerContractSum, customerContractPrice, shipmentCustomerInvoiceSum, waybillSum, customerPaidSum, paymentRest, advanceCredited]
+money_fields: [transportCost, loadersCost, factoryAdvanceSum, factoryBillSum, customerAdvanceSum, customerContractSum, customerContractPrice, shipmentCustomerInvoiceSum, waybillSum, customerPaidSum, paymentRest, advanceCredited, salesBudget, salesRevenue, salesCost]
 
 # Дорога от завода до объекта, дней (эталон ЖК «Атлант»: отгрузка 16-го, приёмка 23-го). Пока дату доставки
 # не вписали на границе, срок поставки на объект бот считает от готовности.
@@ -302,7 +302,7 @@ stages:
         card: П1/1
         head: Продажи · П1
         title: Проверить карточку новой сделки
-        ask: Проверьте тип дверей, адрес объекта, ссылку 2ГИС, имя и телефон контактного лица заказчика.
+        ask: '{deal}: проверьте тип дверей, адрес объекта, ссылку 2ГИС, имя и телефон контактного лица заказчика.'
         fields:
         - key: techDoors
           label: Тип дверей
@@ -311,7 +311,7 @@ stages:
           - Технические
           - Квартирные
         - key: objectAddress
-          label: Адрес объекта (2ГИС)
+          label: Адрес объекта
         - key: gisLink
           label: Ссылка 2ГИС
           link: true
@@ -332,8 +332,7 @@ stages:
         card: П2/1
         head: Продажи · П2
         title: Подготовить ТЗ для просчёта
-        ask: Заполните требования, количество и срок. Приложите техническое задание (ТЗ); рендер и дизайн — по желанию,
-          каждый в своём слоте.
+        ask: Заполните количество и срок. Приложите техническое задание (ТЗ). Для квартирных дверей приложите рендер.
         fields:
         - key: salesTzSource
           label: Техническое задание
@@ -342,7 +341,11 @@ stages:
           - От заказчика
           - Составляю сам
         - key: salesRequirements
-          label: Требования заказчика
+          label: Комментарий к ТЗ
+          required: false
+          required_when:
+            key: salesTzSource
+            value: Составляю сам
         - key: doorsCount
           label: Дверей, шт.
           type: number
@@ -378,7 +381,6 @@ stages:
         sales_workspace: true
         optional_docs:
         - sales_render
-        - sales_design
   - key: SALES_CALC
     label: П3 · Просчёт заводов
     next: SALES_COMPARE
@@ -393,8 +395,13 @@ stages:
         docs:
         - sales_tz
         - sales_render
-        - sales_design
         info:
+        - label: Требования заказчика
+          value: '{salesRequirements}'
+        - label: Количество дверей, шт.
+          value: '{doorsCount}'
+        - label: Тип дверей
+          value: '{techDoors?Технические:Квартирные}'
         - label: Требуемый срок, дней
           value: '{salesRequestedProductionDays}'
         due_days: 3
@@ -428,7 +435,7 @@ stages:
         fields: []
         options:
         - label: 'Расчёт сходится: к КП'
-          reply: Калькуляция сохранена. При низкой марже согласование получает Женя.
+          reply: 'Калькуляция сохранена. {salesNeedsMarginApproval?Низкая маржа — Женя получил задачу на согласование.:Маржа в норме — переходим к КП.}'
           save: true
           upload: sales_factory_spec
           slot: true
@@ -470,6 +477,7 @@ stages:
           stage: SALES_COMPARE
           restart: true
           reason: true
+          reply: Вернул Данилу на пересчёт. Причина записана в его задаче.
         sales_workspace: true
         due_bank_days: 1
   - key: SALES_OFFER
@@ -490,6 +498,8 @@ stages:
         - key: salesOfferDate
           label: Дата КП
           type: date
+        checks:
+        - Сумму КП сверил с последней калькуляцией
         options:
         - label: КП отправлено заказчику
           save: true
@@ -534,11 +544,15 @@ stages:
         - label: 'Заказчик торгуется: пересчитать цену'
           keep: true
           reason: true
+          reason_label: Что обсудили с заказчиком
+          normal_action: true
           reply: Сделка остаётся в переговорах. Откройте рабочий стол и сохраните новую версию калькуляции и КП.
         - label: Попросить Юлию узнать скидку у завода
           keep: true
           reason: true
+          reason_label: Какую скидку запросить у завода
           then: sales_discount
+          normal_action: true
           reply: Юлия получила отдельную задачу запросить скидку. Переговоры продолжаются.
         - label: Заказчик отказался
           stage: OTMENENA
@@ -580,7 +594,7 @@ stages:
         card: П7/2
         head: Продажи · П7
         title: Согласовать финансовые условия договора
-        ask: Согласовать финансовые условия договора
+        ask: '{deal}: согласуйте финансовые условия договора.'
         due_days: 2
         docs:
         - sales_contract_draft
@@ -613,6 +627,7 @@ stages:
           stage: SALES_SIGN
           restart: true
           reason: true
+          reply: Вернул Данилу на доработку. Причина записана в его задаче.
         sales_workspace: true
         info:
         - label: Срок завода, дней

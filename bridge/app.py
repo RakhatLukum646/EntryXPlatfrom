@@ -805,6 +805,27 @@ configure_voice(app, webchat.audio_to_text, PROCESS['agents'])
 MAX_FILE = 25 * 1024 * 1024
 
 
+@app.post('/api/task-draft')
+async def task_draft_api(request: Request) -> dict:
+    body = await request.json()
+    task_id, agent = str(body.get('task_id') or ''), str(body.get('agent') or '')
+    row = own_task(request, task_id, agent)
+    fields = body.get('fields')
+    revision = body.get('revision')
+    allowed = {f['key'] for f in (step_of(row) or {}).get('fields') or []}
+    if not isinstance(fields, dict) or set(fields) - allowed or any(
+            not isinstance(value, str) or len(value) > 6000 for value in fields.values()) or (
+            not isinstance(revision, int) or not 0 < revision < 10**16):
+        raise HTTPException(400, 'Некорректные поля черновика.')
+    with lock:
+        if task_id not in engine.store.open_task_ids():
+            raise HTTPException(409, 'Задача уже закрыта.')
+        current = engine.store.draft(task_id)
+        if revision > current.get('__revision', 0):
+            engine.store.set_draft(task_id, {**current, **fields, '__revision': revision})
+    return {'ok': True}
+
+
 @app.post("/api/answer")
 async def answer_api(request: Request) -> dict:
     """Ответ из карточки задачи: кнопка, отметки, поля, файлы (base64). Следующая задача создаётся сразу."""
@@ -835,10 +856,11 @@ async def answer_api(request: Request) -> dict:
                 for name, data, kind in files:
                     if kind not in ('sales_render', 'sales_design'):
                         book_of(engine).read(name, data)  # OCR/model work before the shared workflow lock.
-            if step.get('id') == 'П7/6' and opts[idx].get('save'):
+            if step.get('id') in ('П7/5', 'П7/6') and opts[idx].get('save'):
                 # Start both checks together, then wait outside the shared workflow lock.
                 # Otherwise the first click always fails while the first document is still being checked.
-                signed = [(name, data) for name, data, kind in files if kind in ('contract', 'spec')]
+                expected_kinds = ('sales_our_signed',) if step.get('id') == 'П7/5' else ('contract', 'spec')
+                signed = [(name, data) for name, data, kind in files if kind in expected_kinds]
                 if signed and not checker.seal_client:
                     raise ValueError('Проверка подписей не подключена. Обратитесь к администратору.')
                 digests = [checker.start_seal(name, data, True)['sha'] for name, data in signed]
@@ -1070,6 +1092,17 @@ async def check_api(request: Request) -> dict:
     try:
         deal = await run_in_threadpool(card_deal, row)
         out = await run_in_threadpool(checker.run, body.get("name") or "file", data, body.get("kind") or "", deal)
+        if body.get('kind') == 'sales_our_signed' and checker.seal_client and out.get('ok'):
+            out['seal'] = checker.start_seal(body.get('name') or 'file', data, True)
+        if body.get('kind') == 'sales_offer':
+            from doc_table import meta
+            read = checker.cached(data) or {}
+            issued = meta(read.get('text') or '').get('date')
+            if issued:
+                try:
+                    out.setdefault('prefill', {})['salesOfferDate'] = datetime.strptime(issued, '%d.%m.%Y').date().isoformat()
+                except ValueError:
+                    pass
         if (warn := doors_vs_deal(row[1], out)):
             out["ask"] = [*out.get("ask", []), warn]
         if body.get("kind") == "mont_invoice" and out["ok"]:

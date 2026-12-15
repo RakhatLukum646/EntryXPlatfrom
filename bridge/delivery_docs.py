@@ -112,6 +112,14 @@ def total(text, summary):
     value = (summary.get("totals") or {}).get("sum")
     if value is not None:
         return value
+    for line in reversed((text or '').splitlines()):
+        if not re.search(r'\bитого\b', line, re.I):
+            continue
+        numbers = [m.group(0) for m in re.finditer(
+            r'(?<!\w)\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?|(?<!\w)\d+(?:[.,]\d{1,2})?', line)
+            if not re.match(r'\s*%', line[m.end():])]
+        if numbers:
+            return doc_table.number(numbers[-1])
     matches = re.findall(r"(?:итого(?:\s+к\s+оплате)?|всего\s+на\s+сумму|на\s+сумму|сумма(?:\s+доверенности)?)"
                          r"\s*[:=—-]?\s*(\d[\d \u00a0\u202f]*(?:[.,]\d{1,2})?)", text, re.I)
     return doc_table.number(matches[-1].strip()) if matches else None

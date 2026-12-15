@@ -117,7 +117,7 @@ def meta(text):
     number_m = re.search(r"(?:спецификаци[яи]|сч[её]т(?:-фактура|\s+на\s+(?:оплату|аванс))?|накладн\w*|кп|коммерческое предложение|"
                          r"договор\w*|акт\w*)\s*№\s*([\w./-]+)", head, re.I)
     date = None
-    m = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b", head)
+    m = re.search(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", head)
     if m:
         date = f"{int(m.group(1)):02d}.{int(m.group(2)):02d}.{m.group(3)}"
     else:

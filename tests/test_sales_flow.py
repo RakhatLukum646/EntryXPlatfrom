@@ -52,6 +52,8 @@ class SalesFlowTests(unittest.TestCase):
                                 date.today().isoformat() if f.get("type") == "date" else
                                 str(max(f.get("min", 0), 10)) if f.get("type") == "number" else "Тест")
         values.update(fields or {})
+        if screen == 'П7/5' and 'salesContractRegistry' not in (fields or {}):
+            values['salesContractRegistry'] = '1'
         if screen == 'П1/1':
             values.update(gisLink='https://2gis.kz/astana/geo/123456', salesContactName='Иван', salesContactPhone='+77000000000')
         if screen == 'П3/1':
@@ -172,6 +174,38 @@ class SalesFlowTests(unittest.TestCase):
             self.finish('П2/1', files=False)
         self.assertIsNotNone(self.row('П2/1'))
 
+    def test_customer_tz_comment_is_optional_but_apartment_render_is_required(self):
+        self.finish('П1/1', fields={'techDoors': 'Квартирные'})
+        with self.assertRaisesRegex(ValueError, 'рендер'):
+            self.finish('П2/1')
+        row = self.row('П2/1')
+        self.engine.answer(row[0], 0, fields={
+            'salesTzSource': 'От заказчика', 'doorsCount': '10', 'salesRequestedProductionDays': '10'},
+            files=[('tz.txt', 'Техническое задание заказчика'.encode(), 'sales_tz'),
+                   ('render.png', b'fixture', 'sales_render')],
+            files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
+        self.engine.on_task_done(row[0])
+        self.assertIsNotNone(self.row('П3/1'))
+
+    def test_own_tz_requires_requirements(self):
+        self.finish('П1/1')
+        with self.assertRaisesRegex(ValueError, 'Требования заказчика'):
+            self.finish('П2/1', fields={'salesTzSource': 'Составляю сам', 'salesBudget': '100000',
+                                        'salesDoorsChoice': 'Двери', 'salesReplacements': 'Без замен'})
+
+    def test_saved_step_draft_is_visible_after_reopening(self):
+        from types import SimpleNamespace
+        from appdata import card_of
+        row = self.row('П1/1')
+        self.store.set_draft(row[0], {'objectAddress': 'Астана, тестовая улица 1'})
+        reopened = Store(Path(self.tmp.name) / 'bridge.db')
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.draft(row[0])['objectAddress'], 'Астана, тестовая улица 1')
+        views = SimpleNamespace(engine=self.engine, crm=self.crm, pto=None)
+        card = card_of(views, step_of(row), self.crm.get('opportunities', 'sale'), row)
+        self.assertEqual(next(f['value'] for f in card['fields'] if f['key'] == 'objectAddress'),
+                         'Астана, тестовая улица 1')
+
     def test_contract_rejection_closes_old_approvals_and_starts_fresh_cycle(self):
         self.to_sign()
         self.finish('П7/1')
@@ -179,11 +213,26 @@ class SalesFlowTests(unittest.TestCase):
         old_ids = {self.row(s)[0] for s in ('П7/3', 'П7/4')}
         self.finish('П7/3', option=1, reason='Изменить срок оплаты')
         self.assertIsNotNone(self.row('П7/1'))
+        self.assertIsNone(self.crm.get('opportunities', 'sale').get('salesManagerReviewed'))
         self.assertTrue(all(self.crm.get('tasks', t)['status'] == 'DONE' for t in old_ids))
         self.assertIsNone(self.row('П7/5'))
         self.finish('П7/1')
         self.assertTrue(all(self.row(s) is not None for s in ('П7/2', 'П7/3', 'П7/4')))
         self.assertTrue(all(self.row(s)[0] not in old_ids for s in ('П7/3', 'П7/4')))
+
+    def test_offer_date_and_contract_number_are_checked_against_files(self):
+        self.to_compare(); self.finish('П4/1')
+        row = self.row('П5/1')
+        amount = self.book.version('sale')['contract']
+        with self.assertRaisesRegex(ValueError, 'В файле дата КП'):
+            self.engine.answer(row[0], 0, fields={'salesOfferDate': '2026-12-15'},
+                files=[('offer.txt', f'Коммерческое предложение от 14.12.2026. Итого {amount}'.encode(), 'sales_offer')],
+                files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
+        self.finish('П5/1'); self.finish('П6/1'); self.finish('П7/1')
+        for key in ('П7/2', 'П7/3', 'П7/4'):
+            self.finish(key)
+        with self.assertRaisesRegex(ValueError, 'В файле номер договора 1'):
+            self.finish('П7/5', fields={'salesContractRegistry': 'Т-99/2026'})
 
     def test_contact_keeps_task_and_reschedules_both_crm_and_store(self):
         self.to_sign()

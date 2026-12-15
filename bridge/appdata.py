@@ -188,6 +188,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     opts = options_of(step)
     docs = []
     reviewer = views.engine.document_reviewer
+    current_task = views.crm.get('tasks', row[0]) or {}
+    current_body = ((current_task.get('bodyV2') or {}).get('markdown') or '')
+    returned = re.search(r'\*\*Возврат задачи — (.*?)\. Причина:\*\* ([^\n]+)', current_body)
     for kind in step.get("docs") or []:
         if kind in ('sales_factory_quotes', 'sales_render', 'sales_design'):
             docs.extend(map(doc_out, store.docs(deal.get('id') or row[1], kind)))
@@ -207,6 +210,25 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     whole = trucks.view(deal, step)  # задача фуры: машина, водитель и груз — из фуры
     suggested = views.engine.suggested(step, whole)
     shown = {**whole, **suggested}  # в справке карточки — и то, что бот подставил
+    sales_book = __import__('sales_book').book_of(views.engine) if step.get('sales_workspace') else None
+    offer_history = []
+    approvals = []
+    if sales_book and step.get('id') in ('П6/1', 'П7/5'):
+        documents = {d['id']: d for d in store.docs(row[1])}
+        versions = {v['id']: v for v in sales_book.records(row[1], 'calculation')}
+        for offer in sales_book.records(row[1], 'offer'):
+            version = versions.get(offer.get('version'), {})
+            offer_history.append({
+                'version': version.get('number'), 'at': offer['at'], 'amount': money(offer.get('total')),
+                'docs': [doc_out(documents[key]) for key in offer.get('documents', []) if key in documents],
+            })
+    if sales_book and step.get('id') == 'П7/5':
+        approvals = [
+            {'person': task_person(views.engine, a['task_id'], a['role']), 'at': a['at'],
+             'step': a['step'].get('id'), 'decision': a['label']}
+            for a in store.answers(row[1], ['madina', 'zhenya', 'samal'])
+            if a['step'].get('id') in ('П7/2', 'П7/3', 'П7/4')
+        ]
     if "{managerName" in (step.get("ask") or ""):
         shown["managerName"] = task_person(views.engine, row[0], row[4])
     mode, positions = step.get("positions"), []
@@ -223,6 +245,10 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         # Задачу заявки на логистику закрывают формой: машина, точки погрузки, порядок разгрузки.
         "request_form": views.engine.requests.uses_form(row[0]),
         "sales_workspace": bool(step.get('sales_workspace')),
+        "step_id": step.get('id'),
+        "sales_offers": offer_history,
+        "sales_approvals": approvals,
+        "return_note": {'person': returned.group(1), 'reason': returned.group(2)} if returned else None,
         "service": card_service(views.pto, row[0], step, deal),
         "head": step.get("head") or f"Шаг {row[5]}",
         "title": step["title"],
@@ -244,7 +270,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "positions": {"mode": {"hardware": "fact", "hardware_list": "list"}.get(mode, mode), "rows": positions,
                       **({"source": source} if source == "hardware" else {})}
         if mode in ("mark", "list", "fact", "hardware", "hardware_list") else None,
-        "attach": [{"kind": k, "label": DOC_TYPES.get(k, k)} for k in step.get("optional_docs") or []],
+        "attach": [{"kind": k, "label": DOC_TYPES.get(k, k),
+                    "required": step.get('id') == 'П2/1' and k == 'sales_render' and whole.get('techDoors') is False}
+                   for k in step.get("optional_docs") or []],
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],
         # Справка в карточке («Заказ · 120 дверей», «Оплатить до»): строка без данных в сделке не показывается.
@@ -253,7 +281,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
            if (v := fill(i["value"], shown))] + pto_info(views.pto, step, deal.get("id") or row[1])
         + (unload_summary(store, row[1], shown) if step.get("summary") == "unload" else [])
         + (loaders_before(row[1], views.crm.list("opportunities")) if step.get("loaders_history") else [])
-        + (__import__('sales_book').book_of(views.engine).info(row[1], row[4]) if step.get('sales_workspace') else []),
+        + ([i for i in sales_book.info(row[1], row[4])
+            if i['label'] not in {x['label'] for x in step.get('info') or []}] if sales_book else []),
         "mail": mail_preview(store, step, whole, row),
         # Готовый текст, который человек копирует и отправляет сам (водителю).
         # Письмо заводу с порядком погрузки собирается из состава фуры.
