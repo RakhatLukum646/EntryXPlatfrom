@@ -436,13 +436,13 @@ function ptoHTML(t, wait) {
   if (s.direct && !run) return '<span class="hint">СмартПТО начнёт сверку автоматически, когда в сделке будут обе спецификации.</span>';
   if (s.auto) { // «Да, перевести» сам запускает ПТО: кнопки нет, только ход перевода и файл
     let a = busy ? '<span class="hint">ПТО переводит спецификацию в Гладиум. Обычно несколько минут: задача закроется сама.</span>' : "";
-    if (run && run.status === "done" && run.files.length) a += `<div class="doc-list">${run.files.map(docLink).join("")}</div>`;
+    if (run && run.status === "done" && run.files.length) a += `<div class="doc-list">${run.files.map(d => docLink({...d, pto:true})).join("")}</div>`;
     if (run && run.status === "failed") a += `<span class="hint bad">ПТО: ${esc(run.error)}. Нажмите «Да, перевести» ещё раз.</span>`;
     return a;
   }
   let h = `<div class="btns"><button class="btn" data-pto="${t.id}"${busy || wait ? " disabled" : ""}>${s.direct ? "Повторить сверку" : busy ? "ПТО обрабатывает…" : run && s.kind === "specification" ? "Сравнить новую версию КП" : run ? "Запустить ПТО ещё раз" : esc(s.label)}</button></div>`;
   if (run && run.status === "done" && run.note) h += `<span class="hint">СмартПТО ${esc(run.note)}.</span>`;
-  if (run && run.status === "done" && run.files.length) h += `<div class="doc-list">${run.files.map(docLink).join("")}</div>`;
+  if (run && run.status === "done" && run.files.length) h += `<div class="doc-list">${run.files.map(d => docLink({...d, pto:true})).join("")}</div>`;
   if (run && run.status === "failed") h += `<span class="hint bad">ПТО: ${esc(run.error)}</span>`;
   if (run && run.link) h += `<span class="hint"><a href="${esc(run.link)}" target="_blank" rel="noopener">Открыть проверку в СмартПТО</a></span>`;
   if (s.direct) return h;
@@ -477,7 +477,7 @@ function clickPto(t) {
 }
 
 /* ---------- карточка нового вида (как в прототипе): шапка шага, чек-лист, поля, файлы, подписи ---------- */
-const docLink = d => `<a class="doc-chip" href="/files/${esc(d.id)}" target="_blank" rel="noopener">${ic("doc", 16)}<span class="doc-n">${esc(d.name)}</span><span class="doc-s">${esc(fsize(d.size))}</span></a>`;
+const docLink = d => `<a class="doc-chip" href="/files/${esc(d.id)}" ${d.pto ? 'download' : 'target="_blank" rel="noopener"'}>${ic("doc", 16)}<span class="doc-n">${esc(d.name)}</span><span class="doc-s">${esc(fsize(d.size))}</span></a>`;
 const readB64 = f => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok({name: f.name, data: String(r.result).split(",")[1] || ""}); r.onerror = () => bad(new Error("не прочитал файл " + f.name)); r.readAsDataURL(f); });
 const checked = t => t.checks.filter((c, i) => S.draft[`ck:${t.id}:${i}`]);
 // Чипы подписантов как в прототипе: подписал — голубой с галочкой, ждём — пунктир.

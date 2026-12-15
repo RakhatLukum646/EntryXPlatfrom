@@ -1188,6 +1188,10 @@ def file_api(doc_id: str, request: Request) -> FileResponse:
         installation_access(request, engine, doc['deal_id'])
         return FileResponse(path, filename=doc["name"], media_type="application/octet-stream",
                             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+    if doc['kind'] == 'pto_result' and path.suffix.lower() == '.xlsx':
+        return FileResponse(path, filename=doc['name'], content_disposition_type='attachment',
+                            media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                            headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
     return FileResponse(path, filename=doc["name"], content_disposition_type="inline")
 
 
