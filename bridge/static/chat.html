@@ -1347,6 +1347,12 @@ document.addEventListener("change", e => {
     if (e.target.type === "date") showDateWarn(e.target);
     const [kind, tid] = (e.target.dataset && e.target.dataset.k || "").split(":");
     if (kind === 'fld') { S.draft[e.target.dataset.k] = e.target.value; scheduleTaskDraft(tid); }
+    if (kind === "fld" && e.target.dataset.k.endsWith(":factoryReadyDate") && e.target.value &&
+        S.err[tid] === "Укажите дату готовности по счёту завода.") {
+      delete S.err[tid];
+      renderPhone();
+      return;
+    }
     const task = kind === "fld" && (S.me ? S.me.tasks : []).find(x => x.id === tid);
     if (task && e.target.dataset.k === `fld:${tid}:salesTzSource`) {
       const field = task.fields.find(x => x.key === 'salesRequirements');
