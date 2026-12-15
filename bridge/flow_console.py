@@ -52,7 +52,7 @@ def demo_deal(key,day):
     future=lambda days:str(day+timedelta(days=days))
     return {'id':key,'name':name,'stage':stage,'factory':'Тестовый завод','doorsCount':'100','customerCompany':'Тестовый заказчик',
             'ourCompany':'Entryx','objectAddress':'Тестовый адрес','needCustomerAdvance':True,'customerAdvancePaid':False,'needFactoryAdvance':True,
-            'productionDue':future(22),'readyDate':future(22),'borderDate':future(27),'paymentDue':future(45),'contractPaymentDue':future(45),'paymentDays':'15',
+            'factoryReadyDate':future(22),'productionDue':future(22),'readyDate':future(22),'borderDate':future(27),'paymentDue':future(45),'contractPaymentDue':future(45),'paymentDays':'15',
             'orderNumber':'TEST-1000','ourContractNumber':'TEST-1','customerAdvanceSum':'100000','factoryAdvanceDue':future(3),
             'biGroup':False,'techDoors':False,'moneyReady':False}
 

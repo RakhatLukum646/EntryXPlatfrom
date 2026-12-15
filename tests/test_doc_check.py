@@ -137,7 +137,7 @@ class DocCheckTests(unittest.TestCase):
                 "Итого: 12 000 000\nАванс 30%: 3 600 000 тенге\nГотовность: 12.12.2026")
         res = check(text, {}, "invoice", "factory_bill")
         self.assertEqual(res["prefill"], {"factoryBillSum": "12000000", "factoryAdvanceSum": "3600000",
-                                          "orderNumber": "5500", "factoryReadyDate": "2026-12-12"})
+                                          "invoiceNumber": "5500", "orderNumber": "5500", "factoryReadyDate": "2026-12-12"})
         self.assertNotIn("от 12.12.2026", res["message"])  # срок готовности — не дата счёта
         self.assertEqual(check(text, {}, "invoice", "factory_invoice")["prefill"]["factoryAdvanceSum"], "3600000")
         self.assertEqual(check(text, {}, "invoice", "customer_invoice")["prefill"], {"customerAdvanceSum": "3600000"})
