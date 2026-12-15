@@ -563,8 +563,8 @@ def me(views: ChatViews, agent: str) -> dict:
             # Файлы, загруженные не ответом на карточку нового вида (чат, «+», старые карточки).
             # Результаты ПТО тоже здесь: они остаются под рукой и после того, как задача закрыта.
             "uploads": [{**doc_out(d), "at": d["at"], "task_id": d["task_id"], "task": task_name(views, d["task_id"]),
-                         "pto": d["id"] in from_pto}
-                        for from_pto in [views.pto.result_ids(deal["id"]) if views.pto else set()]
+                         "pto": d["id"] in from_pto, "pto_note": from_pto.get(d["id"], "")}
+                        for from_pto in [views.pto.report_notes(deal["id"]) if views.pto else {}]
                         for d in views.engine.store.docs(deal["id"]) if d["kind"] == "other" or d["id"] in from_pto],
         })
     projects.sort(key=lambda p: p["name"])

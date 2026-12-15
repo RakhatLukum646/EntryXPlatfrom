@@ -1,0 +1,8 @@
+# Apply as the second Compose file in the PTO project.
+services:
+  specflow-api:
+    networks: [default, comparison]
+networks:
+  comparison:
+    external: true
+    name: ${SPECFLOW_NETWORK:-entryx-comparison}

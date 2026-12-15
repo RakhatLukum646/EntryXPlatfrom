@@ -437,7 +437,7 @@ class Store:
         if kind:
             q, args = q + " and kind=?", args + [kind]
         return [dict(zip(("id", "task_id", "kind", "name", "size", "at", "role"), r))
-                for r in self.db.execute(q + " order by at", args)]
+                for r in self.db.execute(q + " order by at, rowid", args)]
 
     def doc(self, doc_id: str) -> dict | None:
         r = self.db.execute("select id, deal_id, kind, name from doc where id=?", (doc_id,)).fetchone()

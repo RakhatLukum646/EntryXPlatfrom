@@ -251,6 +251,58 @@ class TargetFlowTests(unittest.TestCase):
         res = self.engine.answer(row[0], 0)
         self.assertEqual(res["reply"], "Формат СТР пока не подключен, попросите администратора его разработать. Следующий шаг: загрузить счёт и спецификацию завода — Юлия.")
 
+    def test_specflow_pair_and_report(self):
+        import httpx
+        from specflow_compare import Compare
+        from zipfile import ZipFile
+        folder = Path(self.temp.name) / "files"
+        pto = Pto(self.engine, None, folder, "http://app")
+        row = self.start("1/7", "SVERKA")
+        def save(kind, name):
+            self.engine.save_files("project1", "", kind, [(name, b"example")], "yulia", folder, "http://app")
+        save("spec", "customer.pdf")
+        ids = []
+        states = iter(["PROGRESS", "SUCCESS", "FAILURE"])
+        def handle(req):
+            path = req.url.path
+            if path.endswith("/compare"):
+                ids.append(req.headers["Idempotency-Key"])
+                self.assertIn(b'name="spec_file"; filename="customer.pdf"', req.content)
+                self.assertIn(b'name="kp_file"; filename="factory', req.content)
+                return httpx.Response(202, json={"task_id":ids[-1]})
+            if "/status/" in path:
+                return httpx.Response(200, json={"state":next(states)})
+            if "/result/" in path:
+                return httpx.Response(200, json={"summary":{"comparison_established":False,
+                    "coverage":{"mismatch_groups":2}}})
+            self.assertIn("/download/report/",path)
+            stream = io.BytesIO()
+            with ZipFile(stream,"w") as z:
+                z.writestr("xl/workbook.xml","<workbook/>")
+            return httpx.Response(200,content=stream.getvalue())
+        with httpx.Client(base_url="http://specflow-api:8000/api/v1/",transport=httpx.MockTransport(handle)) as client:
+            pto.compare = Compare(pto,client)
+            def tick():
+                pto.compare.lock.acquire()
+                pto.compare.work()
+                return pto.last(row[0])
+            self.assertIsNone(tick())
+            save("spec_final","factory.xlsx")
+            self.assertEqual(tick()["status"],"running")
+            self.assertEqual(tick()["status"],"running")
+            result = tick()
+            self.assertEqual(result["status"],"done")
+            self.assertIn("Нет подтверждённых",result["note"])
+            self.assertIn("расхождениями: 2",result["note"])
+            self.assertEqual(pto.report_notes("project1")[result["files"][0]["id"]],result["note"])
+            tick()
+            self.assertEqual(len(ids),1)
+            save("spec_final","factory2.pdf")
+            self.assertEqual(tick()["status"],"running")
+            self.assertEqual(tick()["status"],"failed")
+            self.assertEqual(len(set(ids)),2)
+            self.assertIn(row[0],self.store.open_task_ids())
+
     def test_sverka_compares_factory_spec_already_in_deal(self):
         files_dir = Path(self.temp.name) / "files"
         client = FakeLaunches()

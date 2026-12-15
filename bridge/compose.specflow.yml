@@ -1,0 +1,8 @@
+# Optional override for a bridge and SpecFlow on the same Docker host.
+services:
+  bridge:
+    networks: [default, comparison]
+networks:
+  comparison:
+    external: true
+    name: ${SPECFLOW_NETWORK:-entryx-comparison}

@@ -60,6 +60,10 @@
   .feedback-sheet [role=alert] { color: #ad3b27; font-size: 14px; line-height: 1.5; }
   .feedback-sheet .handle { width: 36px; height: 5px; background: var(--line); border-radius: 5px; margin: 0 auto 4px; }
   @media(max-width: 600px) { .feedback-sheet { margin: auto auto 0; width: 100%; max-height: calc(100dvh - 16px); border-radius: 24px 24px 0 0; } .feedback-sheet form { padding: 14px 20px max(20px, env(safe-area-inset-bottom)); } }
+.pto-progress{display:flex;align-items:center;gap:10px;color:var(--blue);font-size:14px;padding:12px;background:#eaf0fd;border-radius:12px}
+.pto-progress:before{content:"";width:16px;height:16px;border-radius:50%;border:2px solid #bdcef6;border-top-color:currentColor;animation:pto-spin .9s linear infinite}
+@keyframes pto-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.pto-progress:before{animation:none}}
 </style>
 <link rel="manifest" href="/entryx.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -427,6 +431,8 @@ $("file").addEventListener("change", e => addDocs(e.target.files));
 function ptoHTML(t, wait) {
   const s = t.service, link = s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">Открыть сервис ПТО</a>` : "";
   if (!s.ready) return link ? `<span class="hint">${link}</span>` : "";
+  if (busy && s.kind === "specification") return '<div class="pto-progress" role="status">СмартПТО сверяет спецификации…</div>';
+  if (s.direct && !run) return '<span class="hint">СмартПТО начнёт сверку автоматически, когда в сделке будут обе спецификации.</span>';
   const run = s.run, busy = S.sending["pto:" + t.id] || (run && run.status === "running");
   if (s.auto) { // «Да, перевести» сам запускает ПТО: кнопки нет, только ход перевода и файл
     let a = busy ? '<span class="hint">ПТО переводит спецификацию в Гладиум. Обычно несколько минут: задача закроется сама.</span>' : "";
@@ -434,11 +440,12 @@ function ptoHTML(t, wait) {
     if (run && run.status === "failed") a += `<span class="hint bad">ПТО: ${esc(run.error)}. Нажмите «Да, перевести» ещё раз.</span>`;
     return a;
   }
-  let h = `<div class="btns"><button class="btn" data-pto="${t.id}"${busy || wait ? " disabled" : ""}>${busy ? "ПТО обрабатывает…" : run && s.kind === "specification" ? "Сравнить новую версию КП" : run ? "Запустить ПТО ещё раз" : esc(s.label)}</button></div>`;
+  let h = `<div class="btns"><button class="btn" data-pto="${t.id}"${busy || wait ? " disabled" : ""}>${s.direct ? "Повторить сверку" : busy ? "ПТО обрабатывает…" : run && s.kind === "specification" ? "Сравнить новую версию КП" : run ? "Запустить ПТО ещё раз" : esc(s.label)}</button></div>`;
   if (run && run.status === "done" && run.note) h += `<span class="hint">СмартПТО ${esc(run.note)}.</span>`;
   if (run && run.status === "done" && run.files.length) h += `<div class="doc-list">${run.files.map(docLink).join("")}</div>`;
   if (run && run.status === "failed") h += `<span class="hint bad">ПТО: ${esc(run.error)}</span>`;
   if (run && run.link) h += `<span class="hint"><a href="${esc(run.link)}" target="_blank" rel="noopener">Открыть проверку в СмартПТО</a></span>`;
+  if (s.direct) return h;
   if (S.err["pto:" + t.id]) h += `<span class="hint bad">${esc(S.err["pto:" + t.id])}</span>`;
   const what = s.kind === "specification" ? (run && run.status === "done"
       ? "Пришла новая версия от завода — загрузите её кнопкой «Новая версия от завода» и сравните ещё раз."
@@ -462,7 +469,7 @@ async function runPto(t, files) {
 }
 function clickPto(t) {
   // Спецификация завода уже в сделке (шаг «Загрузить счёт и спецификацию завода») — берём её, файл не выбираем.
-  if (t.service.kind !== "specification" || t.docs.length > 1) { runPto(t); return; }
+  if (t.service.direct || t.service.kind !== "specification" || t.docs.length > 1) { runPto(t); return; }
   const f = document.createElement("input");
   f.type = "file"; f.accept = t.service.accept;
   f.addEventListener("change", () => { if (f.files.length) runPto(t, f.files); });
@@ -949,7 +956,7 @@ function pchatHTML() {
       const at = new Date(a.at).getTime(), next = k + 1 < log.length ? new Date(log[k + 1].at).getTime() : Infinity;
       return logHTML(a, stages.filter(s => s.at >= at - 1000 && s.at < Math.min(next, at + 15000)).map(s => s.text));
     })).concat((p.uploads || []).map(u => ({at: new Date(u.at).getTime(),
-      html: u.pto ? `<div class="m"><div class="doc-list"><span class="doc-t">Результат ПТО</span>${docLink(u)}</div></div>` : `<div class="m me"><div class="bub doc-bub">${u.task ? `<span class="doc-t">К задаче: ${esc(u.task)}</span>` : ""}${docLink(u)}<span class="doc-t">сохранён в сделке</span></div></div>`}))).concat(steps, talk).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
+      html: u.pto ? `<div class="m"><div class="doc-list"><span class="doc-t">СмартПТО · Результат</span>${u.pto_note ? `<div>${esc(u.pto_note)}</div>` : ""}${docLink(u)}</div></div>` : `<div class="m me"><div class="bub doc-bub">${u.task ? `<span class="doc-t">К задаче: ${esc(u.task)}</span>` : ""}${docLink(u)}<span class="doc-t">сохранён в сделке</span></div></div>`}))).concat(steps, talk).sort((a, b) => a.at - b.at || (a.ev || 0) - (b.ev || 0)); // в ту же секунду: сначала ответ, потом что он вызвал
     let prev = null;
     for (const it of items) {
       if (it.at && (prev === null || ddiff(it.at, prev) !== 0)) chat += `<div class="sep">${esc(relDay(it.at, now))}, ${hm(it.at)}</div>`;

@@ -4,7 +4,8 @@
 v2 — КП завода (ПТО сравнивает с v1), v3… — новые версии от завода после замечаний (сравнение с предыдущей).
 «Спецификации сходятся» утверждает последнюю версию в ПТО (approve_final).
 
-Сам по себе ничего не отправляет: файлы уходят в ПТО только когда человек нажал кнопку.
+При заданном SPECFLOW_API_KEY шаг 1/7 автоматически сравнивает исходники через SpecFlow.
+Без ключа работает прежний ручной запуск.
 Настройки (bridge/.env): PTO_API (…/api), PTO_LOGIN, PTO_PASSWORD; PTO_HOST — если ПТО ждёт другой Host.
 Без них в карточке остаётся только ссылка на сервис.
 """
@@ -20,6 +21,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from specflow_compare import Compare
 
 from engine import PROCESS, STAGES, STEP_CATALOG, Engine, Pending, options_of, step_of
 
@@ -126,6 +128,7 @@ def summary_text(summary) -> str:
 class Pto:
     def __init__(self, engine: Engine, client: Client | None, files_dir: Path, public_url: str) -> None:
         self.engine, self.client, self.files_dir, self.public_url = engine, client, files_dir, public_url
+        self.compare = Compare.configured(self)
         self._starting = threading.Lock()  # два нажатия одновременно (две вкладки) не должны дать два прогона
         self.on_auto = None  # (task_id, idx) → закрыть задачу, когда авто-перевод готов (подключает app.py)
         engine.before_apply = self.before_answer
@@ -135,7 +138,7 @@ class Pto:
                 "create table if not exists pto_run(id text primary key, task_id text, deal_id text, role text,"
                 " status text, error text, docs text, at text)")
             have = {r[1] for r in store.db.execute("pragma table_info(pto_run)")}
-            for col in ("launch", "version", "kind", "note"):
+            for col in ("launch", "version", "kind", "note", "pair", "remote_id"):
                 if col not in have:
                     store.db.execute(f"alter table pto_run add column {col} text")
             # Запуск СмартПТО, который ведёт спецификацию сделки.
@@ -161,6 +164,11 @@ class Pto:
         return {"id": row[0], "status": row[1], "error": row[2], "files": json.loads(row[3] or "[]"),
                 "note": row[5] or "", "link": launch_link(row[4])}
 
+    def report_notes(self, deal_id):
+        rows = self.engine.store.db.execute(
+            "SELECT docs,note FROM pto_run WHERE deal_id=? AND status='done'", (deal_id,))
+        return {doc['id']: note or '' for docs,note in rows for doc in json.loads(docs or '[]')}
+
     def result_ids(self, deal_id: str) -> set[str]:
         return {d["id"] for (docs,) in self.engine.store.db.execute(
             "select docs from pto_run where deal_id=? and status='done'", (deal_id,)) for d in json.loads(docs or "[]")}
@@ -174,7 +182,7 @@ class Pto:
         if not 0 <= idx < len(options):
             return
         opt = options[idx]
-        if opt.get("pto_approve"):
+        if opt.get("pto_approve") and not self.compare:
             self._approve(row)
         if not opt.get("use_pto"):
             return
@@ -219,6 +227,13 @@ class Pto:
 
     # --- кнопка «…в ПТО» --------------------------------------------------------
     def start(self, task_id: str, files: list[tuple[str, bytes]]) -> None:
+        if self.compare:
+            row = self.engine.store.task_row(task_id)
+            if row and (step_of(row) or {}).get("id") == "1/7":
+                if files:
+                    raise ValueError("Сохраните документ кнопкой «Новая версия от завода».")
+                self.compare.queue(row, manual=True)
+                return
         with self._starting:
             self._start(task_id, files)
 
@@ -313,11 +328,13 @@ class Pto:
     # --- опрос -----------------------------------------------------------------
     def poll(self) -> None:
         """Забрать готовые результаты: файлы кладутся в сделку и показываются в карточке."""
+        if self.compare:
+            self.compare.poll()
         if not self.client:
             return
         store = self.engine.store
         for run_id, deal_id, role, launch_id, version, kind in store.db.execute(
-                "select id, deal_id, role, launch, version, kind from pto_run where status='running'").fetchall():
+                "select id, deal_id, role, launch, version, kind from pto_run where status='running' and coalesce(kind,'')!='compare'").fetchall():
             if not launch_id:
                 self._finish(run_id, "failed", "Обработка старого вида: запустите ПТО ещё раз.")
                 continue
@@ -411,6 +428,7 @@ def card_service(pto: Pto | None, task_id: str, step: dict, deal: dict | None = 
     service = (STEP_CATALOG.get(step.get("id")) or step).get("pto")
     if not service or (service.get("when") and not (deal or {}).get(service["when"])):
         return None  # например, перевод в Гладиум — только для технических дверей
-    ready = bool(pto and pto.client)
+    direct = bool(pto and getattr(pto, "compare", None) and service["kind"] == "specification")
+    ready = direct or bool(pto and pto.client)
     return {"label": service["label"], "kind": service["kind"], "url": PROCESS.get("pto_url") or "", "auto": bool(service.get("auto")),
-            "ready": ready, "accept": ",".join(ALLOWED[service["kind"]]), "run": pto.last(task_id) if ready else None}
+            "ready": ready, "direct": direct, "accept": ",".join(ALLOWED[service["kind"]]), "run": pto.last(task_id) if ready else None}
