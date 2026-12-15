@@ -70,6 +70,32 @@ class OtherRolesAreClosed(Base):
             app.engine.store.add_task(task_id, deal_id, "SALES_NEW", 0, {"role": "manager", "card": "C"})
             app.auth.accounts.assign(task_id, deal_id, "manager", login, "test")
 
+    def test_scoped_analytics_reader(self):
+        keys='/api/analytics-reader/key'
+        path='/api/analytics-reader/summary'
+        owner=self.client(ADMIN)
+        viewer=self.client()
+        self.assertEqual(viewer.get(path).status_code,401)
+        self.assertEqual(owner.get(path).status_code,401)
+        self.assertEqual(self.client(MANAGER).post(keys).status_code,403)
+        token=owner.post(keys).json()['token']
+        viewer.headers.update({'Authorization':'Bearer '+token})
+        with patch.dict(DEALS['deal-a'], name='ДЕМО ЖК-2'):
+            for scope,count in [('unmarked',1),('marked',1),('all',2)]:
+                r=viewer.get(path,params={'scope':scope})
+                self.assertEqual(r.status_code,200,r.text[:140])
+                self.assertEqual(r.json()['included'],count)
+                self.assertNotIn('deal-a',r.text)
+                self.assertNotIn('deal-b',r.text)
+                self.assertNotIn(MANAGER,r.text)
+                self.assertNotIn('ДЕМО ЖК',r.text)
+        self.assertEqual(viewer.get(path+'?days=0').status_code,422)
+        self.assertEqual(viewer.get('/api/tracker').status_code,401)
+        self.assertEqual(viewer.post('/api/analytics/facts',json={}).status_code,401)
+        self.assertEqual(viewer.post(keys).status_code,401)
+        self.assertEqual(owner.delete(keys).status_code,200)
+        self.assertEqual(viewer.get(path).status_code,401)
+
     def test_without_login_nothing_opens(self):
         client = TestClient(app.app, headers=OUTSIDE)
         for path in ("/api/me?agent=manager", "/api/tracker", "/api/admin/staff", "/context?agent=manager"):

@@ -115,12 +115,17 @@ engine.accounts = auth.accounts
 from core_context import identity as core_identity, can_see_task, can_see_deal
 from staff import configure_staff
 assign_staff_tasks = configure_staff(app,auth,engine,crm,PROCESS)
+from analytics_reader import configure_reader, PATH as ANALYTICS_READER_PATH
+configure_reader(app,engine,crm,auth)
 
 
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     """Вход — в самом приложении (/login), а не Basic Auth в nginx. Внутренние адреса — только изнутри сервера."""
     path = request.url.path
+    # This exact read-only endpoint validates its own scoped credential.
+    if request.method=='GET' and path==ANALYTICS_READER_PATH:
+        return await call_next(request)
     if path in PUBLIC:
         return await call_next(request)
     if path in INTERNAL and auth.internal(request.client.host if request.client else None, request.headers):
