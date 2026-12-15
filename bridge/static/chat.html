@@ -431,9 +431,9 @@ $("file").addEventListener("change", e => addDocs(e.target.files));
 function ptoHTML(t, wait) {
   const s = t.service, link = s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">Открыть сервис ПТО</a>` : "";
   if (!s.ready) return link ? `<span class="hint">${link}</span>` : "";
+  const run = s.run, busy = S.sending["pto:" + t.id] || (run && run.status === "running");
   if (busy && s.kind === "specification") return '<div class="pto-progress" role="status">СмартПТО сверяет спецификации…</div>';
   if (s.direct && !run) return '<span class="hint">СмартПТО начнёт сверку автоматически, когда в сделке будут обе спецификации.</span>';
-  const run = s.run, busy = S.sending["pto:" + t.id] || (run && run.status === "running");
   if (s.auto) { // «Да, перевести» сам запускает ПТО: кнопки нет, только ход перевода и файл
     let a = busy ? '<span class="hint">ПТО переводит спецификацию в Гладиум. Обычно несколько минут: задача закроется сама.</span>' : "";
     if (run && run.status === "done" && run.files.length) a += `<div class="doc-list">${run.files.map(docLink).join("")}</div>`;
