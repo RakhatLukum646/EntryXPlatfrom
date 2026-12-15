@@ -15,7 +15,7 @@ input,select,button{font:inherit;width:100%;min-width:0;padding:12px;border-radi
 textarea,fieldset{width:100%;min-width:0;border:1px solid #dadce0;border-radius:12px;margin:8px 0;padding:10px;font:inherit}button{text-align:center}.counts,.tick,.steps{display:flex;gap:8px;justify-content:space-between;align-items:center;margin:10px 0}.tick{justify-content:flex-start;color:#16181d;font-size:14px}.tick input{flex:none;width:20px;height:20px;accent-color:#2457d6}.steps{gap:4px}.steps i{flex:1;border-radius:5px;height:6px;background:#eee}.steps .past{background:#2457d6}.door{border-bottom:1px solid #eee}select{font-size:15px}#nav{margin-top:14px}#msg:not(:empty){box-shadow:0 2px 10px #0001}
 </style>
 <main><header><a id="back" href="/app">‹ Entryx AI</a><h1>Монтаж</h1><div id="intro"></div></header>
-<div role="status" id="msg"></div><div id="view"></div></main>
+<div role="status" id="msg"></div><div id="notices" aria-live="polite"></div><div id="view"></div></main>
 <script>
 const $=id=>document.getElementById(id)
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -110,9 +110,10 @@ function field(k,op){
  if(flow.checks.includes(k))return check(k,l,!flow.optional.includes(k))
  if(k==='ticket')return '<label>Задача<select required name="ticket">'+Object.entries(s.tickets).filter(([i,t])=>t.next===op).map(([i,t])=>option(i,'№ '+i+' · '+(t.door||t.item)+' · '+(t.day||t.need))).join('')+'</select></label>'
  if(k==='door'||k==='reply')return '<label>'+esc(l||'Ответ завода')+'<select required name="'+k+'">'+(k==='door'?s.doors:flow.replies).map(v=>option(v,v)).join('')+'</select></label>'
+ if(k==='product')return '<label>Изделия<select name="product"><option>Двери</option><option>Замки</option><option>Двери и замки</option></select></label>'
  if(k==='doors')return '<label>'+esc(l)+'<textarea required rows="5" name="doors">'+esc(s.doors.join('\n'))+'</textarea></label>'
  const type=flow.numbers.includes(k)?'number':['day','need','due'].includes(k)?'date':'text'
- const val=k==='day'?(op==='daily'?s.pending:flow.today):k==='crew'?s.crew:k==='hardware'?s.hardware:k==='factory'?record.project.factory:k==='contract'?record.project.contract:''
+ const val=k==='day'?(op==='daily'?s.pending:flow.today):k==='crew'?s.crew:k==='hardware'?s.hardware:k==='builder'?record.project.builder:k==='address'?record.project.address:k==='factory'?record.project.factory:k==='contract'?record.project.contract:''
  return '<label>'+esc(l)+'<input name="'+k+'" type="'+type+'" value="'+esc(val)+'" '+(k==='reason'?'':'required')+'></label>'
 }
 function active(op,s,p){
@@ -197,10 +198,12 @@ function snapshot(){
 }
 async function load(keep=false){
  const draft=keep?snapshot():{}
- if(!id){list(await api(url));return}
+ $('notices').innerHTML=''
+ if(!id){list(await api(url));await showNotices();return}
  ;[record,flow]=await Promise.all([api(url),api(url+'/flow')])
  dossier(record)
  render()
+ await showNotices()
  for(const el of document.querySelectorAll('form[data-op] input,form[data-op] select,form[data-op] textarea')){
  const value=draft[el.form.dataset.op+el.name]
  if(value!==undefined){if(el.type==='checkbox')el.checked=value;else el.value=value}
@@ -208,6 +211,56 @@ async function load(keep=false){
  if(!keep)scrollTo(0,0)
 }
 function openView(){status('Загрузка…');load().then(()=>status('')).catch(e=>status(e.message,true))}
+function messages(items,history=false){
+ if(!items.length)return ''
+ return block(history?'Уведомления бота':'Новые уведомления · '+items.length,items.map(m=>
+ '<div class="entry"><small>'+esc(m.at.slice(0,16).replace('T',' '))+' · '+esc(m.name||m.roles.map(k=>flow?.roles[k]||(k==='service-lead'?'Руководитель сервиса':k)).join(', '))+'</small>'+
+ '<a href="'+esc(m.training?'#'+m.screen:m.href)+'">'+esc(m.text)+'</a>'+
+ (!m.active?'<small>Закрыто</small>':m.seen?'<small>Прочитано</small>':'<button data-seen="'+esc(m.code)+'" data-deal="'+esc(m.deal)+'">Прочитано</button>')+'</div>').join(''))
+}
+document.addEventListener('click',async e=>{
+ const button=e.target.closest('[data-seen]')
+ if(!button)return
+ try{
+  await api('/api/installation/'+encodeURIComponent(button.dataset.deal)+'/seen?code='+encodeURIComponent(button.dataset.seen),'{}')
+  button.outerHTML='<small>Прочитано</small>'
+ }catch(err){status(err.message,true)}
+})
+async function showNotices(){
+ if(!id){
+  const data=await api('/api/installation-notices')
+  $('notices').innerHTML=messages(data.items)
+  return
+ }
+ if(page===18)$('notices').innerHTML=messages(flow.notices,true)
+ else $('notices').innerHTML=messages(flow.notices.filter(m=>m.active&&!m.seen&&!m.training&&m.screen===page))
+ if(page===17&&flow.state.handover){
+  const delivered=flow.delivery
+  let info=delivered?'Сервис подтвердил передачу · актов '+delivered.documents.length:'Передача в сервис ожидает подтверждения. Повтор автоматический.'
+  if(delivered&&record.project.demo&&flow.admin){
+   const obj=await api(url+'/training-service')
+   info='<b>Учебный сервис · С1</b><p>'+esc(obj.name)+' · '+esc(obj.warranty_start)+' — '+esc(obj.warranty_end)+'</p><p>'+esc(obj.factory)+' · '+esc(obj.brigade)+'</p><p>Срок сервиса · '+obj.sla_days+' дн. · удержание '+esc(obj.retention_amount)+' ₸</p>'+obj.documents.map(d=>'<p><a href="'+url+'/training-service?doc='+encodeURIComponent(d.id)+'">'+esc(d.name.split('_').slice(3).join('_'))+'</a></p>').join('')
+  }else if(delivered&&flow.admin)info+=' · <a href="/service-install/'+encodeURIComponent(id)+'?agent=service-lead">Открыть в сервисе</a>'
+  $('notices').insertAdjacentHTML('beforeend',block('Передача гарантии',info))
+ }
+ if(page===18&&flow.admin&&record.project.demo){
+  const d=await api(url+'/training-reminders')
+  $('notices').insertAdjacentHTML('afterbegin','<details><summary>Учебная проверка просрочек</summary><small>Расчёт на будущие даты. Сотрудникам ничего не отправлено.</small>'+d.items.map(m=>'<p>'+esc(m.at.slice(0,10))+' · '+esc(flow.roles[m.role])+' · '+esc(m.text)+'</p>').join('')+'</details>')
+ }
+}
 window.onhashchange=openView
+setInterval(async()=>{
+ if(document.hidden)return
+ try{
+  if(!id)await showNotices()
+  else{
+   const data=await api(url+'/flow')
+   if(data.state.version!==flow.state.version){status('Карточка изменилась. Обновите страницу перед сохранением.',true);return}
+   flow.notices=data.notices
+   flow.delivery=data.delivery
+   await showNotices()
+  }
+ }catch{}
+},45000)
 openView()
 </script></html>

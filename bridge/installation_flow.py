@@ -40,15 +40,16 @@ OPS = {
  'commission':(11,'montazh','Подтвердить вскрытие','ticket participants signed','commission'),
  'lift':(12,'montazh','Подтвердить подъём','lifted',''),
  'submit':(13,'pto','Передать менеджеру','ks2','hidden scheme'),
- 'terms':(14,'manager','Передать Александру','amount paid years rate due sla factory crew contract','avr'),
+ 'terms':(14,'manager','Передать Александру','amount paid years rate due sla factory crew contract builder address product','avr'),
  'sign':(15,'montazh','Передать на проверку','signed','three'),
  'finish':(16,'pto','Сдать и передать в сервис','day review',''),
- 'service':(17,'rukovoditel','Подтвердить приём в сервис','checked zip',''),
+ 'service':(17,'','Подтвердить приём в сервис','checked zip',''),
  'stop':(2,'rukovoditel','Приостановить монтаж','comment',''),
  'resume':(2,'rukovoditel','Возобновить монтаж','comment',''),
  'training':(2,'','Подтвердить учебные условия старта','ready',''),
 }
 FIELD = {
+ 'builder':'Заказчик','address':'Адрес объекта','product':'Изделия',
  'doors':'Список дверей ПТО, по одной в строке','hardware':'Фурнитура по ведомости, шт.',
  'crew':'Бригада','checked':'Документы проверены','advance':'Подтверждена предоплата 30%',
  'register':'СМР в реестре','ready':'Стройготовность и условия выхода подтверждены',
@@ -107,6 +108,9 @@ def change(s, op, raw, d, files, today, training):
     _, _, _, fields, attachments = OPS[op]
     x = {k:raw.get(k) for k in fields.split()}
     for k,v in x.items():
+        if k in ('builder','address','product') and not v and training:
+            x[k]={'builder':'Учебный заказчик','address':'Учебный адрес','product':'Двери'}[k]
+            continue
         if k in CHECKS:
             require(isinstance(v,bool) and (v or k in BOOL_OPT),FIELD[k])
         elif k in NUM:
@@ -253,6 +257,11 @@ def configure_flow(app, engine, crm, project, service, root):
         if row: return json.loads(row[0])
         return dict(version=0,doors=[],done=[],days={},tickets={},used=[])
 
+    from installation_followup import Followup
+    monitor=Followup(store,service,root)
+    monitor.connect(app,engine,crm,project,read)
+    engine.installation_followup=monitor
+
     def terms_for_service(key):
         with store.lock:
             saved=read(key)
@@ -288,7 +297,8 @@ def configure_flow(app, engine, crm, project, service, root):
         if request.state.agents==['foreman']:
             s={k:v for k,v in s.items() if k not in ('terms','bundle','service')}
             feed=[f for f in feed if f['action'] not in ('terms','finish','service')]
-        return dict(state=s,feed=feed,titles=TITLES,stages=STAGES,ops=forms,fields=FIELD,roles=AGENT,
+        return dict(state=s,feed=feed,notices=list(monitor.notices(request,deal_id)),
+                    delivery=monitor.result(deal_id),titles=TITLES,stages=STAGES,ops=forms,fields=FIELD,roles=AGENT,
                     checks=CHECKS,numbers=NUM,optional=BOOL_OPT,replies=REPLIES,prep=PRE,
                     missing=list(set(PRE)-kinds),today=str(datetime.now(TZ).date()),final=FINAL,
                     foreman=request.state.agents==['foreman'],admin=admin)
@@ -309,7 +319,24 @@ def configure_flow(app, engine, crm, project, service, root):
             s['demo']=demo(d)
             if s.get('training') and not demo(d):raise HTTPException(409,'Учебная сделка переименована')
             now=datetime.now(TZ)
+            if op=='service' and request.state.agents is not None:
+                raise HTTPException(403,'Принять объект может только руководитель сервиса')
+            if op=='service' and service is not None and not monitor.result(deal_id):
+                raise HTTPException(409,'Дождитесь подтверждения сервиса')
             x=change(s,op,body.data,d,docs,now.date(),demo(d))
+            if op=='terms':
+                for field in ('product','builder','address'):
+                    v=body.data.get(field)
+                    if v:
+                        require(isinstance(v,str) and len(v)<=(400 if field=='address' else 180),'Проверьте данные договора')
+                        x[field]=v.strip()
+                require(all(len(x[k])<=180 for k in ('crew','contract','factory')),'Сократите название до 180 символов')
+            if op=='finish' and service is not None:
+                from installation_warranty import warranty_object
+                try:
+                    warranty_object(d,s)
+                except ValueError:
+                    raise HTTPException(422,'Проверьте реквизиты договора, адрес и данные гарантии') from None
             if op=='finish' and not demo(d):
                 if d.get('serviceHandoverDate') and d['serviceHandoverDate'][:10]!=s['handover']:
                     raise HTTPException(409,'В CRM другая дата сдачи')
@@ -320,7 +347,27 @@ def configure_flow(app, engine, crm, project, service, root):
             with store.lock, db:
                 db.execute('INSERT INTO installation_state VALUES (?,?) ON CONFLICT(deal) DO UPDATE SET body=excluded.body',(deal_id,json.dumps(s)))
                 db.execute('INSERT INTO installation_log VALUES (?,?,?)',(deal_id,s['version'],json.dumps(entry)))
+                monitor.event(deal_id,s,entry)
+        if op=='finish' and service is not None:
+            monitor.tick([d],force=True)
         return dict(version=s['version'],stage=s.get('stage'))
+
+    @app.post('/service-install/{deal_id}/accept')
+    def accept_service(request:Request,deal_id:str,details:dict):
+        if getattr(request.state,'service_view',{}).get('role')!='lead':raise HTTPException(403)
+        with lock,store.lock,db:
+            s=read(deal_id)
+            if not monitor.result(deal_id) or s.get('demo'):raise HTTPException(409,'Передача не завершена')
+            now=datetime.now(TZ)
+            x=change(s,'service',details,{},[],now.date(),False)
+            s['version']+=1
+            entry=dict(at=now.isoformat(timespec='seconds'),actor=request.state.user,action='service',
+                       title=OPS['service'][2],screen=17,data=x,version=s['version'])
+            db.execute('UPDATE installation_state SET body=? WHERE deal=?',(json.dumps(s),deal_id))
+            db.execute('INSERT INTO installation_log VALUES (?,?,?)',(deal_id,s['version'],json.dumps(entry)))
+            monitor.event(deal_id,s,entry)
+            db.execute('INSERT OR IGNORE INTO install_seen VALUES(?,?,?)',(deal_id,'delivered',request.state.user))
+        return {'ok':True}
 
     @app.get('/service-install/{deal_id}')
     def warranty(request:Request,deal_id:str,doc:str=''):
@@ -339,6 +386,17 @@ def configure_flow(app, engine, crm, project, service, root):
         lines=['Договор '+t['contract'],'Завод · '+t['factory'],'Бригада · '+t['crew'],
                'Гарантия · '+s['handover']+' — '+s['end'],f"Срок сервиса · {t['sla']} дн.",
                f"Удержание · {t['amount']*t['rate']/100:,.2f} ₸ до {t['due']}"]
+        control='<p>Принято · '+escape(s['service']['zip'])+'</p>' if s.get('service') else '''<form>
+        <p><label><input type="checkbox" required> Акты и оговорки проверены</label></p>
+        <p><label>ЗИП и оговорки <input required maxlength="500" name="zip"></label></p>
+        <button>Принять на гарантию</button></form><p id="result"></p>
+        <script>document.querySelector('form').onsubmit=async e=>{
+          e.preventDefault()
+          const res=await fetch(location.pathname+'/accept?agent=service-lead',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({checked:true,zip:e.target.zip.value})})
+          if(res.ok)location.reload()
+          else document.getElementById('result').textContent='Проверьте статус передачи и заполнение формы'
+        }</script>'''
         return HTMLResponse('<meta charset=utf-8><meta name=viewport content="width=device-width"><main style="font:16px system-ui;margin:5%"><h2>Объект на гарантии · С1</h2>'+
-            ''.join('<p>'+escape(v)+'</p>' for v in lines)+''.join('<p><a href="?agent=service-lead&doc='+f['id']+'">'+escape(f['name'])+'</a></p>' for f in bundle if f)+'</main>',headers={'Cache-Control':'no-store'})
+            ''.join('<p>'+escape(v)+'</p>' for v in lines)+''.join('<p><a href="?agent=service-lead&doc='+f['id']+'">'+escape(f['name'])+'</a></p>' for f in bundle if f)+control+'</main>',headers={'Cache-Control':'no-store'})
     return summary

@@ -119,15 +119,16 @@
     const serviceTile = a.service ? tile('service','Сервис',serviceLead?'Все заявки, назначения, гарантии':'Выезды к жильцам, ремонт, фотоотчёты',serviceLead?(summary?summary.active+' активных':'Заявки сервиса'):(state.visits?visits.length+' выездов':'Мои выезды'),serviceLead?(summary?summary.new+' новых заявок':'Открыть заявки'):(visits.length?'План выездов на сегодня':'На сегодня выездов нет'),url('/service',a.service.key,'today'),wide && (serviceLead || !a.core)) : null;
     if (serviceLead) tiles.push(serviceTile);
     if (a.core) tiles.push(tile('funnel','Воронка','Сделки по ЖК: спецификация, договор, отгрузка, оплата',state.core?quantity(projects.length,['сделка','сделки','сделок']):'Сделки по ЖК',state.core?`${quantity(tasks.length,['дело','дела','дел'])} сегодня${hot?' · '+hot+' срочно':''}`:'Открыть свои задачи',url('/app',a.core.key,'today'),wide && !serviceLead));
-    if (a.install) tiles.push(tile('install','Монтаж','Монтаж дверей на объектах','','Объекты и документы','/installation',false));
+    if (a.install) tiles.push(tile('install','Монтаж','Монтаж дверей на объектах',state.installationAlerts?.length?'Новых · '+state.installationAlerts.length:'','Объекты и документы','/installation',false));
     if (serviceTile && !serviceLead) tiles.push(serviceTile);
     const mine = visible().filter(r => !terminal(r));
     tiles.push(tile('requests','Заявки','Аванс, счета, отпуск, компенсации',mine.length?mine.length+' в работе':'Личные заявки',waiting.length?'Ждёт вашего решения · '+waiting.length:'Аванс — на согласование',url(location.pathname,state.key,'requests'),false));
     const today = [
+      ...(state.installationAlerts||[]).map(m=>({kind:'install',label:'Монтаж',text:m.name+' · '+m.text,href:m.href})),
       ...waiting.map(r => ({kind:'requests',label:'Заявки',text:`${r.step === 2?'Выплата':'Аванс'}: ${r.authorName} · ${money(r.amount)}`,href:'#request/'+r.id})),
       ...visits.map(r => ({kind:'service',label:'Сервис',text:[r.service?.visit_at?new Date(r.service.visit_at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Almaty'}):'',r.complex?.name,r.service?.defect||r.problem].filter(Boolean).join(' · '),href:url('/service',a.service?.key,r.id)})),
       ...tasks.slice().sort((x,y)=>Number(y.hot)-Number(x.hot)).map(t => ({kind:'funnel',label:'Воронка',text:t.deal+' · '+t.title,href:url('/app',a.core?.key,'deal='+t.deal_id)}))
-    ].slice(0,3);
+    ].slice(0,Math.max(3,state.installationAlerts?.length||0));
     const now = new Date(), hour = now.getHours(), greeting = hour < 12?'Доброе утро':hour < 18?'Добрый день':'Добрый вечер';
     return `${header()}<main class="mobile-home"><div class="mobile-greeting"><p>${esc(now.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'}))}</p><h1>${greeting}, ${esc(name() || 'коллега')}</h1></div><div class="mobile-tiles">${tiles.join('')}</div><section class="mobile-today"><h2>Сегодня по всем разделам</h2>${today.map(t=>`<a class="mobile-today-item ${t.kind}" href="${esc(t.href)}"><i></i><span><small>${t.label}</small><b>${esc(t.text)}</b></span>${icon('arrow')}</a>`).join('') || `<div class="mobile-all-done"><span>${icon('check')}</span><b>На сегодня всё спокойно</b><p>${state.loadError?'Часть данных сейчас недоступна. Откройте нужный раздел, чтобы повторить загрузку.':'Новые дела появятся здесь, когда понадобится ваше участие.'}</p></div>`}</section><form class="mobile-ask" id="mobile-ask"><input name="question" aria-label="Спросите что угодно" placeholder="${a.core?'Спросите что угодно':'Выберите раздел, чтобы задать вопрос'}" ${a.core?'':'disabled'}><button aria-label="Отправить вопрос" ${a.core?'':'disabled'}>${icon('send')}</button></form></main>`;
   }
@@ -171,8 +172,21 @@
     await advancePost('/'+encodeURIComponent(id)+'/action',{action,comment,version:r.version});
     await loadAdvances();state.rejection=false;state.error='';render();
   }
+  async function loadInstallationAlerts(){
+    const a=access(),lead=role().key==='service-lead';
+    if(!a.install&&!lead){state.installationAlerts=[];return}
+    try{
+      const path=lead?'/service-install-notices?agent=service-lead':'/api/installation-notices';
+      const {items}=await get(path);
+      if(JSON.stringify(items)!==JSON.stringify(state.installationAlerts)){
+        state.installationAlerts=items;
+        if(location.hash==='#home'){render();updateHeader()}
+      }
+    }catch{}
+  }
   async function hydrate() {
     const a=access(),work=[];
+    work.push(loadInstallationAlerts());
     work.push(loadAdvances().catch(()=>{state.advanceError='Заявки временно недоступны';state.loadError=state.advanceError;}));
     if(a.core)work.push(get('/api/me?agent='+encodeURIComponent(a.core.key)).then(d=>state.core=d).catch(()=>state.loadError='Дела недоступны'));
     if(a.service){const suffix='?agent='+encodeURIComponent(a.service.key);work.push(get('/api/service/config'+suffix).then(d=>state.config=d).catch(()=>{}));
@@ -195,7 +209,10 @@
       root=document.createElement('div');root.id='entryx-mobile-shell';root.className='mobile-shell';root.hidden=true;document.body.append(root);
       updateHeader();
       if(location.pathname!=='/service/business'&&(initialHash.startsWith('#request')||initialHash==='#home'||(!initialHash&&!q.get('section'))))history.replaceState(null,'',initialHash||'#home');
-      render();if(location.pathname!=='/service/business')hydrate();
+      render();if(location.pathname!=='/service/business'){
+        hydrate();
+        setInterval(()=>{if(!document.hidden)loadInstallationAlerts()},45000);
+      }
     }catch(e){console.warn('Главный экран:',e.message);}
   }
   document.addEventListener('click',async e=>{

@@ -141,7 +141,7 @@ async def require_login(request: Request, call_next):
     if agents == ['foreman']:
         if path in {'/','/app'}:
             return RedirectResponse('/installation',status_code=303)
-        if path not in {'/installation','/app.css','/api/installation','/api/logout','/api/whoami'} and not path.startswith(('/api/installation/','/files/')):
+        if path not in {'/installation','/app.css','/api/installation','/api/installation-notices','/api/logout','/api/whoami'} and not path.startswith(('/api/installation/','/files/')):
             return JSONResponse({'detail':'Доступен только монтаж'},status_code=403)
     # Адреса для Dify и Twenty из браузера: менять процесс может только админ, читать — каждый только свою роль.
     if path in INTERNAL and agents is not None and (path in {'/sync','/twenty/webhook'} or request.query_params.get('agent') not in agents):
@@ -360,6 +360,10 @@ def poll_forever() -> None:
             reader.poll()  # только ставит в фон: разбор документа идёт минуты, опрос не ждёт
         except Exception:
             log.exception("doc reader poll failed")
+        try:
+            engine.installation_followup.tick(crm.list('opportunities'))
+        except Exception:
+            log.exception("installation follow-up failed")
         try:
             overdue_posts()
         except Exception:

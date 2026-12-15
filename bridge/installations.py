@@ -94,7 +94,7 @@ def configure_installations(app, crm, engine, root, service=None):
     summary=configure_flow(app,engine,crm,project,service,root)
     def info(d):
         stage = d.get('stage')
-        return dict(id=d['id'], name=d.get('name') or d['id'], order=d.get('orderNumber'),factory=d.get('factory'),contract=d.get('customerContractNumber'),
+        return dict(id=d['id'], name=d.get('name') or d['id'], order=d.get('orderNumber'),factory=d.get('factory'),builder=d.get('customerCompany'),address=d.get('objectAddress'),contract=d.get('customerContractNumber'),
                     stage=stages.get(stage, stage), paid=eligible(d), **summary(d))
 
     def writers(allowed, kind):
