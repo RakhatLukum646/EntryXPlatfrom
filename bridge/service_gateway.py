@@ -49,6 +49,23 @@ class ServiceGateway:
         if method!='GET' or table!='profiles':raise ValueError('Only the role catalog is exposed to Core')
         return self.internal('GET','/internal/profiles')['items']
 
+    def report_data(self):
+        """Read the existing lead endpoints for an already authorized admin report."""
+        actor=Actor(login='entryx-report',name='EntryX',role='lead',is_admin=True,
+                    active_role='service-lead').model_dump(mode='json')
+        result=[]
+        try:
+            with httpx.Client(timeout=30,trust_env=False,transport=self.transport) as http:
+                for path in ('/api/service/business/analytics', '/api/service/business/objects'):
+                    request=httpx.Request('GET',self.url+path)
+                    request.headers.update(sign(self.secret,'GET',path,b'',actor))
+                    response=http.send(request)
+                    response.raise_for_status()
+                    result.append(response.json())
+        except (httpx.HTTPError,ValueError):
+            raise HTTPException(503,'Сервисная аналитика временно недоступна') from None
+        return {'report':result[0], 'objects':result[1]['items']}
+
     async def forward(self,request,person):
         if len(request.headers.get('content-length','')) > 20:
             raise HTTPException(413,'Запрос слишком большой')

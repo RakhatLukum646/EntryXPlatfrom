@@ -11,7 +11,7 @@ import report_journal
 import report_training
 from engine import BUSINESS_TZ, PROCESS
 from fastapi import HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from pydantic import BaseModel
 from report_data import Snapshot
@@ -19,6 +19,7 @@ from report_money import deals
 from report_people import people
 from report_quality import quality
 from report_supply import city, logistics, trips
+from report_service import build as service_build, export_csv as service_csv, source_data as service_source
 
 ROOT = Path(__file__).with_name("static") / "analytics"
 TEMPLATES = Environment(loader=FileSystemLoader(ROOT), autoescape=True, undefined=StrictUndefined)
@@ -91,7 +92,7 @@ def demo_html(page, days, group, today):
     return render(data)
 
 
-def configure_reports(app, engine, crm, own_task):
+def configure_reports(app, engine, crm, own_task, service=None):
     @app.get("/demo", include_in_schema=False)
     def demo(page: str = "people", days: int = 90, group: str = ""):
         if page not in PAGES or days not in PERIODS or len(group)>80:
@@ -122,16 +123,50 @@ def configure_reports(app, engine, crm, own_task):
         data = report_training.training_snapshot(rows, now, days) if training else Snapshot(engine, rows, now, days)
         return dict(context(data, page, group), training=training)
 
+    def service_report(request, days, object_id, defect, factory, brigade, worker):
+        admin(request)
+        if service is None:
+            raise HTTPException(503, 'Сервисная аналитика не подключена')
+        if days not in PERIODS:
+            raise HTTPException(400, 'Неизвестный период')
+        filters = dict(object_id=object_id, defect=defect, factory=factory,
+                       brigade=brigade, worker=worker)
+        if any(len(value) > 180 for value in filters.values()):
+            raise HTTPException(400, 'Слишком длинный фильтр')
+        now = datetime.now(BUSINESS_TZ)
+        try:
+            data = service_build(service_source(service), now.date(), days, filters)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return dict(demo=False, training=False, page='service', title='Сервис',
+                    days=days, periods=[(n, f'{now - timedelta(days=n - 1):%d.%m.%Y} – {now:%d.%m.%Y}') for n in PERIODS],
+                    group='', groups=[], all_groups='Все ЖК',
+                    now=f'{WEEK[now.weekday()]}, {now.day} {MONTHS[now.month - 1]}, {now:%H:%M}',
+                    report=data)
+
+    @app.get('/analytics/service/export.csv')
+    def service_export(request: Request, days: int = 90, object_id: str = '', defect: str = '',
+                       factory: str = '', brigade: str = '', worker: str = ''):
+        report = service_report(request, days, object_id, defect, factory, brigade, worker)['report']
+        return Response(service_csv(report), media_type='text/csv; charset=utf-8',
+                        headers={**NO_CACHE, 'Content-Disposition': 'attachment; filename="entryx-service.csv"'})
+
     @app.get("/analytics")
     @app.get("/analytics/{page}")
-    def analytics(request: Request, page: str = "people", days: int = 90, group: str = ""):
+    def analytics(request: Request, page: str = "people", days: int = 90, group: str = "",
+                  object_id: str = '', defect: str = '', factory: str = '', brigade: str = '', worker: str = ''):
         admin(request)
         if page in ("report.css", "inter-3.woff2", "inter-4.woff2", "inter-5.woff2"):
             return FileResponse(ROOT / page)
+        if page == 'service':
+            return HTMLResponse(render(service_report(request, days, object_id, defect, factory, brigade, worker)), headers=NO_CACHE)
         return HTMLResponse(render(report(request, page, days, group)), headers=NO_CACHE)
 
     @app.get("/api/analytics/{page}")
-    def analytics_data(request: Request, page: str, days: int = 90, group: str = ""):
+    def analytics_data(request: Request, page: str, days: int = 90, group: str = "",
+                       object_id: str = '', defect: str = '', factory: str = '', brigade: str = '', worker: str = ''):
+        if page == 'service':
+            return JSONResponse(service_report(request, days, object_id, defect, factory, brigade, worker)['report'], headers=NO_CACHE)
         return JSONResponse(report(request, page, days, group), headers=NO_CACHE)
 
     @app.post("/api/analytics/facts")

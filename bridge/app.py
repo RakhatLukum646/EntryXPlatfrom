@@ -547,7 +547,7 @@ def tracker_page() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "tracker.html")
 
 
-configure_reports(app, engine, crm, own_task)
+configure_reports(app, engine, crm, own_task, service_desk)
 
 
 @app.get("/api/tracker")

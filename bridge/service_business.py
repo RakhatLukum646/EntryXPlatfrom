@@ -354,4 +354,5 @@ def configure_service_business(router,client,workflow,access,writable,path,crm=N
         with business.connect() as db:row=db.execute('SELECT * FROM service_contract_files WHERE id=?',(str(document_id),)).fetchone()
         if not row or not Path(row['path']).is_file():raise HTTPException(404,'Документ не найден')
         return FileResponse(row['path'],filename=row['name'],headers={'Cache-Control':'no-store'})
+    business.analytics=analytics
     return business

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block body %}
+{% set k = report.kpi %}
+<div style="display:flex;flex-direction:column;gap:16px;margin-top:20px">
+<div><h1 style="margin:0;font-size:24px">Сервис</h1><p style="margin:5px 0 0;color:#6B6B6B;font-size:13px">Заявки, сроки по договорам ЖК, исполнители, дефекты и гарантия. Показатели без исходных данных отмечены отдельно.</p></div>
+<form method="get" action="/analytics/service" style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;padding:14px;background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;font-size:13px">
+<label>Период<br><select name="days" style="min-height:36px;border:1px solid #E6E4DF;border-radius:8px;padding:6px">{% for value,label in periods %}<option value="{{ value }}" {% if value == days %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+{% for key,title in [('object_id','ЖК'),('defect','Дефект'),('factory','Завод'),('brigade','Бригада'),('worker','Исполнитель')] %}
+<label>{{ title }}<br><select name="{{ key }}" style="min-height:36px;max-width:190px;border:1px solid #E6E4DF;border-radius:8px;padding:6px"><option value="">Все</option>{% for value,label in report.options[key] %}<option value="{{ value }}" {% if report.filters[key] == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+{% endfor %}
+<button type="submit" style="min-height:36px;padding:6px 15px;border:0;border-radius:8px;background:#2549D8;color:#fff;font-weight:600">Показать</button>
+<button type="submit" formaction="/analytics/service/export.csv" style="min-height:36px;padding:6px 15px;border:1px solid #DADCE0;border-radius:8px;background:#fff;font-weight:600">Скачать CSV</button>
+</form>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
+{% for title,value,note,color in [
+('Активных сейчас',k.active,'На момент просмотра','#1A1A1A'),
+('Просрочено сейчас',k.overdue if k.overdue is not none else 'Нет данных','Срок известен у ' ~ k.due_known ~ ' из ' ~ k.active ~ ' активных','#B42318'),
+('Поступило за период',k.arrivals,report.start ~ ' — ' ~ report.end,'#1A1A1A'),
+('Закрыто за период',k.closed,'По дате закрытия','#1A1A1A'),
+('Закрыто в срок',(k.on_time|string ~ '%') if k.on_time is not none else 'Нет данных','Срок и дата закрытия известны у ' ~ k.on_time_count,'#A15C00'),
+('Остаток удержаний',k.retention if k.retention is not none else 'Нет данных','Срок возврата наступил: ' ~ (k.retention_due if k.retention_due is not none else 'нет данных'),'#1E7A3E')
+] %}
+<div style="background:#FAFAF8;border:1px solid #E6E4DF;border-radius:12px;padding:15px"><div style="font-size:13px;color:#6B6B6B">{{ title }}</div><div style="font-size:25px;font-weight:700;margin-top:5px;color:{{ color }}">{{ value }}</div><div style="font-size:12px;color:#6B6B6B;margin-top:4px">{{ note }}</div></div>
+{% endfor %}
+</div>
+
+<section style="border:1px solid #E6E4DF;border-radius:12px;padding:20px">
+<h2 style="font-size:17px;margin:0">Просроченные заявки</h2>
+<p style="font-size:13px;color:#6B6B6B">Срок считается из договора объекта гарантии. Без указанного срока заявка не считается выполненной вовремя.</p>
+{% if k.no_due %}<p style="padding:10px 12px;background:#FBEFD8;border-radius:8px;font-size:13px;color:#7A4500">У {{ k.no_due }} активных заявок срок по договору не задан. Их просрочку определить нельзя.</p>{% endif %}
+{% if report.overdue %}<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:710px;font-size:13px"><thead><tr style="text-align:left;color:#6B6B6B"><th>ЖК / заявка</th><th>Дефект</th><th>Исполнитель</th><th>Срок</th><th>Причина задержки</th></tr></thead><tbody>
+{% for r in report.overdue %}<tr style="border-top:1px solid #EEEDEA"><td style="padding:10px 8px"><a href="/service?agent=service-lead#{{ r.id }}">{{ r.object_name or 'ЖК не указан' }}</a><small style="display:block;color:#6B6B6B">{{ r.id }}</small></td><td>{{ r.defect_name or 'Не указано' }}</td><td>{{ r.worker_name or 'Не назначен' }}</td><td style="color:#B42318">{{ r.contract.due_date }}</td><td>{{ r.visit.problem or 'Не указана' }}</td></tr>{% endfor %}
+</tbody></table></div>{% elif k.due_known %}<p style="font-size:13px">Среди заявок с известным сроком просроченных нет.</p>{% else %}<p style="font-size:13px;color:#6B6B6B">Нет данных о договорных сроках.</p>{% endif %}
+</section>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:16px">
+<section style="border:1px solid #E6E4DF;border-radius:12px;padding:20px"><h2 style="font-size:17px;margin:0">Сервисники</h2><p style="font-size:13px;color:#6B6B6B">Назначения из воронки; старые заявки без исполнителя сюда не входят.</p>
+{% if report.workers %}<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Исполнитель</th><th>Закрыл за период</th><th>Активно</th><th>Просрочено</th></tr></thead><tbody>{% for w in report.workers %}<tr style="border-top:1px solid #EEEDEA"><td style="padding:10px 0">{{ w.name }}</td><td style="text-align:center">{{ w.closed }}</td><td style="text-align:center">{{ w.active }}</td><td style="text-align:center">{{ w.overdue }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p style="font-size:13px;color:#6B6B6B">Нет назначений с выбранными фильтрами.</p>{% endif %}
+<p style="font-size:12px;color:#6B6B6B">Медиана закрытия: {{ k.median_close_days if k.median_close_days is not none else 'нет данных' }}{% if k.median_close_days is not none %} дн.{% endif %} · точные даты есть у {{ k.close_time_count }} закрытых.</p></section>
+<section style="border:1px solid #E6E4DF;border-radius:12px;padding:20px"><h2 style="font-size:17px;margin:0">Заявки по ЖК</h2><p style="font-size:13px;color:#6B6B6B">Поступили за выбранный период.</p>{% for item in report.complexes[:12] %}<div style="display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid #EEEDEA;font-size:13px"><span>{{ item.name }}</span><b>{{ item.count }}</b></div>{% else %}<p style="font-size:13px;color:#6B6B6B">Нет заявок.</p>{% endfor %}<p style="font-size:12px;color:#6B6B6B">На 100 дверей: нет данных, пока число дверей не внесено в объект гарантии.</p></section>
+</div>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px">
+{% for title,items,note in [('Виды дефектов',report.defects,'По заполненным карточкам заявки'),('Завод × дефект',report.factory_defects,'Только заявки с указанными заводом и дефектом'),('Заявки по бригадам',report.brigades,'Бригада берётся из объекта гарантии; вина бригады отдельно не подтверждена'),('Источники заявок',report.sources,'Старый импорт может содержать общий источник DoorApp')] %}
+<section style="border:1px solid #E6E4DF;border-radius:12px;padding:20px"><h2 style="font-size:17px;margin:0">{{ title }}</h2><p style="font-size:12px;color:#6B6B6B">{{ note }}</p>{% for item in items[:10] %}<div style="display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #EEEDEA;font-size:13px"><span>{{ item.name }}</span><b>{{ item.count }}</b></div>{% else %}<p style="font-size:13px;color:#6B6B6B">Нет данных.</p>{% endfor %}</section>
+{% endfor %}
+</div>
+
+<section style="border:1px solid #E6E4DF;border-radius:12px;padding:20px"><h2 style="font-size:17px;margin:0">Гарантия и удержания</h2><p style="font-size:13px;color:#6B6B6B">Объекты создаются после этапа «Сдан». Сроки и суммы берутся из условий договора.</p>
+{% if report.objects %}<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:620px;font-size:13px"><thead><tr style="text-align:left"><th>ЖК</th><th>Гарантия до</th><th>Срок заявки</th><th>Удержание осталось</th><th>Вернуть до</th></tr></thead><tbody>{% for o in report.objects %}<tr style="border-top:1px solid #EEEDEA"><td style="padding:10px 0">{{ o.name }}</td><td>{{ o.warranty_end or 'Нет данных' }}</td><td>{{ (o.sla_days|string ~ ' дн.') if o.sla_days else 'Нет данных' }}</td><td>{{ o.retention_remaining if o.retention_due else 'Нет данных' }}</td><td>{{ o.retention_due or 'Нет данных' }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p style="font-size:13px;color:#6B6B6B">Объекты на гарантии пока не зарегистрированы.</p>{% endif %}</section>
+
+<section style="border:1px solid #E6E4DF;border-radius:12px;padding:20px"><h2 style="font-size:17px;margin:0">Полнота данных</h2><p style="font-size:13px;color:#6B6B6B">Доля заявок за период, в которых заполнено поле. Пустые поля ограничивают точность отчёта.</p>
+{% for item in report.coverage %}<div style="display:grid;grid-template-columns:minmax(150px,230px) minmax(80px,1fr) 80px;gap:12px;align-items:center;padding:6px 0;font-size:13px"><span>{{ item.name }}</span><span style="height:9px;background:#EEEDEA;border-radius:5px"><span style="display:block;width:{{ item.percent or 0 }}%;height:9px;background:#2549D8;border-radius:5px"></span></span><b style="text-align:right">{{ (item.percent|string ~ '%') if item.percent is not none else '—' }}</b></div>{% endfor %}
+<p style="font-size:12px;color:#6B6B6B">Фотоархив, акты и действия бота требуют отдельного учёта событий. Сейчас для них нет достоверной общей метрики.</p></section>
+</div>
+{% endblock %}
