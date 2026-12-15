@@ -117,6 +117,8 @@ from staff import configure_staff
 assign_staff_tasks = configure_staff(app,auth,engine,crm,PROCESS)
 from analytics_reader import configure_reader, PATH as ANALYTICS_READER_PATH
 configure_reader(app,engine,crm,auth)
+from analytics_mcp import configure_mcp, PATH as MCP_PATH
+configure_mcp(app,engine,crm,auth)
 
 
 @app.middleware("http")
@@ -124,7 +126,7 @@ async def require_login(request: Request, call_next):
     """Вход — в самом приложении (/login), а не Basic Auth в nginx. Внутренние адреса — только изнутри сервера."""
     path = request.url.path
     # This exact read-only endpoint validates its own scoped credential.
-    if request.method=='GET' and path==ANALYTICS_READER_PATH:
+    if path == MCP_PATH or (request.method=='GET' and path==ANALYTICS_READER_PATH):
         return await call_next(request)
     if path in PUBLIC:
         return await call_next(request)

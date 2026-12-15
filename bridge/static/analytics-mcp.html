@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Entryx · Доступ к аналитике</title>
+<style>
+body{font:16px/1.5 system-ui;color:#16181d;margin:auto;max-width:760px;padding:32px 18px}
+h1,h2{line-height:1.2}a{color:#2457d6}small{display:block;color:#5f6368}
+form,li{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+input,button{border:1px solid #dadce0;border-radius:10px;padding:12px;font:inherit}
+input,li span{flex:1;min-width:150px;overflow-wrap:anywhere}
+button{cursor:pointer;color:white;background:#2457d6}button:disabled{opacity:.5}
+ul{padding:0}li{border-top:1px solid #dadce0;padding:14px 0}li button{background:white;color:#ad311c}
+section{padding:16px;background:#eaf0fd;border-radius:16px;margin:16px 0;overflow-wrap:anywhere}
+#err{color:#ad311c}code{user-select:all}
+</style>
+<a href="/app">← Entryx</a>
+<h1>Аналитика в Claude</h1>
+<p>Каждый ключ открывает общие сводки компании, включая финансы и монтаж, на 90 дней. Данные передаются в Claude при запросе. Изменять CRM и читать документы через этот ключ нельзя.</p>
+<section>В Claude выберите Customize → Connectors → Add custom connector. Укажите адрес <code>https://85.202.192.44/entryx-mcp</code> и способ входа API key → Authorization: Bearer. Вставьте только ключ.</section>
+<h2>Выдать доступ</h2>
+<form><input required maxlength="80" aria-label="Получатель" placeholder="Имя получателя"><button>Создать ключ</button></form>
+<section hidden id="secret">Передайте ключ получателю по защищённому каналу. Любой обладатель ключа получает доступ. Повторно посмотреть ключ нельзя.
+<p><code></code></p><button>Скрыть ключ</button></section>
+<p role="alert" id="err"></p><h2>Выданные ключи</h2><ul></ul>
+<script>
+const $=s=>document.querySelector(s), endpoint='/api/analytics-mcp/keys'
+async function api(path='',method='GET',body){
+ const r=await fetch(endpoint+path,{method,body,cache:'no-store',headers:{'Content-Type':'application/json','X-Entryx-MCP':'manage'}})
+ if(!r.ok)throw Error('Ошибка '+r.status+'. Проверьте права администратора и обновите страницу.')
+ if(r.status!==204)return r.json()
+}
+function fail(e){$('#err').textContent=e.message}
+function hide(){$('#secret').hidden=true;$('#secret code').textContent=''}
+$('#secret button').onclick=hide
+window.addEventListener('pagehide',hide)
+async function refresh(){
+ const keys=await api()
+ $('ul').textContent=keys.length?'':'Ключей пока нет'
+ for(const k of keys){
+  const li=document.createElement('li'),t=document.createElement('span'),d=document.createElement('small'),b=document.createElement('button')
+  t.textContent=k.label
+  d.textContent='Выдал '+k.owner+' · '+(k.expires*1000<Date.now()?'истёк ':'до ')+new Date(k.expires*1000).toLocaleString('ru')
+  b.textContent='Отозвать'
+  b.onclick=async()=>{if(confirm('Отозвать ключ для '+k.label+'?'))try{await api('/'+k.id,'DELETE');hide();await refresh()}catch(e){fail(e)}}
+  t.append(d);li.append(t,b);$('ul').append(li)
+ }
+}
+$('form').onsubmit=async e=>{
+ e.preventDefault()
+ if(!$('#secret').hidden&&!confirm('Предыдущий ключ будет скрыт. Продолжить?'))return
+ $('form button').disabled=true;$('#err').textContent=''
+ try{
+  const k=await api('','POST',JSON.stringify({label:$('input').value.trim()}))
+  $('#secret code').textContent=k.token;$('#secret').hidden=false;$('input').value=''
+  await refresh()
+ }catch(e){fail(e)}finally{$('form button').disabled=false}
+}
+refresh().catch(fail)
+</script></html>
