@@ -191,6 +191,34 @@ class SalesFlowTests(unittest.TestCase):
             self.finish('П7/6', files=False)
         self.assertEqual(self.crm.get('opportunities', 'sale')['stage'], 'SALES_SIGN')
 
+    def test_contract_approval_rejects_spec_amount_different_from_contract(self):
+        self.to_sign()
+        task_id = self.row('П7/1')[0]
+        files = [
+            ('contract.txt', 'Договор поставки № 1\nПоставщик ТОО ENTRYX и Покупатель ТОО Тест. Предмет договора: поставка дверей.\nСумма договора: 20 380 544,64 тенге.\nИтого 20 380 544,64'.encode(), 'sales_contract_draft'),
+            ('spec.txt', 'Спецификация к договору. Итого 19 320 000'.encode(), 'sales_spec_draft'),
+        ]
+        with self.assertRaisesRegex(ValueError, 'Спецификация 19 320 000 ₸ ≠ договор 20 380 544,64 ₸'):
+            self.engine.answer(task_id, 0, fields={'salesManagerReviewed': 'Изучил'}, files=files,
+                               files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
+        self.assertIsNotNone(self.row('П7/1'))
+        self.assertFalse(self.store.docs('sale', 'sales_contract_draft'))
+        self.assertFalse(self.store.docs('sale', 'sales_spec_draft'))
+        self.assertIsNone(self.row('П7/2'))
+
+    def test_contract_approval_rejects_matching_documents_different_from_last_offer(self):
+        self.to_sign()
+        task_id = self.row('П7/1')[0]
+        files = [
+            ('contract.txt', 'Договор поставки № 1\nПоставщик ТОО ENTRYX и Покупатель ТОО Тест. Предмет договора: поставка дверей.\nСумма договора: 120 000 тенге.\nИтого 120 000'.encode(), 'sales_contract_draft'),
+            ('spec.txt', 'Спецификация к договору. Итого 120 000'.encode(), 'sales_spec_draft'),
+        ]
+        with self.assertRaisesRegex(ValueError, 'Договор 120 000 ₸ ≠ последнее КП'):
+            self.engine.answer(task_id, 0, fields={'salesManagerReviewed': 'Изучил'}, files=files,
+                               files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
+        self.assertIsNotNone(self.row('П7/1'))
+        self.assertIsNone(self.row('П7/2'))
+
     def test_existing_purchase_deal_stays_on_existing_path(self):
         self.crm.update('opportunities', 'sale', {'stage': 'DOGOVOR'})
         self.engine.on_deal(self.crm.get('opportunities', 'sale'))

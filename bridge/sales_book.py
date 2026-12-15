@@ -25,6 +25,12 @@ def money(value):
     return str(value.quantize(D('.01'), rounding=ROUND_HALF_UP))
 
 
+def kzt(value):
+    amount = D(str(value)).quantize(D('.01'), rounding=ROUND_HALF_UP)
+    formatted = f'{amount:,.2f}'.replace(',', ' ').replace('.', ',')
+    return (formatted[:-3] if formatted.endswith(',00') else formatted) + ' ₸'
+
+
 def calculate(rows):
     if not 1 <= len(rows) <= 100:
         raise ValueError('В калькуляторе должно быть от 1 до 100 позиций.')
@@ -304,13 +310,29 @@ class SalesBook:
                     if not path:
                         raise ValueError('Не удалось прочитать ранее загруженный файл. Выберите его заново.')
                     verify_files.append((doc['name'], path.read_bytes(), kind))
+        reviewed_amounts = {}
         for name, data, kind in verify_files:
             if kind.startswith('sales_') and kind not in ('sales_render', 'sales_design') or key == 'П7/6' and kind in ('contract', 'spec'):
                 expected = None
-                if kind in ('sales_offer', 'sales_contract_draft', 'sales_our_signed', 'contract'):
+                if kind in ('sales_offer', 'sales_contract_draft', 'sales_our_signed', 'contract') and key != 'П7/1':
                     version = self.version(deal_id)
                     expected = version['contract'] if version else None
-                self.verify(kind, name, data, deal, expected)
+                _, amount = self.verify(kind, name, data, deal, expected)
+                if key == 'П7/1' and kind in ('sales_contract_draft', 'sales_spec_draft'):
+                    if amount is None:
+                        raise ValueError(f'Не удалось определить итоговую сумму файла «{name}». Проверьте документ перед согласованием.')
+                    reviewed_amounts[kind] = D(str(amount)).quantize(D('.01'), rounding=ROUND_HALF_UP)
+        if key == 'П7/1' and option.get('save'):
+            contract = reviewed_amounts['sales_contract_draft']
+            spec = reviewed_amounts['sales_spec_draft']
+            offer = self.latest(deal_id, 'offer')
+            if not offer or offer.get('total') is None:
+                raise ValueError('Нет последнего КП с подтверждённой суммой. Сначала отправьте КП заказчику.')
+            offer_total = D(str(offer['total'])).quantize(D('.01'), rounding=ROUND_HALF_UP)
+            if spec != contract:
+                raise ValueError(f'Спецификация {kzt(spec)} ≠ договор {kzt(contract)}. Исправьте документы перед согласованием.')
+            if contract != offer_total:
+                raise ValueError(f'Договор {kzt(contract)} ≠ последнее КП {kzt(offer_total)}. Исправьте документы перед согласованием.')
         if key in ('П7/1', 'П7/6'):
             from doc_check import contract_facts, PERCENT, advance_terms
             from delivery_docs import contract_values
