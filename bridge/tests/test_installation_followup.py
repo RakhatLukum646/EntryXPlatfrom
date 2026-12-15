@@ -57,6 +57,32 @@ class InstallationFollowupTests(unittest.TestCase):
         self.prefix='/api/installation/'+self.key
         self.addCleanup(self.client.close)
 
+    def test_chat_roles(self):
+        c=self.client
+        url=self.prefix+'/flow'
+        def post(op,**data):
+            v=c.get(url).json()['state']['version']
+            return c.post(url,json={'action':op,'version':v,'data':data}).status_code
+        self.roles=['pto']
+        self.assertEqual(post('layout',doors='201',hardware=1,crew='тест',checked=True),200)
+        self.assertEqual(post('training',ready=True),403)
+        self.roles=None
+        self.assertEqual(post('training',ready=True),200)
+        self.roles=['montazh']
+        self.assertEqual(post('start',advance=True,register=True,ready=True),200)
+        self.assertEqual(post('brief',safety=True),403)
+        self.roles=['foreman']
+        self.assertEqual(c.get('/api/installation').json()['items'][0]['tasks'][0]['key'],'brief')
+        self.assertEqual(post('message',comment='На объекте'),200)
+        self.assertEqual(post('resolve',comment='Проверено'),403)
+        self.assertEqual(post('verify',received=1,fittings=1,intact=True),422)
+        self.assertEqual(c.get(url).json()['feed'][0]['data']['comment'],'На объекте')
+        self.roles=['manager']
+        self.assertEqual(c.get('/api/installation').json()['items'][0]['tasks'],[])
+        self.assertEqual(post('brief',safety=True),403)
+        self.roles=['unknown']
+        self.assertEqual(c.get(url).status_code,403)
+
     def test_end_to_end_and_isolation(self):
         c=self.client
         exercise(c,self.key)

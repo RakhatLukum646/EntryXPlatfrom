@@ -32,6 +32,7 @@ KINDS = {
     'commission': ('Акт вскрытия по комиссии', 'montazh pto'),
     'three': ('Трёхсторонний акт', 'pto montazh'),
     'hidden': ('Акт скрытых работ', 'pto'),
+    'balance': ('Счёт на остаток', 'manager pto'),
     'avr': ('АВР', 'manager pto'),
     'scheme': ('Исполнительная схема', 'pto'),
     'ks2': ('КС-2', 'pto'),
@@ -92,10 +93,10 @@ def configure_installations(app, crm, engine, root, service=None):
         return allowed, deal
 
     summary=configure_flow(app,engine,crm,project,service,root)
-    def info(d):
+    def info(d, request):
         stage = d.get('stage')
         return dict(id=d['id'], name=d.get('name') or d['id'], order=d.get('orderNumber'),factory=d.get('factory'),builder=d.get('customerCompany'),address=d.get('objectAddress'),contract=d.get('customerContractNumber'),
-                    stage=stages.get(stage, stage), paid=eligible(d), **summary(d))
+                    stage=stages.get(stage, stage), paid=eligible(d), **summary(d,request))
 
     def writers(allowed, kind):
         return [a for a in KINDS[kind][1].split() if a in allowed]
@@ -128,10 +129,15 @@ def configure_installations(app, crm, engine, root, service=None):
         access(request, engine)
         return FileResponse(Path(__file__).with_name('static') / 'installation.html', headers=HEADERS)
 
+    @app.get('/api/installation/ui/chat.js', include_in_schema=False)
+    def chat_ui(request:Request):
+        access(request,engine)
+        return FileResponse(Path(__file__).with_name('static')/'installation-chat.js',headers=HEADERS,media_type='text/javascript')
+
     @app.get('/api/installation')
     def projects(request: Request):
         access(request, engine)
-        return dict(items=[info(d) for d in crm.list('opportunities') if can_see_deal(engine, d['id'])],
+        return dict(items=[info(d,request) for d in crm.list('opportunities') if can_see_deal(engine, d['id'])],
                     stages=STAGES,foreman=request.state.agents==['foreman'])
 
     @app.get('/api/installation/{deal_id}')
@@ -144,7 +150,7 @@ def configure_installations(app, crm, engine, root, service=None):
                     if d['kind'] in PREP or d['id'] in meta]
         if allowed=={'foreman'}:
             docs=[f for f in docs if f['kind'] in ('layout','gpr','site_act','biot_docs','acceptance_act') or 'foreman' in KINDS.get(f['kind'][8:],('',''))[1]]
-        return dict(project=info(deal), docs=docs, prep={k: DOC_TYPES.get(k, k) for k in PREP},
+        return dict(project=info(deal,request), docs=docs, prep={k: DOC_TYPES.get(k, k) for k in PREP},
                     types={'install_'+k: v[0] for k, v in KINDS.items()},
                     writable=['install_'+k for k in KINDS if writers(allowed, k)])
 

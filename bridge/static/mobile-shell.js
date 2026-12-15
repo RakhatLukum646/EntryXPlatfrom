@@ -120,11 +120,12 @@
     const serviceTile = a.service ? tile('service','Сервис',serviceLead?'Все заявки, назначения, гарантии':'Выезды к жильцам, ремонт, фотоотчёты',serviceLead?(summary?summary.active+' активных':'Заявки сервиса'):(state.visits?visits.length+' выездов':'Мои выезды'),serviceLead?(summary?summary.new+' новых заявок':'Открыть заявки'):(visits.length?'План выездов на сегодня':'На сегодня выездов нет'),url('/service',a.service.key,'today'),wide && (serviceLead || !a.core)) : null;
     if (serviceTile && serviceFirst) tiles.push(serviceTile);
     if (a.core) tiles.push(tile('funnel','Сделки','Сделки по ЖК: спецификация, договор, отгрузка, оплата',state.core?quantity(projects.length,['сделка','сделки','сделок']):'Сделки по ЖК',state.core?`${quantity(tasks.length,['дело','дела','дел'])} сегодня${hot?' · '+hot+' срочно':''}`:'Открыть свои задачи',url('/app',a.core.key,'today'),wide && !serviceLead));
-    if (a.install) tiles.push(tile('install','Монтаж','Монтаж дверей на объектах',state.installationAlerts?.length?'Новых · '+state.installationAlerts.length:'','Объекты и документы','/installation',false));
+    if (a.install) tiles.push(tile('install','Монтаж','Монтаж дверей на объектах',state.mont?quantity(state.mont.length,['объект','объекта','объектов']):'',state.mont?quantity(state.mont.flatMap(p=>p.tasks).length,['дело','дела','дел'])+' в монтаже':'Объекты и документы','/installation',false));
     if (serviceTile && !serviceFirst) tiles.push(serviceTile);
     const mine = visible().filter(r => !terminal(r));
     tiles.push(tile('requests','Заявки','Аванс, счета, отпуск, компенсации',mine.length?mine.length+' в работе':'Личные заявки',waiting.length?'Ждёт вашего решения · '+waiting.length:'Аванс — на согласование',url(location.pathname,state.key,'requests'),count===2 && !!serviceTile));
     const today = [
+      ...(state.mont||[]).flatMap(p=>p.tasks.map(t=>({kind:'install',label:'Монтаж',text:p.name+' · '+t.label,href:'/installation?deal_id='+encodeURIComponent(p.id)+'#step-'+t.key}))),
       ...(state.installationAlerts||[]).map(m=>({kind:'install',label:'Монтаж',text:m.name+' · '+m.text,href:m.href})),
       ...waiting.map(r => ({kind:'requests',label:'Заявки',text:`${r.step === 2?'Выплата':'Аванс'}: ${r.authorName} · ${money(r.amount)}`,href:'#request/'+r.id})),
       ...visits.map(r => ({kind:'service',label:'Сервис',text:[r.service?.visit_at?new Date(r.service.visit_at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Almaty'}):'',r.complex?.name,r.service?.defect||r.problem].filter(Boolean).join(' · '),href:url('/service',a.service?.key,r.id)})),
@@ -175,11 +176,13 @@
   }
   async function loadInstallationAlerts(){
     const a=access(),lead=role().key==='service-lead';
-    if(!a.install&&!lead){state.installationAlerts=[];return}
+    if(!a.install&&!lead){state.installationAlerts=[];state.mont=[];return}
     try{
       const path=lead?'/service-install-notices?agent=service-lead':'/api/installation-notices';
       const {items}=await get(path);
-      if(JSON.stringify(items)!==JSON.stringify(state.installationAlerts)){
+      const mont=a.install&&!lead?(await get('/api/installation')).items.filter(p=>p.involved):[];
+      if(JSON.stringify(items)!==JSON.stringify(state.installationAlerts)||JSON.stringify(mont)!==JSON.stringify(state.mont)){
+        state.mont=mont;
         state.installationAlerts=items;
         if(location.hash==='#home'){render();updateHeader()}
       }
