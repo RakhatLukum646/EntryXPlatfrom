@@ -138,7 +138,7 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
             }
             payloads.update(sales_tz='Техническое задание заказчика: двери, 10 шт.',
                 sales_factory_spec=payloads['spec'],sales_offer='Коммерческое предложение. Итого 125 000 тенге.',
-                sales_contract_draft=payloads['contract'],sales_spec_draft=payloads['spec'],sales_our_signed=payloads['contract'])
+                sales_contract_draft=payloads['contract'],sales_spec_draft='Спецификация №1\nДвери, 10 шт.\nИтого 125 000',sales_our_signed=payloads['contract'])
             files = [(kind + (".pdf" if kind == "signed_invoices" else ".docx"), docx_bytes(payloads.get(kind, "Документ " + kind)), kind)
                      for kind in upload_kinds(option)]
             if screen == "11/5":
