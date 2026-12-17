@@ -137,6 +137,21 @@ class SalesFlowTests(unittest.TestCase):
         finally:
             checker.pool.shutdown(wait=True)
 
+    def test_supply_contract_with_specification_reference_matches_p7_contract_slot(self):
+        deal = self.crm.get('opportunities', 'sale')
+        contract = ("ДОГОВОР ПОСТАВКИ № Т-1/2026 от 14.12.2026\n"
+                    "Покупатель ТОО Заказчик и Поставщик ТОО ENTRYX.\n"
+                    "1. Предмет: поставка дверей по спецификации (приложение 1).\n"
+                    "2. Цена: 20 380 544,64 тенге.\n"
+                    "3. Оплата: в течение 15 дней после поставки.\n")
+        specification = ("СПЕЦИФИКАЦИЯ от 14.12.2026\n"
+                         "Приложение 1 к договору поставки Т-1/2026.\n"
+                         "Итого: 20 380 544,64 тенге.\n")
+        self.book.verify('sales_contract_draft', 'contract.txt', contract.encode(), deal)
+        self.book.verify('sales_spec_draft', 'spec.txt', specification.encode(), deal)
+        with self.assertRaisesRegex(ValueError, 'Это не договор'):
+            self.book.verify('sales_contract_draft', 'spec.txt', specification.encode(), deal)
+
     def test_low_margin_waits_for_zhenya_and_is_reset_by_new_calculation(self):
         self.to_compare()
         self.finish('П4/1', {"salesRevenue": "100000", "salesCost": "95000"})

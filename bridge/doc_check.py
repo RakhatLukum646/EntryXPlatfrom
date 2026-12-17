@@ -198,7 +198,12 @@ def classify(text: str, summary: dict) -> str:
     spec_head = re.search(r"спецификаци", head)
     # «Договор поставки» со сторонами остаётся договором, даже когда ссылается на спецификацию.
     supply = SUPPLY_TITLE.search(head)
-    if supply and contract_body and not (spec_head and spec_head.start() < supply.start()):
+    supply_sections = (re.search(r"\bпокупател\w*\b", body) and
+                       re.search(r"\bпоставщик\w*\b", body) and
+                       re.search(r"\bпредмет\b", body) and
+                       re.search(r"\b(?:цен\w*|стоимост\w*)\b", body) and
+                       re.search(r"\bоплат\w*\b", body))
+    if supply and (contract_body or supply_sections) and not (spec_head and spec_head.start() < supply.start()):
         return "contract"
     # Договор монтажа бывает на одну страницу: тогда его выдаёт заголовок «Договор …» отдельной строкой.
     titled = not spec_head and re.search(r"^\s*договор(?:-заявка)?\b", head, re.M)

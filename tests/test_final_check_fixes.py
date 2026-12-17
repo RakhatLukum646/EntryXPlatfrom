@@ -58,6 +58,15 @@ class CommentedChecksTests(unittest.TestCase):
         self.assertEqual(classify(self.SUPPLY, {}), "contract")
         self.assertEqual(classify(self.SUPPLY + "п. " * 1200, {"totals": {"positions": 3}}), "contract")
 
+    def test_supply_contract_with_short_sections_is_not_a_specification(self):
+        text = ("ДОГОВОР ПОСТАВКИ Т-1/2026\n"
+                "Покупатель: ТОО Заказчик. Поставщик: ТОО ENTRYX.\n"
+                "1. Предмет: двери по спецификации (приложение 1).\n"
+                "2. Цена: 20 380 544,64 тенге.\n"
+                "3. Оплата: в течение 15 дней.\n")
+        self.assertEqual(classify(text, {}), "contract")
+        self.assertEqual(classify("СПЕЦИФИКАЦИЯ от 14.12.2026\nПриложение к договору поставки Т-1/2026", {}), "spec")
+
     def test_supply_contract_is_not_an_installation_contract(self):
         for slot in ("mont_contract", "mont_contract_signed", "smr_contract"):
             result = check(self.SUPPLY, {}, None, slot)
