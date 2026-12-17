@@ -233,6 +233,8 @@ class Pto:
                 if files:
                     raise ValueError("Сохраните документ кнопкой «Новая версия от завода».")
                 self.compare.queue(row, manual=True)
+                if os.getenv("CRM_LOCAL_COMPARE")=="1":
+                    self.compare.watch_manual(task_id)
                 return
         with self._starting:
             self._start(task_id, files)

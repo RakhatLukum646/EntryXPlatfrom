@@ -123,7 +123,7 @@ function detail(){
   const item = x => `<div class="item${x.late?' late':''}"><div class="p">${esc(x.person)} · ${esc(x.role_name)} · карточка ${esc(x.card)}</div><div class="t">${esc(x.title||'')}</div>${x.due?`<div class="m">${x.late?'просрочено, ':''}срок ${esc(x.due)}</div>`:''}</div>`;
   const facts = [['Этап', d.stage_label], ['На этапе', d.days_on_stage!=null ? d.days_on_stage+' дн.' : '—'], ['Завод', d.factory], ['Дверей', d.doors], ['Сумма', d.amount!=null ? d.amount.toLocaleString('ru-RU')+' '+(d.currency||'') : null], ['Объект', d.address], ['Флаги', d.flags.join(', ')]].filter(f => f[1]);
   el.innerHTML = `
-    <div><h2>${esc(d.name)}</h2><span class="chip ${d.status}">${ST[d.status]}</span> · <a href="${d.crm_url}" target="_blank" rel="noopener">открыть в CRM</a></div>
+    <div><h2>${esc(d.name)}</h2><span class="chip ${d.status}">${ST[d.status]}</span> · <a href="/crm#deal/${encodeURIComponent(d.id)}" target="_blank" rel="noopener">открыть в CRM</a></div>
     <div class="strip">${strip}</div>
     ${d.held ? `<div class="held">Стоит: ${esc(d.held)}</div>` : ''}
     <div class="facts">${facts.map(f => `<span>${esc(f[0])}</span><div>${esc(f[1])}</div>`).join('')}</div>
@@ -138,7 +138,7 @@ function render(){ if (!DATA) return; document.documentElement.style.setProperty
 async function load(){
   try {
     const r = await fetch('/api/tracker'); DATA = await r.json();
-    document.getElementById('crm').href = DATA.crm_url + '/objects/opportunities';
+    document.getElementById('crm').href = '/crm';
     if (!SEL && DATA.deals.length) SEL = DATA.deals[0].id;
     document.getElementById('upd').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
     render();

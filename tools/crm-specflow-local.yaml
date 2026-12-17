@@ -1,0 +1,42 @@
+name: entryx-local-comparison
+x-base: &base
+  image: pto-specflow-api
+  environment:
+    SPECFLOW_API_KEY: ${SPECFLOW_API_KEY:?Use a local API key}
+    CELERY_TASK_QUEUE: specflow
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+    CELERY_RESULT_BACKEND: redis://redis:6379/2
+    UPLOAD_DIR: /app/uploads
+    RESULTS_DIR: /app/results
+    PYTHONDONTWRITEBYTECODE: '1'
+  volumes:
+    - ${PTO_ROOT}/core:/app/core:ro
+    - ./local_door_detector.py:/app/core/detector.py:ro
+    - ${PTO_ROOT}/api:/app/api:ro
+    - ${PTO_ROOT}/schemas:/app/schemas:ro
+    - ${PTO_ROOT}/workers:/app/workers:ro
+    - ${PTO_ROOT}/main.py:/app/main.py:ro
+    - uploads:/app/uploads
+    - results:/app/results
+  depends_on:
+    - redis
+services:
+  redis:
+    image: redis:7-alpine
+  api:
+    <<: *base
+    ports:
+      - "127.0.0.1:18003:8000"
+    networks: [default, loopback]
+  worker:
+    <<: *base
+    command: celery -A workers.celery_app worker --loglevel=warning --concurrency=1 -Q specflow
+volumes:
+  uploads:
+  results:
+networks:
+  default:
+    internal: true
+  loopback: {}
+

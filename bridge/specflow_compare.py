@@ -72,6 +72,29 @@ class Compare:
                     (SELECT 1 FROM task WHERE id=? AND done=0)""",
                     (str(uuid4()),task,deal,role,datetime.now(timezone.utc).isoformat(),pair,task))
 
+    def watch_manual(self, task_id):
+        """Local mode only polls the specific run requested by the signed-in user."""
+        import time
+        with self.store.lock:
+            run=self.store.db.execute("SELECT id FROM pto_run WHERE task_id=? AND status='running' AND kind='compare' ORDER BY rowid DESC LIMIT 1",(task_id,)).fetchone()
+        if not run:
+            return
+        def watch():
+            for _ in range(610):
+                with self.lock:
+                    with self.store.lock:
+                        row=self.store.db.execute("SELECT id,task_id,deal_id,role,at,pair,remote_id FROM pto_run WHERE id=? AND status='running'",run).fetchone()
+                    if not row:return
+                    try:
+                        self.advance(*row)
+                    except httpx.RequestError:
+                        pass
+                    except Exception:
+                        self.pto._finish(run[0],'failed','Не удалось получить локальный отчёт. Проверьте СмартПТО.')
+                        return
+                time.sleep(3)
+        threading.Thread(target=watch,daemon=True).start()
+
     def poll(self):
         if self.lock.acquire(False):
             threading.Thread(target=self.work, daemon=True).start()

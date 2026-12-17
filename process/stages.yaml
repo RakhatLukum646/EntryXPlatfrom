@@ -100,6 +100,8 @@ fields:
   gisLink:       "Ссылка 2ГИС"
   ourCompany:    "Наша ТОО"
   paymentDays:   "Оплата, дней после поставки"
+  closerColor: "Цвет доводчика"
+  customerContractDate: "Дата договора с заказчиком"
   productionDue: "Срок изготовления (от завода)"
   factoryAdvanceDue: "Аванс заводу: оплатить до"
   factoryInvoiceRegistered: "Счёт на аванс заводу в реестре с"

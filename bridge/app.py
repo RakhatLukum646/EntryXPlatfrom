@@ -883,12 +883,27 @@ async def answer_api(request: Request) -> dict:
         with lock:
             if engine.requests.uses_form(task_id):
                 raise ValueError(USE_FORM)
+            if 0 <= idx < len(opts) and opts[idx].get("pto_approve"):
+                from crm_ui import check_review
+                check_review(engine.store,task_id)
+            if 0 <= idx < len(opts) and opts[idx].get("sign"):
+                from crm_signature import save_verified
+                if request.headers.get('x-entryx')=='crm' or os.getenv('CRM_SIGNATURE_TRUST'):
+                    if task_id not in engine.store.open_task_ids():
+                        raise ValueError('Задача уже закрыта')
+                    save_verified(engine,row,step,body,FILES_DIR,PUBLIC_URL,request.state.user)
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
                                 files, body.get("reason"), FILES_DIR, PUBLIC_URL)
             engine.store.log(row[1],'actor',f"{auth.users[request.state.user]['name']} ({request.state.user}): {res['option']['label']}")
             if not res.get("kept"):  # «keep»: задача остаётся у человека, дальше ничего не открываем
                 engine.on_task_done(task_id)
+            if os.getenv('CRM_LOCAL_COMPARE')=='1' and pto.compare and step.get('id') in ('1/6','1/7') and files:
+                for (pending_id,) in engine.store.db.execute("SELECT id FROM task WHERE deal_id=? AND stage='SVERKA' AND done=0",(row[1],)).fetchall():
+                    pending=engine.store.task_row(pending_id)
+                    if pending and (step_of(pending) or {}).get('id')=='1/7':
+                        pto.compare.queue(pending)
+                        pto.compare.watch_manual(pending_id)
             return res
 
     try:
@@ -1284,6 +1299,8 @@ def status() -> str:
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))
 assistant = Bot(crm, engine, views)
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
+from crm_ui import configure_crm
+configure_crm(app,engine,crm,auth,lock,pto)
 reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())
 checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env(),
                             doc_check.TruckClient.from_env())
