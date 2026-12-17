@@ -154,7 +154,8 @@ function field(k,op){
  const s=flow.state,l=flow.fields[k],t=s.terms
  if(k==='plan')return s.doors.map((n,i)=>'<div class="door">'+check('done'+i,n,false).replace('type="checkbox"', 'type="checkbox" '+(s.done.includes(n)?'checked disabled':''))+(s.done.includes(n)?'':'<input name="why'+i+'" placeholder="Причина, если не установлена" maxlength="300">')+'</div>').join('')
  if(k==='review')return flow.final.concat(s.ks2?['ks2']:[]).map(key=>{
- const d=[...record.docs].reverse().find(d=>d.kind==='install_'+key&&d.synced)
+ // Dossier returns newest first. Match the same synced scan as the server.
+ const d=record.docs.find(d=>d.kind==='install_'+key&&d.synced)
  return '<fieldset><legend>'+record.types['install_'+key]+'</legend>'+(d?'<a href="/files/'+d.id+'">'+esc(d.name)+'</a><input type="hidden" name="'+key+'id" value="'+d.id+'">':'<p>Нужен скан</p>')+check(key+'seal','Печать заказчика')+check(key+'signature','Подпись заказчика')+'<label>Дата на скане<input type="date" name="'+key+'date" required></label><label>Дверей<input type="number" required name="'+key+'qty"></label><label>Сумма, ₸<input type="number" required name="'+key+'amount"></label></fieldset>'
  }).join('')
  if(flow.checks.includes(k))return check(k,l,!flow.optional.includes(k))
