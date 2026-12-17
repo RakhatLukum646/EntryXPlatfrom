@@ -61,6 +61,7 @@ if __name__ == "__main__":
         time.sleep(2)
     else:
         parser.error("Local Twenty not ready")
+    os.environ["INSTALL_ENABLED"] = "1"
     uvicorn.run(
         "app:app", host="127.0.0.1", port=args.port, lifespan="off", access_log=False
     )

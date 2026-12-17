@@ -154,7 +154,7 @@ function field(k,op){
  const s=flow.state,l=flow.fields[k],t=s.terms
  if(k==='plan')return s.doors.map((n,i)=>'<div class="door">'+check('done'+i,n,false).replace('type="checkbox"', 'type="checkbox" '+(s.done.includes(n)?'checked disabled':''))+(s.done.includes(n)?'':'<input name="why'+i+'" placeholder="Причина, если не установлена" maxlength="300">')+'</div>').join('')
  if(k==='review')return flow.final.concat(s.ks2?['ks2']:[]).map(key=>{
- const d=record.docs.find(d=>d.kind==='install_'+key&&d.synced)
+ const d=[...record.docs].reverse().find(d=>d.kind==='install_'+key&&d.synced)
  return '<fieldset><legend>'+record.types['install_'+key]+'</legend>'+(d?'<a href="/files/'+d.id+'">'+esc(d.name)+'</a><input type="hidden" name="'+key+'id" value="'+d.id+'">':'<p>Нужен скан</p>')+check(key+'seal','Печать заказчика')+check(key+'signature','Подпись заказчика')+'<label>Дата на скане<input type="date" name="'+key+'date" required></label><label>Дверей<input type="number" required name="'+key+'qty"></label><label>Сумма, ₸<input type="number" required name="'+key+'amount"></label></fieldset>'
  }).join('')
  if(flow.checks.includes(k))return check(k,l,!flow.optional.includes(k))
@@ -163,7 +163,7 @@ function field(k,op){
  if(k==='product')return '<label>Изделия<select name="product"><option>Двери</option><option>Замки</option><option>Двери и замки</option></select></label>'
  if(k==='doors')return '<label>'+esc(l)+'<textarea required rows="5" name="doors">'+esc(s.doors.join('\n'))+'</textarea></label>'
  const type=flow.numbers.includes(k)?'number':['day','need','due'].includes(k)?'date':'text'
- const val=k==='day'?(op==='daily'?s.pending:flow.today):k==='crew'?s.crew:k==='hardware'?s.hardware:k==='builder'?record.project.builder:k==='address'?record.project.address:k==='factory'?record.project.factory:k==='contract'?record.project.contract:''
+ const val=k==='day'?(['daily','lift'].includes(op)?s.pending:flow.today):k==='crew'?s.crew:k==='hardware'?s.hardware:k==='builder'?record.project.builder:k==='address'?record.project.address:k==='factory'?record.project.factory:k==='contract'?record.project.contract:''
  return '<label>'+esc(l)+'<input name="'+k+'" type="'+type+'" value="'+esc(val)+'" '+(k==='reason'?'':'required')+'></label>'
 }
 function active(op,s,p){

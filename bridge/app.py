@@ -257,7 +257,8 @@ def logout_api() -> JSONResponse:
 @app.get("/api/whoami")
 def whoami(request: Request) -> dict:
     login = request.state.user
-    return {"login": login, "name": auth.users[login]["name"], 'admin':request.state.agents is None,
+    return {"installation": "/installation" if installation_switch.ENABLED and (request.state.agents is None or bool(set(request.state.agents) & {'montazh','foreman','pto','priemka','manager','rukovoditel','zakupka','biot'})) else None,
+            "login": login, "name": auth.users[login]["name"], 'admin':request.state.agents is None,
             'roles':auth.users[login].get('roles',[])}
 
 from push import configure_push

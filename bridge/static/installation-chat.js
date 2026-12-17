@@ -16,12 +16,13 @@ function homeScreen(data){
  const grouped=data.stages.map((title,i)=>({title,i:i+1,items:items.filter(p=>p.index===i+1)}))
  const tasks=items.flatMap(p=>p.tasks.map(t=>({p,t})))
  const row=(p,t)=>{
-  const hint=t?'Шаг '+t.step+' · '+p.name:[p.paused?'Приостановлен':data.stages[p.index-1],p.count?p.done+' из '+p.count+' дверей':'',p.crew,p.order?'№ '+p.order:''].filter(Boolean).join(' · ')
+  const hint=t?'Шаг '+t.step+' · '+p.name:[p.paused?'Приостановлен':data.stages[p.index-1],p.count?p.count+' дверей':'',p.crew,p.order?'№ '+p.order:''].filter(Boolean).join(' · ')
   return '<a class="irow" href="'+hrefFor(p.id)+(t?'#step-'+t.key:'')+'"><i>'+esc(p.name.replace(/^ЖК\s+/,'')[0])+'</i><span><b>'+esc(t?t.label:p.name)+'</b><small class="'+(p.paused?'warn':'')+'">'+esc(hint)+'</small></span>'+(t?'<em>›</em>':p.tasks.length?'<strong>'+p.tasks.length+'</strong>':'')+'</a>'
  }
- const rail=tag('irail',grouped.map(g=>'<a class="'+(n===g.i?'chosen':g.items.length?'warm':'')+'" href="'+(n===g.i?'#':'#stage-'+g.i)+'"><b>'+g.items.length+'</b>'+esc(g.title)+'</a>').join(''))
+ const rail=tag('irail',grouped.filter(g=>all||g.i>=4||g.items.length).map(g=>'<a class="'+(n===g.i?'chosen':g.items.length?'warm':'')+'" href="'+(n===g.i?'#':'#stage-'+g.i)+'"><b>'+g.items.length+'</b>'+esc(g.title)+'</a>').join(''))
  const count=items.length,plural=new Intl.PluralRules('ru').select(count)
- const mine=cap('Мои дела в монтаже')+(tasks.map(x=>row(x.p,x.t)).join('')||tag('iempty','<b>Дел по монтажу нет</b><small>Здесь появятся следующие шаги для вашей роли.</small>'))
+ const claims=items.flatMap(p=>(p.claims||[]).map(t=>row({...p,name:p.name+' · '+t.door+' · '+t.status})))
+ const mine=(claims.length?cap('Рекламации · Юлия')+claims.join(''):'')+cap('Мои дела в монтаже')+(tasks.map(x=>row(x.p,x.t)).join('')||tag('iempty','<b>Дел по монтажу нет</b><small>Здесь появятся следующие шаги для вашей роли.</small>'))
  const body=grouped.reverse().filter(g=>!n||n===g.i).map(g=>g.items.length?cap(g.title+' · '+g.items.length)+g.items.map(p=>row(p)).join(''):'').join('')
  const header=bar(alerts?'Уведомления':'Монтаж',alerts?'Монтаж':count+' '+({one:'объект',few:'объекта'}[plural]||'объектов')+' · '+(all?'все сделки':'по объектам CRM'),alerts||all||n?'/installation':data.foreman?'#logout':'/app',!alerts&&!all&&!data.foreman?'<a href="#all">Все сделки</a>':'')
  $('v4').innerHTML=header+(alerts?'<div id="ialerts"></div>':rail+(!n&&!all?mine:'')+(body||tag('iempty','В этой группе пока нет объектов.')))+
@@ -66,7 +67,8 @@ function card(op){
  const s=flow.state,v=flow.ops[op],p=record.project
  if(!v)return ''
  const kinds=v[4].split(' ').filter(Boolean)
- if(op==='meet')kinds.push('project')
+ if(op==='meet'&&v[3].includes('project'))kinds.push('project')
+ if(op==='sign'&&s.ks2)kinds.push('ks2')
  if(op==='request')kinds.push('transfer')
  if(op==='finish')kinds.push(...flow.final,...(s.ks2?['ks2']:[]))
  const fields=v[3].split(' ').map(k=>{
@@ -81,18 +83,18 @@ function card(op){
   return found.map(d=>chip(d)+(d.synced?'':'<small class="warn">Нет подтверждения CRM. Повторите отправку в документах.</small>')).join('')+pick
  }).join('')
  const context=op==='send_claim'||op==='claim'?Object.values(s.tickets).filter(t=>t.next==='claim').map(t=>tag('ibox',esc(t.door+' · '+t.day)+Object.values(t.files||{}).map(id=>record.docs.find(d=>d.id===id)).filter(Boolean).map(chip).join(''))).join(''):op==='verify'?tag('ibox',esc(explainCount(s))+record.docs.filter(d=>['acceptance_act','install_hardware'].includes(d.kind)).map(chip).join('')):
- op==='resolve'?tag('ibox',esc(s.shortage?.reason)):op==='start'?tag('ibox',esc(flow.missing.length?'Не хватает документов: '+flow.missing.map(k=>flow.prep[k]).join(', '):'Документы подготовки собраны')):op==='daily'?tag('ibox','За смену · '+s.days[s.pending].number+' шт. · акт до '+s.days[s.pending].due):''
+ op==='resolve'?tag('ibox',esc(s.shortage?.reason)):op==='start'?tag('ibox',esc(flow.missing.length?'Не хватает документов: '+flow.missing.map(k=>flow.prep[k]).join(', '):'Документы подготовки собраны')):op==='daily'?tag('ibox','За смену · '+s.pending+' · акт до '+s.days[s.pending].due):''
  const step=flow.steps[op]||({stop:'14',resume:'14',training:'14/1',request:'14',route:'14',issue:'14/8',schedule:'14/13'})[op]
  const shortage=op==='verify'?'<details><summary>Есть расхождение</summary>'+card('shortage')+'</details>':''
- const hint=op==='shortage'?'Опишите расхождение. Александр получит задачу на разбор.':prompts[op]||v[2]
+ const hint=s.manual&&op==='lift'?'Приложите итоговый акт за последний рабочий день.':op==='shortage'?'Опишите расхождение. Александр получит задачу на разбор.':prompts[op]||v[2]
  return '<article class="iaction" id="step-'+op+'">'+(op==='shortage'?'':'<strong class="ipill">Нужно действие</strong><small>Шаг '+esc(step||v[0])+' · Монтаж'+(s.due?' · до '+esc(s.due):'')+'</small>')+
- '<p>'+esc(hint)+'</p>'+context+'<form data-op="'+op+'">'+fields+files+'<button class="isubmit">'+esc(buttons[op]||v[2])+'</button></form>'+shortage+'</article>'
+ '<p>'+esc(hint)+'</p>'+context+'<form data-op="'+op+'">'+fields+files+'<button class="isubmit">'+esc(s.manual?v[2]:buttons[op]||v[2])+'</button></form>'+shortage+'</article>'
 }
 function explainCount(s){return 'По ведомости · '+s.doors.length+' дверей · фурнитура '+(s.hardware??'—')+' шт.'}
 function renderThread(){
  const s=flow.state,p=record.project
- const side=s.stop?[]:p.index===5?['defect','request','schedule','stop']:!s.started?['training',...(s.doors.length?['layout']:[])]:[]
- const pending=flow.sequence.filter(k=>flow.ops[k])
+ const side=s.stop?[]:p.index===5?['defect','request','schedule','stop']:!s.started?[...(!p.paid&&!s.override?['override']:[]),'training',...(s.doors.length?['layout']:[])]:[]
+ const pending=flow.sequence.filter(k=>flow.ops[k]&&(!s.manual||p.index>=4||k!=='layout'))
  const more=side.filter(k=>flow.ops[k]&&!pending.includes(k)&&!(k==='training'&&s.training))
  const lastAction=flow.feed.find(e=>e.action!=='message')?.version||0
  const log=[...flow.feed].reverse().map(e=>{
@@ -102,8 +104,8 @@ function renderThread(){
   return {at:e.at,after:e.version>lastAction,html:tag('ievent'+(mine?' own':''),'<small>'+esc(e.actor)+' · '+when(e.at)+'</small>'+tag('ibubble',body))}
  })
  for(const d of record.docs)log.push({at:d.at,html:tag('ievent','<small>'+esc(record.types[d.kind]||record.prep[d.kind]||'Файл')+' · '+when(d.at)+'</small>'+chip(d))})
- const statusText=s.stop?'Приостановлен · '+s.stop:flow.sequence.length?'Следующий шаг · '+flow.sequence.map(k=>(flow.owners[k].map(a=>flow.roles[a]).join(', ')||'Сервис')+' · '+(flow.steps[k]||k)).join(' / '):p.index===8?'Монтаж завершён':'Ожидается этап старта поставки'
- const top=bar(p.name,flow.stages[p.index-1]+' · '+p.index+' из 8','/installation','<a href="#docs">Документы</a>')
+ const statusText=s.manual&&!s.started?[...(!p.paid&&!s.override?['Ожидается оплата или решение Жени']:[]),...flow.missing.map(k=>flow.prep[k])].join(' · ')||'Условия выхода собраны':s.stop?'Приостановлен · '+s.stop:flow.sequence.length?'Следующий шаг · '+flow.sequence.map(k=>(flow.owners[k].map(a=>flow.roles[a]).join(', ')||'Сервис')+' · '+(flow.steps[k]||k)).join(' / '):p.index===8?'Монтаж завершён':'Ожидается этап старта поставки'
+ const top=bar(p.name,flow.stages[p.index-1]+' · '+(s.started&&p.index===4?'ТБ и приём объекта':'Шаг '+p.index),'/installation','<a href="#docs">Документы</a>')
  const extra=more.map(k=>'<details id="more-'+k+'"><summary>'+esc(flow.ops[k][2])+'</summary>'+card(k)+'</details>').join('')
  log.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))
  const history=log.filter(e=>!e.after).map(e=>e.html).join('')
@@ -111,8 +113,8 @@ function renderThread(){
  const actions=pending.map(card).join('')||tag('iempty',esc(statusText))
  $('v4').innerHTML=top+'<button class="ipin" id="pinStep">⚑　Текущий шаг</button><div id="thread">'+
  (p.demo?tag('iempty','Учебная сделка · без передачи в рабочий сервис'):'')+
- (p.count?tag('icount',esc(p.crew||'Монтаж')+' · '+p.done+' из '+p.count+' дверей'):'')+
- history+'<div id="current">'+actions+'</div>'+extra+replies+
+ (p.count?tag('icount',esc(p.crew||'Монтаж')+' · '+p.count+' дверей'):'')+
+ (s.manual&&!s.started?tag('iempty',esc(statusText)):'')+history+'<div id="current">'+actions+'</div>'+extra+replies+
  (s.handover?'<a href="#17">Гарантия и передача в сервис ›</a>':'')+
  '</div>'+(flow.ops.message?'<form id="say"><input required maxlength="500" aria-label="Сообщение по объекту" placeholder="Сообщение по объекту"><button aria-label="Отправить сообщение">↑</button></form>':'')
  const current=()=>(location.hash.startsWith('#step-')&&$(location.hash.slice(1)))||$('current')

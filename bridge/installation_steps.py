@@ -28,6 +28,8 @@ def sequence(s,stage):
         if not s.get('first'): return ['meet']
         if s.get('shortage'): return ['resolve']
         return ['transfer'] if s.get('verify') else ['verify']
+    if stage==5 and s.get('manual'):
+        return ['daily','lift']
     if stage==5:
         if s.get('transfer') and not s.get('supply'): return ['supply']
         if s.get('pending'): return ['daily']
