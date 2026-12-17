@@ -17,6 +17,11 @@ from service_business import ServiceBusiness
 TZ = timezone(timedelta(hours=5))
 TEAM = 'montazh manager pto zakupka priemka rukovoditel'
 ROUTES = {
+ 'shortage':('montazh',5,'Бригадир нашёл расхождение при приёмке'),
+ 'resolve':('foreman',5,'Повторите сверку поставки'),
+ 'transfer':('priemka',10,'Выдайте фурнитуру и ЗИП по акту'),
+ 'supply':('foreman',6,'Фурнитура передана. Откройте план дверей'),
+ 'invoice':('manager',14,'Заполните поля гарантии'),
  'layout': ('montazh',2,'Раскладка подтверждена. Проверьте условия выхода'),
  'start': ('foreman montazh',4,'Разрешён выход. Проведите инструктаж и приёмку'),
  'first': ('foreman montazh',5,'Подтвердите передачу бригаде'),
@@ -206,7 +211,7 @@ class Followup:
                 if not visible[deal]:continue
             if not key and (not active or seen or training):continue
             href=('/service-install/'+deal+'?agent=service-lead' if lead or audience=='service-lead'
-                  else '/installation?deal_id='+deal+'#'+str(screen))
+                  else '/installation?deal_id='+deal+('#17' if screen==17 else ''))
             yield dict(deal=deal,code=code,roles=targets,screen=screen,text=msg,at=at,
                        active=bool(active),seen=bool(seen),training=bool(training),href=href)
     def connect(self,app,engine,crm,project,read):

@@ -560,6 +560,7 @@ stages:
           reason: true
         sales_workspace: true
   - key: SALES_SIGN
+    stage_days: 2
     label: 'П7 · Договор: согласование и подпись'
     next: SVERKA
     waves:
@@ -750,6 +751,7 @@ stages:
           group: 'Продажи завершены: подписанные документы переданы Юлии'
         spawn:
         - id: П7/аванс
+          due_field: customerAdvanceDue
           role: manager
           card: 1б
           when: needCustomerAdvance
@@ -800,6 +802,7 @@ stages:
           value: '{salesContractRegistry}'
         autofill: sales_customer_contract
   - key: DOGOVOR
+    stage_days: 0
     label: "Договор с заказчиком"
     next: SVERKA
     waves:
@@ -824,6 +827,7 @@ stages:
             - role: manager
               card: "1б"
               id: "1/1б"
+              due_field: customerAdvanceDue
               when: needCustomerAdvance
               blocking: false
               head: "Шаг 1 · Запуск"
@@ -855,6 +859,7 @@ stages:
               options: [{label: "Подписать", sign: spec, reply: "Подписано. Дальше — сверка у Юли.", group: "Сделка в «Сверке»"}]
 
   - key: SVERKA
+    stage_days: 3
     label: "Сверка"
     next: PODPIS
     gate: {flag: customerAdvancePaid, when: needCustomerAdvance, message: "По договору нужен аванс, а отметки «Аванс оплачен» нет"}
@@ -880,10 +885,11 @@ stages:
               # Поля бот подставляет из выбранного счёта (bridge/doc_check.py), Юля проверяет.
               fields:
                 - {key: orderNumber, label: "Номер заказа завода", required: false}
+                - {key: invoiceNumber, label: "Номер счёта", required: false}
                 - {key: factoryBillDate, label: "Счёт от", type: date, required: false}
                 - {key: factoryBillSum, label: "Сумма счёта", type: number, min: 0, required: false}
                 - {key: factoryAdvanceSum, label: "Сумма аванса", type: number, min: 0, required: false}
-                - {key: factoryReadyDate, label: "Готовность по счёту", type: date, required: false}
+                - {key: factoryReadyDate, label: "Готовность по счёту", type: date, required: true}
               options: [{label: "Подтвердить", upload: [factory_bill, spec_final], save: true, reply: "Счёт и спецификация завода в сделке. Дальше — сверка."}]
             - id: "1/7"
               due_days: 3
@@ -915,6 +921,7 @@ stages:
           opts: advance_pay
 
   - key: PODPIS
+    stage_days: 1
     label: "Подпись и запуск"
     next: AVANS_ZAVOD
     waves:
@@ -967,6 +974,7 @@ stages:
                 - {label: "Не готов", reason: true, keep: true, group: "Завод не готов к запуску", reply: "Записал причину и сообщил в группу. Задача остаётся у тебя, пока завод не будет готов."}
 
   - key: AVANS_ZAVOD
+    stage_days: 5
     label: "Аванс заводу"
     when: needFactoryAdvance
     next: IZGOTOVLENIE
@@ -1059,6 +1067,7 @@ stages:
           options: [{label: "Отправлено", reply: "Отмечено."}]
           chain:
             - id: "2/2"
+              due_field: productionDue
               title: "Ответ завода по сроку"
               ask: "{deal}: Юль, что завод ответил по сроку?"
               fields:
@@ -1081,6 +1090,8 @@ stages:
           chain:
             - role: lawyer
               id: "2.1/3"
+              due_field: readyDate
+              due_offset: -1
               autofill: mont_summary
               info: &mont_summary
                 - {label: "Стороны", value: "{montSides}"}
@@ -1094,6 +1105,8 @@ stages:
               options: [{label: "Согласовать", reply: "Согласовано."}, {label: "Есть замечания", reason: true, back: {to: "2.1/2", title: "Исправить договор на монтаж", order: "юрист → Мадина → Женя"}, reply: "Записал замечания и вернул договор Данилу. После новой версии согласуют заново: юрист → Мадина → Женя."}]
             - role: madina
               id: "2.1/4"
+              due_field: readyDate
+              due_offset: -1
               autofill: mont_summary
               info: *mont_summary
               title: "Согласовать договор на монтаж"
@@ -1103,6 +1116,8 @@ stages:
               options: [{label: "Согласовать", reply: "Согласовано."}, {label: "Есть замечания", reason: true, back: {to: "2.1/2", title: "Исправить договор на монтаж", order: "юрист → Мадина → Женя"}, reply: "Записал замечания и вернул договор Данилу. После новой версии согласуют заново: юрист → Мадина → Женя."}]
             - role: zhenya
               id: "2.1/5"
+              due_field: readyDate
+              due_offset: -1
               autofill: mont_summary
               info: *mont_summary
               title: "Согласовать договор на монтаж"
@@ -1112,6 +1127,8 @@ stages:
               options: [{label: "Согласовать", reply: "Согласовано."}, {label: "Есть замечания", reason: true, back: {to: "2.1/2", title: "Исправить договор на монтаж", order: "юрист → Мадина → Женя"}, reply: "Записал замечания и вернул договор Данилу. После новой версии согласуют заново: юрист → Мадина → Женя."}]
             - role: manager
               id: "2.1/6"
+              due_field: readyDate
+              due_offset: -1
               title: "Подписать договор на монтаж"
               ask: "{deal}: {managerName|Данил}, все согласовали. Подпиши договор на монтаж."
               docs: [mont_contract]
@@ -1159,11 +1176,15 @@ stages:
                     save: true
                   chain:
                     - id: "2.1/13"
+                      due_field: readyDate
+                      due_offset: -1
                       title: "Загрузить договор СМР с бригадой"
                       ask: "{deal}: Саш, подготовь договор СМР и загрузи."
                       options: [{label: "Загрузить", upload: smr_contract, reply: "Договор СМР ушёл на согласование: юрист → Женя."}]
                     - role: lawyer
                       id: "2.1/14"
+                      due_field: readyDate
+                      due_offset: -1
                       title: "Согласовать договор СМР с бригадой"
                       ask: "{deal}: Проверь договор СМР с бригадой и согласуй."
                       docs: [smr_contract]
@@ -1171,6 +1192,8 @@ stages:
                       options: [{label: "Согласовать", reply: "Согласовано."}, {label: "Загрузить другой", reason: true, back: {to: "2.1/13", title: "Загрузить исправленный договор СМР", order: "юрист → Женя"}, reply: "Вернул шаг: Александр загрузит договор СМР заново."}]
                     - role: zhenya
                       id: "2.1/15"
+                      due_field: readyDate
+                      due_offset: -1
                       title: "Согласовать договор СМР с бригадой"
                       ask: "{deal}: Жень, юрист договор СМР согласовал. Согласуй и ты."
                       docs: [smr_contract]
@@ -1178,6 +1201,8 @@ stages:
                       options: [{label: "Согласовать", reply: "Согласовано."}, {label: "Есть замечания", reason: true, back: {to: "2.1/13", title: "Загрузить исправленный договор СМР", order: "юрист → Женя"}, reply: "Записал замечания и вернул договор Александру. После новой версии согласуют заново: юрист → Женя."}]
                     - role: alex
                       id: "2.1/16"
+                      due_field: readyDate
+                      due_offset: -1
                       title: "Внести договор СМР в реестр"
                       ask: "{deal}: Саш, договор СМР согласован. Занеси его в реестр: «Поставить в реестр» сделает это сама, если реестр подключён, иначе внеси вручную."
                       docs: [smr_contract]
@@ -1196,12 +1221,16 @@ stages:
                         - {label: "Есть просроченные", reason: true, keep: true, then: permits_expired, reply: "Записал и поставил задачу Александру. Подготовка монтажа ждёт: когда Александр решит вопрос, проверьте допуски и нажмите «Всё в порядке»."}
                     - role: igor
                       id: "2.1/22"
+                      due_field: readyDate
+                      due_offset: -1
                       title: "Загрузить открывающие документы БиОТ"
                       ask: "{deal}: Игорь, заполни журналы допуска и инструктажа, внеси в ОпероБилд и загрузи."
                       checks: ["Журнал допуска", "Журнал инструктажа по ТБ", "Внесено в ОпероБилд"]
                       options: [{label: "Загрузить", upload: biot_docs, all_checks: true, reply: "Принято."}]
                     - role: alex
                       id: "2.1/17"
+                      due_field: readyDate
+                      due_offset: -1
                       title: "Выехать на объект: акт готовности"
                       ask: "{deal}: Саш, до поставки съезди на объект, проверь готовность и загрузи фото акта."
                       checks: ["Лифт или подъёмник работает", "Черновая отделка закончена", "Кафель в МОП уложен", "Акт подписан с объектом"]
@@ -1210,6 +1239,8 @@ stages:
                         - {label: "Объект не готов", reason: true, keep: true, then: site_not_ready, reply: "Записал и поставил задачу Жене. Ваша задача остаётся: когда объект будет готов, загрузите акт."}
                     - role: alex
                       id: "2.1/19"
+                      due_field: readyDate
+                      due_offset: -1
                       title: "Загрузить ГПР монтажа"
                       ask: "{deal}: Саш, составь ГПР монтажа по раскладке и сроку поставки и загрузи."
                       docs: [layout]
@@ -1220,6 +1251,8 @@ stages:
                       options: [{label: "Загрузить", upload: gpr, clear: [layout_mismatch, site_not_ready], requires: [layout], reply: "Принято. Написал в группу «Монтаж: готов к монтажу».", group: "Монтаж: готов к монтажу"}]
             - role: manager
               id: "2.1/8"
+              due_field: readyDate
+              due_offset: -1
               title: "Выставить счёт 30% и отправить заказчику"
               ask: "{deal}: {managerName|Данил}, выставь в 1С счёт на предоплату 30%, отправь его заказчику вместе с договором и попроси вернуть договор подписанным. Счёт прикрепи сюда."
               docs: [mont_contract]
@@ -1227,6 +1260,8 @@ stages:
               options: [{label: "Загрузить счёт", upload: mont_invoice, reply: "Счёт в сделке."}]
             - role: manager
               id: "2.1/7"
+              due_field: readyDate
+              due_offset: -1
               date_check: {field: montPrepayDue, doc: mont_contract_signed}
               title: "Загрузить договор на монтаж от заказчика"
               ask: "{deal}: {managerName|Данил}, загрузи договор на монтаж, подписанный заказчиком. Срок предоплаты бот берёт из договора. Если в договоре срока нет — впиши, когда заказчик обещал оплатить."
@@ -1348,6 +1383,8 @@ stages:
     - - role: yulia
         card: '3'
         id: 3/6
+        due_field: productionDue
+        due_offset: -7
         head: Шаг 3 · Заявка и машина
         title: Заполнить фуру
         ask: '{deal}: Юль, заполни состав фуры: какие заказы, по сколько дверей и кого выгружаем первым.'
@@ -1395,6 +1432,8 @@ stages:
         - role: ruslan
           card: '3'
           id: 3/5
+          due_field: productionDue
+          due_offset: -1
           head: Шаг 3 · Заявка и машина
           title: Загрузить документы машины и водителя
           ask: '{deal}: Руслан, загрузи фото техпаспорта и водительского удостоверения. Имя водителя и номер машины бот прочитает сам, ты проверишь, поправишь и впишешь телефон водителя.'
@@ -1421,6 +1460,8 @@ stages:
     - - role: sveta
         card: '4'
         id: 4/1
+        due_field: productionDue
+        due_offset: -1
         head: Шаг 4 · Договор и доверенность
         title: Отправить договор перевозки в УчётЭДО
         ask: '{deal}: Свет, черновик договора перевозки готов: скачай, проверь, при необходимости поправь и загрузи свою редакцию. Потом отправь перевозчику в УчётЭДО.'
@@ -1479,6 +1520,8 @@ stages:
         - role: sveta
           card: '4'
           id: 4/3
+          due_field: productionDue
+          due_offset: -1
           head: Шаг 4 · Договор и доверенность
           title: Сделать доверенность на водителя
           ask: '{deal}: Свет, сделай доверенность на водителя {driverName|по заявке}{truckNumber?, машина :}{truckNumber|} и загрузи сюда.'
@@ -1512,6 +1555,8 @@ stages:
         - role: yulia
           card: '4'
           id: 4/7
+          due_field: productionDue
+          due_offset: -1
           head: Шаг 4 · Договор и доверенность
           title: Отправить заводу доверенность и данные водителя
           ask: '{deal}: Юль, письмо заводу с доверенностью и данными водителя готово: проверь почту завода и отправь.'
@@ -1583,6 +1628,7 @@ stages:
           - Наша подпись
     - []
   - key: POGRUZKA
+    stage_days: 1
     label: Погрузка
     next: V_PUTI
     require_before_departure: ['5/10', '5/18', '5/19']
@@ -1785,6 +1831,7 @@ stages:
         - role: anara
           card: '7'
           id: 7/1
+          due_field: borderDate
           head: Шаг 7 · СНТ
           title: Проверить позиции в Нацкаталоге
           ask: '{deal}: Анар, проверь в Нацкаталоге позиции накладной ({positionsCount|все}).'
@@ -1803,6 +1850,7 @@ stages:
         - role: anara
           card: '7'
           id: 7/3
+          due_field: borderDate
           head: Шаг 7 · СНТ
           title: Оформить и подписать СНТ
           autofill: shipment_facts
@@ -1835,6 +1883,7 @@ stages:
           - {label: Сумма накладной, value: '{waybillSum|Проверьте в накладной завода}'}
     - []
   - key: V_PUTI
+    stage_days: 3
     group_on_enter: Выехала машина
     label: В пути
     next: GRANICA
@@ -1956,6 +2005,8 @@ stages:
       - role: erkanat
         card: '10'
         id: 10/1
+        due_field: readyDate
+        due_offset: -1
         head: Шаг 10 · Подготовка к разгрузке
         title: Отправить чек-лист начальнику участка
         ask: '{deal}: Ерканат, машина в пути. Спроси начальника участка: есть ли место, проезд, поддоны, кран.'
@@ -1982,6 +2033,8 @@ stages:
         - role: erkanat
           card: '10'
           id: 10/2
+          due_field: readyDate
+          due_offset: -1
           head: Шаг 10 · Подготовка к разгрузке
           title: Ответ начальника участка
           ask: '{deal}: Ерканат, что ответил начальник участка?'
@@ -2009,6 +2062,8 @@ stages:
         - role: erkanat
           card: '10'
           id: 10/6
+          due_field: readyDate
+          due_offset: -1
           head: Шаг 10 · Подготовка к разгрузке
           title: Договориться с грузчиками
           ask: '{deal}: Ерканат, договорись с грузчиками о дате и цене. Цену фиксируем заранее — на месте не торгуемся. Впиши цену ниже.'
@@ -2035,12 +2090,15 @@ stages:
       flag: sntIssued
       message: Перед прохождением границы нужен номер СНТ
   - key: GRANICA
+    stage_days: 2
     label: Граница пройдена
     next: RAZGRUZKA
     waves:
     - - role: manager
         card: '9'
         id: 9/1
+        due_field: readyDate
+        due_offset: -1
         head: Шаг 9 · Заказ в 1С
         title: Создать и провести заказ в 1С
         ask: '{deal}: {managerName|Данил}, создай заказ в 1С по СНТ и проведи.'
@@ -2069,6 +2127,8 @@ stages:
         - role: buh
           card: '9'
           id: 9/2
+          due_field: readyDate
+          due_offset: -1
           head: Шаг 9 · Заказ в 1С
           title: Провести реализацию и загрузить накладные
           ask: '{deal}: Сделай реализацию по заказу 1С и доверенности, проведи накладные и загрузи их. У каждой позиции должно быть основание.'
@@ -2112,6 +2172,8 @@ stages:
         - role: erkanat
           card: '10'
           id: 10/10
+          due_field: readyDate
+          due_offset: -1
           head: Шаг 10 · Подготовка к разгрузке
           title: Подтвердить готовность приёмки
           ask: '{deal}: Ерканат, отправь водителю ссылку 2ГИС. Проверь сводку: участок, грузчики, водитель.'
@@ -2157,6 +2219,7 @@ stages:
           - {key: siteReadyDate, label: Участок будет готов, type: date, required: false, not_past: true}
     - []
   - key: RAZGRUZKA
+    stage_days: 0
     label: Разгрузка
     next: NAKLADNYE
     waves:
@@ -2315,6 +2378,7 @@ stages:
                 reply: Передал Ерканату. Когда оригиналы будут у вас, нажмите «Приняли документы».
     - []
   - key: NAKLADNYE
+    stage_days: 2
     label: Подпись накладных
     next: OZHIDAET_OPLATU
     waves:
@@ -2383,6 +2447,7 @@ stages:
     - - role: manager
         card: '13'
         id: 13/1
+        due_field: paymentDue
         head: Шаг 13 · Оплата
         title: Отправить требование оплаты
         ask: '{deal}: {managerName|Данил}, отправь заказчику требование оплаты. Сумму и срок посчитал бот.'
@@ -2450,6 +2515,7 @@ stages:
         - role: manager
           card: '13'
           id: 13/7
+          due_field: paymentDue
           head: Шаг 13 · Оплата
           title: Загрузить платёжку заказчика
           ask: '{deal}: {managerName|Данил}, проверь выписку и загрузи платёжку заказчика.'
@@ -2465,6 +2531,7 @@ stages:
         - role: buh
           card: '13'
           id: 13/8
+          due_field: paymentDue
           head: Шаг 13 · Оплата
           title: Подтвердить оплату по выписке
           ask: '{deal}: Найдите оплату заказчика в выписке и отметьте, вся ли сумма пришла.'
@@ -2632,8 +2699,7 @@ option_sets:
     - {label: "Оплата пришла"}
     - {label: "Не оплатил в срок", reason: true, then: payment_decide}
   payment_decide:
-    - {label: "Остановить монтаж до оплаты", then: payment_wait}
-    - {label: "Не останавливать", then: payment_wait}
+    - {label: "Передать в бухгалтерию для проверки оплаты", then: payment_wait}
 
 # Проблемные ветки: задачи, которые открывает вариант ответа (`then`). Причина из прошлого ответа попадает в текст задачи.
 # Задача ветки встаёт в текущий шаг сделки и держит переход (если не `blocking: false`).
@@ -2699,5 +2765,5 @@ branches:
   payment_rest:   {role: manager, card: "13", blocking: false, due_days: 2, opts: decided, task: "Заказчик оплатил не всю сумму. Напомнить об остатке."}
   invoice_correct: {role: buh, card: "11а", due_days: 1, opts: invoice_correct, task: "Принято меньше, чем в накладной. Исправить накладные под принятое количество до подписи."}
   claim_escalate: {role: zhenya, card: "11а", due_days: 1, opts: decided, task: "Завод 5 дней молчит по рекламации. Повторное письмо ушло, нужно решение Опердира."}
-  payment_decide: {role: zhenya, card: "13", due_days: 1, opts: payment_decide, task: "Заказчик не оплатил поставку в срок. Решить по монтажу.", info: &debt [{label: Долг, value: "{paymentRest}"}, {label: Срок по договору, value: "{contractPaymentDue}"}, {label: Просрочка, value: "{overdueDays}"}, {label: Обещал оплатить, value: "{promisedPayDate}"}]}
+  payment_decide: {role: zhenya, card: "13", due_days: 1, opts: payment_decide, task: "Заказчик не оплатил поставку в срок. Проверьте сумму долга и передайте в бухгалтерию.", info: &debt [{label: Долг, value: "{paymentRest}"}, {label: Срок по договору, value: "{contractPaymentDue}"}, {label: Просрочка, value: "{overdueDays}"}, {label: Обещал оплатить, value: "{promisedPayDate}"}]}
   payment_wait:   {role: buh, card: "13", due_days: 3, opts: payment, task: "Ждём оплату после просрочки. Найти оплату в выписке и отметить её.", info: *debt}

@@ -661,7 +661,16 @@ def step_of(row: tuple) -> dict | None:
     """Шаг процесса задачи: из сохранённого JSON, а для старых задач — поиском по этапу, роли и карточке."""
     _, _, stage, wave, role, card, _, spec = row
     if spec:
-        return json.loads(spec)
+        step = json.loads(spec)
+        # У уже открытых задач сохранена прежняя версия формы.
+        if step.get("id") == "1/6":
+            fields = step.get("fields", [])
+            if fields and not any(f["key"] == "invoiceNumber" for f in fields):
+                fields.insert(1, {"key": "invoiceNumber", "label": "Номер счёта", "required": False})
+            for field in fields:
+                if field["key"] == "factoryReadyDate":
+                    field["required"] = True
+        return step
     waves = STAGES.get(stage, {}).get("waves", [])
     for s in (waves[wave] if wave < len(waves) else []):
         if s["role"] == role and s["card"] == card:
@@ -722,6 +731,26 @@ class Engine:
         except ValueError:
             return None
 
+    def stage_limit(self, stage: dict, step: dict, deal: dict) -> str | None:
+        """Общий срок от входа в этап. Параллельные ветки и переносы живут по своему графику."""
+        days = stage.get("stage_days")
+        if days is None or step.get("branch") or step.get("card") == "7":
+            return None
+        if step.get("blocking") is False and stage["key"] not in {"POGRUZKA", "RAZGRUZKA"}:
+            return None
+        if any(step.get(k) for k in ("_on", "_due", "_test_opened_on", "weekly", "due_today")):
+            return None
+        if self.store.deal(deal["id"])[0] != stage["key"]:
+            return None
+        since = self.store.stage_since(deal["id"])
+        if not since:
+            return None
+        start = datetime.fromisoformat(since).astimezone(BUSINESS_TZ)
+        limit = start + timedelta(days=days)
+        if days == 0:
+            limit = limit.replace(hour=18, minute=0, second=0, microsecond=0)
+        return limit.isoformat()
+
     def due_from_field(self, step: dict, deal: dict) -> str | None:
         """Срок задачи по дате из сделки (`due_field` ± `due_offset`), 18:00 по Астане."""
         deal = self.trucks.view(deal, step)
@@ -731,14 +760,16 @@ class Engine:
             return datetime.fromisoformat(step['_test_opened_on']).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
         if step.get('_on'):
             return datetime.fromisoformat(step['_on']).replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
+        cap = step.get("_stage_limit")
         value = deal.get(step.get("due_field"))
         if not value:
-            return None
+            return cap
         try:
             day = datetime.fromisoformat(calendar_date(str(value))) + timedelta(days=step.get("due_offset", 0))
         except ValueError:
-            return None
-        return day.replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
+            return cap
+        deadline = day.replace(hour=18, tzinfo=BUSINESS_TZ).isoformat()
+        return min(deadline, cap) if cap else deadline
 
     @staticmethod
     def due_limit(step: dict, deal: dict) -> str | None:
@@ -1357,6 +1388,10 @@ class Engine:
             payload['dueAt'] = datetime.combine(day, now.time(), tzinfo=BUSINESS_TZ).isoformat()
         if step.get("due_today"):  # дело дня погрузки: срок — сегодня до 18:00 по Астане
             payload["dueAt"] = datetime.now(BUSINESS_TZ).replace(hour=18, minute=0, second=0, microsecond=0).isoformat()
+        if limit := self.stage_limit(stage, step, deal):
+            if payload.get("dueAt") and datetime.fromisoformat(payload["dueAt"]) < datetime.fromisoformat(limit):
+                limit = payload["dueAt"]
+            step = {**step, "_stage_limit": limit}
         if due := self.due_from_field(step, deal):
             payload["dueAt"] = due
         if payload.get("dueAt") and (limit := self.due_limit(step, deal)) and limit < payload["dueAt"][:10]:
@@ -1543,6 +1578,8 @@ class Engine:
                   for k, f in field_defs.items()}
         required_fields = [f for f in step.get('fields') or [] if f.get('required', True) or (
             f.get('required_when') and values.get(f['required_when']['key']) == f['required_when']['value'])]
+        if step.get("id") == "1/6" and opt.get("save") and not values.get("factoryReadyDate"):
+            raise ValueError("Укажите дату готовности по счёту завода.")
         if opt.get("save") and any(not values[f["key"]] for f in required_fields):
             missing = [('Требования заказчика' if f['key'] == 'salesRequirements' else f['label'])
                        for f in required_fields if not values[f['key']]]

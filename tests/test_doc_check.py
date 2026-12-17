@@ -132,12 +132,27 @@ class DocCheckTests(unittest.TestCase):
         self.assertEqual(res["prefill"], {"factoryAdvanceSum": "525000", "factoryAdvanceDue": "2026-10-15"})
         self.assertFalse(check(INVOICE, summary(INVOICE), "payment")["ok"])
 
+    def test_advance_invoice_with_vat_and_relative_factory_deadline(self):
+        bill = ("СЧЁТ НА АВАНС № 612-А от 9.12.2026\nАванс 30% по счёту № 612\n"
+                "Итого к оплате (с НДС) 8 250 000\nОплатить до 14.12.2026")
+        values = check(bill, {}, "invoice", "factory_bill")["prefill"]
+        self.assertEqual(values["invoiceNumber"], "612-А")
+        self.assertEqual(values["factoryBillSum"], "8250000")
+        self.assertEqual(values["factoryAdvanceSum"], "8250000")
+        self.assertNotIn("factoryReadyDate", values)
+        spec = ("СПЕЦИФИКАЦИЯ ЗАВОДА № 612 от 9.12.2026\n"
+                "Срок изготовления — 30 календарных дней после получения аванса.")
+        result = check(spec, {}, "spec", "spec_final")
+        self.assertEqual(result["prefill"]["orderNumber"], "612")
+        self.assertIn("30 дн.", result["message"])
+        self.assertNotIn("factoryReadyDate", result["prefill"])
+
     def test_factory_bill_keeps_order_total_and_advance_apart(self):
         text = ("СЧЁТ НА ОПЛАТУ № 5500\nЗаказ завода № 5500\nСумма: 12 000 000 тенге\n"
                 "Итого: 12 000 000\nАванс 30%: 3 600 000 тенге\nГотовность: 12.12.2026")
         res = check(text, {}, "invoice", "factory_bill")
         self.assertEqual(res["prefill"], {"factoryBillSum": "12000000", "factoryAdvanceSum": "3600000",
-                                          "orderNumber": "5500", "factoryReadyDate": "2026-12-12"})
+                                          "invoiceNumber": "5500", "orderNumber": "5500", "factoryReadyDate": "2026-12-12"})
         self.assertNotIn("от 12.12.2026", res["message"])  # срок готовности — не дата счёта
         self.assertEqual(check(text, {}, "invoice", "factory_invoice")["prefill"]["factoryAdvanceSum"], "3600000")
         self.assertEqual(check(text, {}, "invoice", "customer_invoice")["prefill"], {"customerAdvanceSum": "3600000"})

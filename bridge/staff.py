@@ -6,8 +6,10 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from core_accounts import ADMIN_ROLE
+import installation_switch
 
 class StaffChange(BaseModel):
+    edit_id: str | None = Field(default=None, max_length=36)
     login: str = Field(min_length=1, max_length=160)
     name: str = Field(min_length=1, max_length=120)
     roles: list[str] = Field(min_length=1, max_length=30)
@@ -36,6 +38,12 @@ def configure_staff(app, auth, engine, crm, process):
                     if person['twenty_member_id']:
                         crm.update('tasks',task_id,{'assigneeId':person['twenty_member_id']})
 
+    @app.get('/admin',include_in_schema=False)
+    def owner_home(request:Request):
+        if admin(request) != 'admin':
+            raise HTTPException(403,'Нет доступа')
+        return FileResponse(Path(__file__).with_name('static')/'owner.html',headers={'Cache-Control':'private, no-store'})
+
     @app.get('/staff',include_in_schema=False)
     def page(request:Request):
         admin(request)
@@ -45,9 +53,10 @@ def configure_staff(app, auth, engine, crm, process):
     def people(request:Request):
         admin(request)
         roles={k:{'name':r['name'],'agent':r['agent']} for k,r in process['roles'].items()}
-        roles['foreman']={'name':'Бригадир · только монтаж','agent':None}
+        if installation_switch.ENABLED:
+            roles['foreman']={'name':'Бригадир · только монтаж','agent':None}
         roles[ADMIN_ROLE]={'name':'Администратор (видит все сделки)','agent':None}
-        return {'items':auth.accounts.list(), 'roles':roles}
+        return {'items':[p for p in auth.accounts.list() if installation_switch.ENABLED or 'foreman' not in p['roles']], 'roles':roles}
 
     @app.get('/api/admin/staff/members')
     def members(request:Request):
@@ -57,6 +66,8 @@ def configure_staff(app, auth, engine, crm, process):
     @app.post('/api/admin/staff')
     def save(change:StaffChange,request:Request):
         actor = admin(request)
+        if not installation_switch.ENABLED and 'foreman' in change.roles:
+            raise HTTPException(422,'Роль недоступна')
         if 'foreman' in change.roles and (change.roles!=['foreman'] or (change.active and not change.deal_scope)):
             raise HTTPException(422,'Бригадиру нужна отдельная роль и список объектов')
         if any(role!='foreman' and role not in process['roles'] and role != ADMIN_ROLE for role in change.roles):
@@ -72,7 +83,7 @@ def configure_staff(app, auth, engine, crm, process):
             raise HTTPException(422, 'Сделка не найдена')
         try:
             person = auth.accounts.save(login,change.name,change.roles,actor,active=change.active,
-                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password,email=change.email,deal_scope=scope)
+                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password,email=change.email,deal_scope=scope,edit_id=change.edit_id)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
         auth.refresh()

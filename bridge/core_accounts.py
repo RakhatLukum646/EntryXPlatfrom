@@ -44,7 +44,10 @@ class CoreAccounts:
             if 'email' not in {r['name'] for r in db.execute('PRAGMA table_info(core_accounts)')}:
                 db.execute('ALTER TABLE core_accounts ADD COLUMN email TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS core_password_resets(token_hash TEXT PRIMARY KEY,login TEXT NOT NULL,version INTEGER NOT NULL,created REAL NOT NULL,expires REAL NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS previous_logins(login TEXT PRIMARY KEY, account_id TEXT NOT NULL)')
             for prefix, name, roles in ROSTER:
+                if db.execute('SELECT 1 FROM previous_logins WHERE login=?',(prefix+'@entryx.kz',)).fetchone():
+                    continue
                 db.execute('INSERT OR IGNORE INTO core_accounts(login,id,name,roles,created_at) VALUES(?,?,?,?,?)',
                            (prefix+'@entryx.kz', str(uuid4()), name, json.dumps(roles), now()))
 
@@ -75,7 +78,7 @@ class CoreAccounts:
                                 'session_version': str(r['version']), 'account_id': r['id']}
                     for r in db.execute('SELECT * FROM core_accounts WHERE active=1 AND password_hash IS NOT NULL')}
 
-    def save(self, login, name, roles, actor, *, active=False, twenty_member_id=None, password=None, email=None, deal_scope=None):
+    def save(self, login, name, roles, actor, *, active=False, twenty_member_id=None, password=None, email=None, deal_scope=None, edit_id=None):
         login = login.strip().lower()
         if not login or any(c in login for c in '|\r\n') or len(login)>160:
             raise ValueError('Некорректный должностной логин')
@@ -84,7 +87,27 @@ class CoreAccounts:
         if password is not None and len(password)<12:
             raise ValueError('Пароль должен содержать не меньше 12 символов')
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
             old = db.execute('SELECT * FROM core_accounts WHERE login=?', (login,)).fetchone()
+            if edit_id == '' and old:
+                raise ValueError('Этот логин уже занят')
+            if edit_id:
+                if old and old['id'] != edit_id:
+                    raise ValueError('Этот логин уже занят')
+                old = db.execute('SELECT * FROM core_accounts WHERE id=?',(edit_id,)).fetchone()
+                if not old:
+                    raise ValueError('Сотрудник не найден')
+            if db.execute('SELECT 1 FROM previous_logins WHERE login=? AND account_id!=?', (login,old['id'] if old else '')).fetchone():
+                raise ValueError('Логин ранее использовался другим сотрудником')
+            if db.execute('SELECT 1 FROM core_accounts WHERE email=? AND id!=?',(login,old['id'] if old else '')).fetchone():
+                raise ValueError('Логин совпадает с почтой другого сотрудника')
+            if old and old['login'] != login:
+                previous = old['login']
+                db.execute('INSERT OR IGNORE INTO previous_logins VALUES(?,?)',(previous,old['id']))
+                db.execute('UPDATE core_accounts SET login=? WHERE id=?',(login,old['id']))
+                db.execute('UPDATE core_assignments SET login=? WHERE login=?',(login,previous))
+                db.execute('UPDATE core_account_history SET login=? WHERE login=?',(login,previous))
+                db.execute('DELETE FROM core_password_resets WHERE login=?',(previous,))
             encoded = password_hash(password) if password else old['password_hash'] if old else None
             # None — почту не меняли; пустая строка — убрали.
             email = (old['email'] if old else None) if email is None else email.strip().lower() or None
@@ -101,7 +124,7 @@ class CoreAccounts:
                 if deal_scope and db.execute("SELECT 1 FROM core_assignments WHERE login=? LIMIT 1", (login,)).fetchone():
                     raise ValueError("Ограничение доступно до первого назначения")
                 db.execute("UPDATE core_accounts SET deal_scope=? WHERE login=?", (json.dumps(deal_scope) if deal_scope else None, login))
-            body = {'before': self.public(old) if old else None, 'after': {'name': name.strip(), 'roles': roles, 'active': active, 'email': email}, 'password_reset': bool(password), 'deal_scope':deal_scope}
+            body = {'before': self.public(old) if old else None, 'after': {'login': login, 'name': name.strip(), 'roles': roles, 'active': active, 'email': email}, 'password_reset': bool(password), 'deal_scope':deal_scope}
             db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)', (str(uuid4()),login,actor,now(),json.dumps(body,ensure_ascii=False)))
         return next(r for r in self.list() if r['login']==login)
 
@@ -156,7 +179,9 @@ class CoreAccounts:
                   and (not p.get('deal_scope') or deal.get('id') in p['deal_scope'])]
         preferred = deal.get('managerLogin') if role=='manager' else None
         if preferred:
-            return next((p for p in people if p['login']==preferred), None)
+            with self.connect() as db:
+                prior = db.execute('SELECT account_id FROM previous_logins WHERE login=?',(preferred,)).fetchone()
+            return next((p for p in people if p['login']==preferred or (prior and p['id']==prior[0])), None)
         owner = deal.get('ownerId')
         return next((p for p in people if owner and p['twenty_member_id']==owner), None) or next(iter(people), None)
 

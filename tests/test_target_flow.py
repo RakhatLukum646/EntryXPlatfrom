@@ -358,6 +358,38 @@ class TargetFlowTests(unittest.TestCase):
         self.engine.create_tasks(self.crm.get("opportunities", self.deal["id"]), STAGES[stage], wave, [STEP_CATALOG[screen]])
         return self.find(screen)
 
+    def test_shared_v4_limit_and_legacy_bill(self):
+        self.store.log("project1", "stage", "Сверка")
+        since = datetime.fromisoformat(self.store.stage_since("project1"))
+        row = self.start("1/6", "SVERKA")
+        expected = since + timedelta(days=3)
+        self.assertEqual(datetime.fromisoformat(self.crm.get("tasks",row[0])["dueAt"]), expected)
+        legacy = step_of(row)
+        legacy["fields"] = [dict(f, required=False) for f in legacy["fields"] if f["key"] != "invoiceNumber"]
+        self.store.db.execute("UPDATE task SET spec=? WHERE id=?", (json.dumps(legacy),row[0]))
+        fields = {f["key"]: f for f in step_of(self.store.task_row(row[0]))["fields"]}
+        self.assertIn("invoiceNumber", fields)
+        self.assertTrue(fields["factoryReadyDate"]["required"])
+        with self.assertRaisesRegex(ValueError, "дату готовности"):
+            self.engine.answer(row[0],0,files=[("bill.pdf",b"1","factory_bill"),("spec.pdf",b"2","spec_final")])
+        self.assertEqual(self.crm.get("tasks",row[0])["status"], "TODO")
+        next_row = self.start("1/7", "SVERKA")
+        self.assertEqual(datetime.fromisoformat(self.crm.get("tasks",next_row[0])["dueAt"]), expected)
+
+    def test_bill_prefill_separates_invoice_order_and_payment_date(self):
+        text = "Счёт на оплату № 612-А от 09.12.2026\nОплатить до 14.12.2026\nСтоимость заказа: 120 000\nАванс 30%"
+        values = doc_check.check(text, {}, "invoice", "factory_bill")["prefill"]
+        self.assertEqual(values["invoiceNumber"], "612-А")
+        self.assertEqual(values["factoryBillDate"], "2026-12-09")
+        self.assertEqual(values["factoryBillSum"], "120000")
+        self.assertEqual(values["factoryAdvanceSum"], "36000")
+        self.assertNotIn("factoryReadyDate", values)
+        self.assertNotIn("orderNumber", values)
+        spec = "Спецификация № 77\nНомер заказа: А-15\nГотовность: 23.12.2026"
+        values = doc_check.check(spec, {}, "spec", "spec_final")["prefill"]
+        self.assertEqual(values["factoryReadyDate"], "2026-12-23")
+        self.assertEqual(values["orderNumber"], "А-15")
+
     def test_upgrade_skips_deleted_deal_without_closing_or_creating_tasks(self):
         import json
         row = self.start("1/1", stage="DOGOVOR")

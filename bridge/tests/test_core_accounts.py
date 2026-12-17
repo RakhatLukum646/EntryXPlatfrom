@@ -25,6 +25,20 @@ class CoreAccountTests(unittest.TestCase):
     def activate(self,login=None,name='Данил',password='one-time-password'):
         return self.account.save(login or self.person,name,['manager'],'admin',active=True,password=password)
 
+    def test_change_login_preserves_person_and_tasks(self):
+        person = self.activate()
+        self.account.assign('task','one','manager',self.person,'admin')
+        new = 'changed@entryx.kz'
+        with self.assertRaises(ValueError):
+            self.account.save('engineering@entryx.kz','Данил',['manager'],'admin',edit_id=person['id'])
+        updated = self.account.save(new,'Данил',['manager'],'admin',edit_id=person['id'],active=True)
+        reopened = type(self.account)(self.account.path)
+        self.assertEqual(updated['id'],person['id'])
+        self.assertTrue(reopened.visible('task',new))
+        self.assertEqual(reopened.resolve('manager',{'id':'one','managerLogin':self.person})['login'],new)
+        self.assertNotIn(self.person,[r['login'] for r in reopened.list()])
+        self.assertGreaterEqual(len(reopened.history(new)),2)
+
     def test_manager_scope(self):
         self.account.save(self.person,'Данил',['manager'],'admin',active=True,password='initial-password',
                           deal_scope=['one','two'])
@@ -125,8 +139,10 @@ class CoreAccountTests(unittest.TestCase):
         configure_staff(app,self.auth,SimpleNamespace(store=store),crm,PROCESS)
         with TestClient(app) as client:
             client.cookies.set(COOKIE,self.auth.issue(self.person))
+            self.assertEqual(client.get('/admin').status_code,403)
             self.assertEqual(client.get('/api/admin/staff').status_code,403)
             client.cookies.set(COOKIE,self.auth.issue('admin'))
+            self.assertIn('Доброе утро, Юсуп',client.get('/admin').text)
             self.assertEqual(client.get('/api/admin/staff').status_code,200)
             self.assertNotIn('password_hash',client.get('/api/admin/staff').text)
             response=client.post('/api/admin/staff',json={'login':self.person,'name':'Новый','roles':['manager'],'active':True,'issue_password':True})
