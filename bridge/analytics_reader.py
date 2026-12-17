@@ -47,11 +47,6 @@ def aggregate(engine, deals, days, scope):
     shipping = logistics(s,'')['k']
     q = quality(s,'')
     issues = list(s.period_facts('issue','claim'))
-    with engine.store.lock:
-        db = engine.store.db
-        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='installation_state'").fetchone()
-        states = [json.loads(body) for key,body in db.execute('SELECT deal,body FROM installation_state')
-                  if key in s.deals] if exists else []
     def values(tiles, labels):
         return {label: None if tile['v']=='—' else tile['v'] for label,tile in zip(labels,tiles,strict=True)}
     stages = Counter(STAGES[d['stage']]['label'] for d in orders)
@@ -71,13 +66,7 @@ def aggregate(engine, deals, days, scope):
         logistics=values(shipping,['trips','shipping_per_door','on_time_dispatch','median_days','unloading_per_door']),
         quality=dict(**values(q['k'],['losses','issues','on_time_in_full','claims_per_100_doors','caught_before_dispatch']),
                      issue_records=len(issues),open_records=sum(not x.get('resolved') for x in issues),
-                     claim_records=sum(x['kind']=='claim' for x in issues)),
-        installation=dict(tracked=len(states),in_progress=sum(x.get('stage')==5 for x in states),
-                          handed_over=sum(bool(x.get('handover')) for x in states),
-                          awaiting_act=sum(bool(x.get('pending')) for x in states),
-                          installed_doors=sum(len(x['done']) for x in states),
-                          planned_doors=sum(len(x['doors']) for x in states),
-                          training=sum(bool(x.get('demo')) for x in states)))
+                     claim_records=sum(x['kind']=='claim' for x in issues)))
 
 
 def configure_reader(app, engine, crm, auth):

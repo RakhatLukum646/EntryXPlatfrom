@@ -15,14 +15,14 @@ from analytics_reader import aggregate, PERIODS, TTL, admin
 PATH = '/entryx-mcp'
 KEYS = '/api/analytics-mcp/keys'
 VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26')
-SECTIONS = ('people', 'deals', 'logistics', 'quality', 'installation')
+SECTIONS = ('people', 'deals', 'logistics', 'quality')
 SCOPES = ('unmarked', 'marked', 'all')
 COMMON = ('as_of', 'period_start', 'days', 'scope', 'included', 'crm_total',
           'marked_total', 'unknown_stage', 'caveat')
 NO_STORE = {'Cache-Control': 'no-store'}
 INSTRUCTIONS = ('Указывай дату, период, выборку и пробелы данных. null не равен нулю. '
                 'Сравнивай marked и unmarked отдельно. Фильтр по названию неточен. '
-                'Монтаж и открытые задачи показаны на момент запроса. Суммы в тенге, '
+                'Открытые задачи показаны на момент запроса. Суммы в тенге, '
                 'win в процентах, margin как доля. Отделяй предположения от фактов.')
 
 
@@ -33,7 +33,7 @@ def tool(section):
     if section:
         props['section'] = dict(type='string', enum=list(SECTIONS))
     return dict(name='entryx_report' if section else 'entryx_current',
-                description=('Раздел аналитики Entryx по ролям, сделкам, логистике, качеству или монтажу.'
+                description=('Раздел аналитики Entryx по ролям, сделкам, логистике или качеству.'
                              if section else 'Текущая общая сводка Entryx CRM и показатели за период.'),
                 annotations=dict(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
                 inputSchema=dict(type='object', properties=props, additionalProperties=False,

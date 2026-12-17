@@ -113,6 +113,7 @@ app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
 from core_context import identity as core_identity, can_see_task, can_see_deal
+import installation_switch
 from staff import configure_staff
 assign_staff_tasks = configure_staff(app,auth,engine,crm,PROCESS)
 from analytics_reader import configure_reader, PATH as ANALYTICS_READER_PATH
@@ -145,6 +146,11 @@ async def require_login(request: Request, call_next):
             return RedirectResponse("/login?next=" + quote(nxt, safe=""), status_code=303)
         return JSONResponse({"detail": "Войдите в приложение"}, status_code=401)
     agents = auth.agents_of(login)
+    if not installation_switch.ENABLED:
+        if path.startswith(('/installation','/api/installation','/service-install')):
+            return JSONResponse({'detail':'Страница не найдена'},status_code=404)
+        if agents == ['foreman'] and path not in {'/api/logout','/api/whoami'}:
+            return JSONResponse({'detail':'Доступ приостановлен'},status_code=403)
     if agents == ['foreman']:
         if path in {'/','/app'}:
             return RedirectResponse('/installation',status_code=303)
@@ -297,7 +303,7 @@ def sync_once() -> dict:
         with lock:
             deals = crm.list("opportunities")
             assign_staff_tasks()
-            service_desk.business.sync_core(deals)
+            service_desk.business.sync_core(installation_switch.service_snapshot(deals))
         marks.append(("подготовка", time.monotonic()))
         for deal in deals:
             lock.let_waiting_go()
@@ -368,7 +374,8 @@ def poll_forever() -> None:
         except Exception:
             log.exception("doc reader poll failed")
         try:
-            engine.installation_followup.tick(crm.list('opportunities'))
+            if installation_switch.ENABLED:
+                engine.installation_followup.tick(crm.list('opportunities'))
         except Exception:
             log.exception("installation follow-up failed")
         try:
@@ -476,7 +483,8 @@ def deal_facts(deal: dict) -> list[str]:
                           "договор № {customerContractNumber|не распознан}; получатель {ourCompanyName|не указан}; "
                           "реквизиты: {ourRequisites|в счёте, не выдумывай их}",
                           {**deal, **engine.suggested({"autofill": "customer_contract"}, deal), "paymentRest": rest}))
-    docs = engine.store.docs(deal_id)
+    docs = [d for d in engine.store.docs(deal_id)
+            if installation_switch.ENABLED or not d['kind'].startswith('install_')]
     latest = {d["kind"]: d["id"] for d in docs if d["kind"] in DOC_TYPES}
     from_pto = views.pto.result_ids(deal_id) if views.pto else set()
     names = [DOC_TYPES[k] + (" (последняя версия из сервиса ПТО)" if v in from_pto else "") for k, v in latest.items()]
@@ -797,7 +805,8 @@ async def bot_letter(request: Request) -> dict:
 
 FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
 from installations import configure_installations, access as installation_access
-configure_installations(app, crm, engine, FILES_DIR, service_desk)
+if installation_switch.ENABLED:
+    configure_installations(app, crm, engine, FILES_DIR, service_desk)
 from open_today import configure_open_today
 configure_open_today(app, engine, lock)
 from voice import configure_voice
@@ -1218,6 +1227,8 @@ def file_api(doc_id: str, request: Request) -> FileResponse:
     if request.state.agents == ['foreman'] and doc['kind'] not in ('layout','gpr','site_act','biot_docs','acceptance_act') and not doc['kind'].startswith('install_'):
         raise HTTPException(404,'Файл не найден')
     if doc['kind'].startswith('install_'):
+        if not installation_switch.ENABLED:
+            raise HTTPException(404, 'Файл не найден')
         installation_access(request, engine, doc['deal_id'])
         return FileResponse(path, filename=doc["name"], media_type="application/octet-stream",
                             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})

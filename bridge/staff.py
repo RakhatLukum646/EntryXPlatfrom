@@ -6,6 +6,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from core_accounts import ADMIN_ROLE
+import installation_switch
 
 class StaffChange(BaseModel):
     edit_id: str | None = Field(default=None, max_length=36)
@@ -52,9 +53,10 @@ def configure_staff(app, auth, engine, crm, process):
     def people(request:Request):
         admin(request)
         roles={k:{'name':r['name'],'agent':r['agent']} for k,r in process['roles'].items()}
-        roles['foreman']={'name':'Бригадир · только монтаж','agent':None}
+        if installation_switch.ENABLED:
+            roles['foreman']={'name':'Бригадир · только монтаж','agent':None}
         roles[ADMIN_ROLE]={'name':'Администратор (видит все сделки)','agent':None}
-        return {'items':auth.accounts.list(), 'roles':roles}
+        return {'items':[p for p in auth.accounts.list() if installation_switch.ENABLED or 'foreman' not in p['roles']], 'roles':roles}
 
     @app.get('/api/admin/staff/members')
     def members(request:Request):
@@ -64,6 +66,8 @@ def configure_staff(app, auth, engine, crm, process):
     @app.post('/api/admin/staff')
     def save(change:StaffChange,request:Request):
         actor = admin(request)
+        if not installation_switch.ENABLED and 'foreman' in change.roles:
+            raise HTTPException(422,'Роль недоступна')
         if 'foreman' in change.roles and (change.roles!=['foreman'] or (change.active and not change.deal_scope)):
             raise HTTPException(422,'Бригадиру нужна отдельная роль и список объектов')
         if any(role!='foreman' and role not in process['roles'] and role != ADMIN_ROLE for role in change.roles):

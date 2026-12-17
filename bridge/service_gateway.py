@@ -109,6 +109,7 @@ def configure_service_gateway(app,auth=None,crm=None):
         # The worker keeps only a Core snapshot; refresh it when the editor requests links.
         if path=='business/core-deals' and person['role']=='lead' and crm:
             from starlette.concurrency import run_in_threadpool
-            await run_in_threadpool(lambda: gateway.business.sync_core(crm.list('opportunities')))
+            from installation_switch import service_snapshot
+            await run_in_threadpool(lambda: gateway.business.sync_core(service_snapshot(crm.list('opportunities'))))
         return await gateway.forward(request,person)
     return gateway

@@ -44,10 +44,10 @@ def entryx_current(days: Period=30, scope: Scope='unmarked') -> dict:
 
 
 @server.tool(annotations=READ)
-def entryx_report(section: Literal['people','deals','logistics','quality','installation'],
+def entryx_report(section: Literal['people','deals','logistics','quality'],
                   days: Period=30, scope: Scope='unmarked') -> dict:
-    """Разделы Entryx: нагрузка по ролям, сделки и деньги, логистика, качество, статус монтажа.
-    Монтаж — состояние на дату запроса. Для учебных сделок укажите scope=marked."""
+    """Разделы Entryx: нагрузка по ролям, сделки и деньги, логистика, качество.
+    Для учебных сделок укажите scope=marked."""
     data=fetch(days,scope)
     return {k:data[k] for k in ('as_of','period_start','days','scope','included','crm_total',
                                 'marked_total','unknown_stage','caveat',section)}

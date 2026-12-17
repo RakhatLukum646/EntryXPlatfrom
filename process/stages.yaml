@@ -2699,8 +2699,7 @@ option_sets:
     - {label: "Оплата пришла"}
     - {label: "Не оплатил в срок", reason: true, then: payment_decide}
   payment_decide:
-    - {label: "Остановить монтаж до оплаты", then: payment_wait}
-    - {label: "Не останавливать", then: payment_wait}
+    - {label: "Передать в бухгалтерию для проверки оплаты", then: payment_wait}
 
 # Проблемные ветки: задачи, которые открывает вариант ответа (`then`). Причина из прошлого ответа попадает в текст задачи.
 # Задача ветки встаёт в текущий шаг сделки и держит переход (если не `blocking: false`).
@@ -2766,5 +2765,5 @@ branches:
   payment_rest:   {role: manager, card: "13", blocking: false, due_days: 2, opts: decided, task: "Заказчик оплатил не всю сумму. Напомнить об остатке."}
   invoice_correct: {role: buh, card: "11а", due_days: 1, opts: invoice_correct, task: "Принято меньше, чем в накладной. Исправить накладные под принятое количество до подписи."}
   claim_escalate: {role: zhenya, card: "11а", due_days: 1, opts: decided, task: "Завод 5 дней молчит по рекламации. Повторное письмо ушло, нужно решение Опердира."}
-  payment_decide: {role: zhenya, card: "13", due_days: 1, opts: payment_decide, task: "Заказчик не оплатил поставку в срок. Решить по монтажу.", info: &debt [{label: Долг, value: "{paymentRest}"}, {label: Срок по договору, value: "{contractPaymentDue}"}, {label: Просрочка, value: "{overdueDays}"}, {label: Обещал оплатить, value: "{promisedPayDate}"}]}
+  payment_decide: {role: zhenya, card: "13", due_days: 1, opts: payment_decide, task: "Заказчик не оплатил поставку в срок. Проверьте сумму долга и передайте в бухгалтерию.", info: &debt [{label: Долг, value: "{paymentRest}"}, {label: Срок по договору, value: "{contractPaymentDue}"}, {label: Просрочка, value: "{overdueDays}"}, {label: Обещал оплатить, value: "{promisedPayDate}"}]}
   payment_wait:   {role: buh, card: "13", due_days: 3, opts: payment, task: "Ждём оплату после просрочки. Найти оплату в выписке и отметить её.", info: *debt}
