@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from core_accounts import ADMIN_ROLE
 
 class StaffChange(BaseModel):
+    edit_id: str | None = Field(default=None, max_length=36)
     login: str = Field(min_length=1, max_length=160)
     name: str = Field(min_length=1, max_length=120)
     roles: list[str] = Field(min_length=1, max_length=30)
@@ -35,6 +36,12 @@ def configure_staff(app, auth, engine, crm, process):
                     auth.accounts.assign(task_id,row[1],row[4],person['login'],'system')
                     if person['twenty_member_id']:
                         crm.update('tasks',task_id,{'assigneeId':person['twenty_member_id']})
+
+    @app.get('/admin',include_in_schema=False)
+    def owner_home(request:Request):
+        if admin(request) != 'admin':
+            raise HTTPException(403,'Нет доступа')
+        return FileResponse(Path(__file__).with_name('static')/'owner.html',headers={'Cache-Control':'private, no-store'})
 
     @app.get('/staff',include_in_schema=False)
     def page(request:Request):
@@ -72,7 +79,7 @@ def configure_staff(app, auth, engine, crm, process):
             raise HTTPException(422, 'Сделка не найдена')
         try:
             person = auth.accounts.save(login,change.name,change.roles,actor,active=change.active,
-                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password,email=change.email,deal_scope=scope)
+                                        twenty_member_id=str(change.twenty_member_id) if change.twenty_member_id else None,password=password,email=change.email,deal_scope=scope,edit_id=change.edit_id)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
         auth.refresh()

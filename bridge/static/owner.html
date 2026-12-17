@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Управление · Entryx AI</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f5f3;color:#1c1c20;font:17px/1.4 system-ui,sans-serif}
+main{max-width:1040px;margin:auto;padding:38px 28px 72px}
+time{color:#66666b;font-size:20px;display:block}
+time::first-letter{text-transform:uppercase}
+h1{font-size:clamp(30px,4.8vw,48px);letter-spacing:-.045em;margin:4px 0 26px;line-height:1.2}
+nav{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+a{color:inherit;text-decoration:none;display:flex;align-items:center;gap:14px;border:1px solid #e6e6e3;background:white;border-radius:20px;padding:20px;box-shadow:0 2px 2px #10101005}
+a:is(:hover,:focus-visible){border-color:var(--ink);outline-color:var(--ink)}
+a:after{content:"↗";margin-left:auto;color:#87878b;font-size:22px}
+b{display:block;font-size:20px;letter-spacing:-.025em}
+small{display:block;color:#68686d;font-size:15px;margin-top:5px}
+svg{width:48px;height:48px;flex:none;padding:11px;border-radius:15px;color:var(--ink);background:color-mix(in srgb,currentColor 9%,white)}
+#top a{align-items:flex-start;flex-direction:column;border-radius:28px;padding:24px;position:relative;gap:16px}
+#top b{font-size:27px}
+#top small{font-size:17px}
+#top a:after{position:absolute;right:25px;top:26px}
+#top svg{width:58px;height:58px;padding:14px}
+h2{margin:32px 0 14px;font-size:23px;letter-spacing:-.03em}
+@media(max-width:680px){main{padding:24px 15px}time{font-size:16px}nav{gap:10px}#links{grid-template-columns:1fr}#top a{padding:15px;border-radius:20px}#top b{font-size:18px}#top small{font-size:14px}#top svg{width:43px;height:43px;padding:10px}#top a:after{top:17px;right:15px}nav{grid-template-columns:repeat(2,minmax(0,1fr))}b{overflow-wrap:anywhere}}
+@media(max-width:360px){nav{grid-template-columns:1fr}}
+</style>
+</head>
+<body><main>
+<time></time>
+<h1>Доброе утро, Юсуп</h1>
+<nav id="top" aria-label="Управление"></nav>
+<h2>Разделы платформы</h2>
+<nav id="links" aria-label="Разделы платформы"></nav>
+</main>
+<script>
+document.querySelector('time').textContent=new Intl.DateTimeFormat('ru-RU',{weekday:'long',day:'numeric',month:'long',timeZone:'Asia/Almaty'}).format(new Date());
+const links=[
+['Аналитика','Люди, сделки, заводы, потери и сервис','/analytics','#2559cd','M4 3v17h17M9 15V9m5 6V5m5 10v-4'],
+['Сотрудники','Назначение сотрудников, роли и доступы','/staff','#7241cc','M15 20v-2a6 5 0 0 0-12 0v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7m1 3q4 1 3 6'],
+['Отчёт о проблемах','Замечания сотрудников по шагам сделок','/step-feedback','#c54b10','M4 19V5q0-2 2-2h12q2 0 2 2v10q0 2-2 2H8l-4 4ZM12 7v4m0 2v.2'],
+['CRM','Компании, контакты и сделки в Twenty','https://85.202.192.44/','#08796e','M3 7h18v14H3zM8 7V3h8v4M3 12h18m-9-1v3'],
+['Главный экран','Рабочее пространство Entryx AI','/app#home','#2856c4','M3 10l9-7 9 7v11H3zM10 21v-7h4v7'],
+['Сделки','Задачи и чаты по проектам','/app?agent=manager&section=funnel#today','#2856c4','M2 4h20l-8 10v5l-4 2v-7Z'],
+['Монтаж','Объекты, этапы и документы','/installation','#6354bc','M4 21V3h16v18M8 21V7h8v14m-3-6h1'],
+['Сервис','Заявки, выезды и гарантия','/service?agent=service-lead&section=service#today','#bd490a','M3 20l10-15 4-2 4 4-3 4-3-2-9 13Z'],
+['Заявки','Авансы и согласования','/app#requests','#7840c9','M5 3h10l4 4v14H5zM9 12h6m-6 4h6'],
+['Пульт этапов','Управление этапами сделок','/flow-console','#146e70','M3 6h18M3 12h18M3 18h18M8 4v4m8 2v4m-6 2v4'],
+['Задачи','Список задач по сотрудникам','/tasks','#2559cd','M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9'],
+['Статус сделок','Этапы, ответственные и сроки','/status','#146e70','M4 4h16v16H4zM4 9h16M10 9v11']
+];
+links.forEach(([name,description,url,color,path],i)=>{
+ const link=document.createElement('a');
+ link.href=url;
+ link.style.setProperty('--ink',color);
+ link.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.8"><path d="'+path+'"/></svg><span><b>'+name+'</b><small>'+description+'</small></span>';
+ document.getElementById(i<4?'top':'links').append(link);
+});
+</script></body></html>
