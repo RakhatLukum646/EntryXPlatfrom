@@ -1,4 +1,4 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Договоры · Entryx</title><style>body{margin:auto;padding:4vw;background:#f6f6f4;color:#202127;font:15px system-ui}section,details{background:white;overflow:auto;border-radius:18px;padding:18px;margin:20px 0}a{color:#265bc1;text-decoration:none}table{width:100%;border-collapse:collapse}th,td{padding:12px;text-align:left;border-bottom:1px solid #eee}th{color:#646873;font-size:13px}input,select{border:1px solid #ddd;padding:10px;border-radius:10px;font:inherit;max-width:100%;margin:4px}h1{letter-spacing:-1px}</style><a href="/app">← В приложение</a><h1>Реестр договоров</h1><select id="filter"><option value="">Все статусы</option></select><input placeholder="Менеджер" id="employee"><input placeholder="Заказчик" id="customer"> <a href="/api/sales/register.xlsx">Скачать Excel</a><section><table><thead><tr><th>Договор<th>Вид<th>Заказчик<th>Объект<th>Сумма, ₸<th>Аванс<th>Поставка<th>Менеджер<th>Статус<th>Файлы</thead><tbody></tbody></table><p id="message"></p></section><details><summary>Подтверждено заказчиками</summary></details>
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Договоры · Entryx</title><style>body{margin:auto;padding:4vw;background:#f6f6f4;color:#202127;font:15px system-ui}section,details{background:white;overflow:auto;border-radius:18px;padding:18px;margin:20px 0}a{color:#265bc1;text-decoration:none}table{width:100%;border-collapse:collapse}th,td{padding:12px;text-align:left;border-bottom:1px solid #eee}th{color:#646873;font-size:13px}input,select{border:1px solid #ddd;padding:10px;border-radius:10px;font:inherit;max-width:100%;margin:4px}h1{letter-spacing:-1px}</style><a href="/app">← В приложение</a><h1>Реестр договоров</h1><select id="filter"><option value="">Все статусы</option></select><input placeholder="Менеджер" id="employee"><input placeholder="Заказчик" id="customer"> <a href="/api/sales/register.xlsx">Скачать Excel</a><section><table><thead><tr><th>Договор<th>Вид<th>Заказчик<th>Объект<th>Сумма, ₸<th>Аванс<th>Поставка<th>Менеджер<th>Статус<th>Контрольные даты<th>Файлы</thead><tbody></tbody></table><p id="message"></p></section><details><summary>Подтверждено заказчиками</summary></details>
 <script>
 (async()=>{const q=s=>document.querySelector(s),r=await fetch('/api/sales/register');if(!r.ok){q('#message').textContent='Нет доступа к реестру';return}
 const data=await r.json(),status=q('#filter');
@@ -8,8 +8,20 @@ let body=q('tbody');body.replaceChildren()
 for(let v of data.contracts){
 if(status.value&&status.value!==v.status||['employee','customer'].some(k=>!String(v[k==='employee'?'manager':k]||'').toLowerCase().includes(q('#'+k).value.toLowerCase())))continue
 const tr=body.insertRow()
-for(let text of [[v.number,v.date].filter(Boolean).join(' · '),v.type,v.customer,v.deal_name,v.amount,v.advance&&v.advance+'%',v.days&&v.days+' дн.',v.manager,v.status])tr.insertCell().textContent=text||'—'
+for(let text of [[v.number,v.date].filter(Boolean).join(' · '),v.type,[v.customer,v.buyerBin].filter(Boolean).join(' · '),v.deal_name,v.amount,v.advance&&v.advance+'% · '+(Number(v.amount)*Number(String(v.advance).replace(',','.'))/100).toLocaleString('ru',{maximumFractionDigits:2})+' ₸',v.days&&v.days+' дн.',v.manager,v.previous?'История · '+v.status:v.status,[v.expires&&'Договор до '+v.expires,v.advanceDue&&'Аванс '+v.advanceDue,v.restDue&&'Остаток '+v.restDue].filter(Boolean).join(' · ')])tr.insertCell().textContent=text||'—'
 const cell=tr.insertCell();(v.documents||[]).forEach((d,i)=>{let a=document.createElement('a');a.href='/files/'+encodeURIComponent(d);a.textContent='Файл '+(i+1)+' ';cell.append(a)})
+if(!v.previous&&v.state==='signed'){
+if(v.verifiedBy)cell.append('Проверил '+v.verifiedBy+' ')
+else{const ok=document.createElement('button');ok.textContent='Подтвердить запись';ok.onclick=async()=>{const res=await fetch('/api/sales/register/'+v.deal_id+'/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({at:v.at})});if(res.ok)location.reload();else alert('Обновите реестр')};cell.append(ok)}
+const input=document.createElement('input');input.type='file';input.accept='.pdf,.docx'
+input.onchange=async()=>{
+ const file=input.files[0];if(!file||!confirm('Подписи и изменения договора № '+v.number+' проверены? Обновить реестр из файла?'))return
+ const reader=new FileReader();reader.onload=async()=>{
+ const res=await fetch('/api/sales/register/'+v.deal_id+'/revision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,data:reader.result.split(',')[1],verified:true,at:v.at})})
+ if(res.ok)location.reload();else alert((await res.json()).detail)
+ };reader.readAsDataURL(file)
+};cell.append('Допсоглашение',input)
+}
 }
 q('#message').textContent=body.rows.length?'':'Нет записей'}
 for(let v of data.confirmed){let p=document.createElement('p');p.textContent=[v.deal_name,v.total+' ₸',v.factory,v.margin+'%'].join(' · ');q('details').append(p)}

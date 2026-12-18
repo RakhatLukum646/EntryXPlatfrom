@@ -69,6 +69,7 @@ def facts(text):
 
     fields.update(
         date=pick("(" + DATES + ")"),
+        expires=pick(r"(?:действует до|срок действия[^\n]{0,45}?до)\s*("+DATES+")"),
         days=pick(
             r"(?:срок\s+)?поставк[аи][^\n\d]{0,38}(\d{1,3})\s*(?:\([^)]*\)\s*)?(?:календ|рабоч|дн|день)"
         ),
@@ -80,6 +81,7 @@ def facts(text):
         type=pick(r"договор\s+([^№\n]+)"),
         paymentDays=contract_facts(text, None).get("prefill", {}).get("paymentDays")
         or pick(r"(?:остат\w+|оплат\w+)[^\n\d]{0,35}(\d+)\s*(?:рабоч|календ|дн)"),
+        buyerBin=pick(r"(?:покупатель|заказчик)[^\n]{0,125}бин\s*[:№]?\s*(\d{12})"),
         buyer=pick(r"(?:покупатель|заказчик)\s*[:—-]?\s*(ТОО[^\n,;]+)"),
         supplier=pick(r"(?:поставщик|подрядчик)\s*[:—-]?\s*(ТОО[^\n,;]+)"),
     )

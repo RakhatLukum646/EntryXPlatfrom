@@ -302,9 +302,56 @@ def configure_workspace(app, crm, engine, lock):
         def visible(kind):
             return [r for r in records(kind) if can_see_deal(engine,r['deal_id'])]
         contracts=visible('contract_register')
+        current={}
         for r in contracts:
+            r['previous']=r['deal_id'] in current
+            current[r['deal_id']]=True
+            check=book.latest(r['deal_id'],'p7_confirmation') or {}
+            r['verifiedBy']=check.get('actor') if check.get('record')==r['at'] else None
+            r['restDue']=(book.latest(r['deal_id'],'p7_balance') or {}).get('due')
             r['status']='Оригинал получен' if r.get('originals')=='Оригиналы сданы юристу' else 'Подписан ЭЦП' if r.get('originals')=='Подписано через ЭДО' else 'Оригинал ожидается' if r.get('state')=='signed' else 'Согласован'
         return {'contracts': contracts, 'confirmed': visible('confirmed')}
+
+    @app.post('/api/sales/register/{deal_id}/confirm')
+    def confirm_record(request:Request,deal_id:str,body:dict):
+        from core_context import can_see_deal
+        registry_access(request)
+        if not can_see_deal(engine,deal_id):raise HTTPException(403,'Нет доступа к сделке')
+        with lock:
+            last=book.latest(deal_id,'contract_register')
+            if not last or last['at']!=body.get('at'):raise HTTPException(409,'Обновите реестр')
+            book.add(deal_id,'p7_confirmation',dict(record=last['at']),request.state.user)
+            return {'ok':True}
+
+    @app.post('/api/sales/register/{deal_id}/revision')
+    def revision(request:Request,deal_id:str,body:dict):
+        from core_context import can_see_deal
+        from p7 import facts
+        registry_access(request)
+        if not can_see_deal(engine,deal_id):raise HTTPException(403,'Нет доступа к сделке')
+        name=Path(str(body.get('name',''))).name
+        if not body.get('verified') or not name.lower().endswith(('.pdf','.docx')):
+            raise HTTPException(422,'Подтвердите проверку подписанного PDF или DOCX')
+        try:
+            data=raw(body.get('data',''))
+            text=book.read(name,data)['text']
+            parsed=facts(text)
+        except ValueError as exc:raise HTTPException(422,str(exc)) from None
+        with lock:
+            last=book.latest(deal_id,'contract_register')
+            if not last or last.get('state')!='signed' or last['at']!=body.get('at'):
+                raise HTTPException(409,'Обновите реестр и выберите последнюю версию')
+            import re
+            if not last.get('number') or re.sub(r'\s','',''+last['number']).lower() not in re.sub(r'\s','',text).lower():
+                raise HTTPException(422,'Нет ссылки на номер договора')
+            updates={k:parsed[k] for k in ('days','expires','advance','paymentDays') if parsed.get(k)}
+            if parsed.get('customerContractSum'):updates['amount']=parsed['customerContractSum']
+            if not updates:raise HTTPException(422,'Не удалось извлечь изменения договора')
+            saved=engine.save_files(deal_id,last['id'],'contract_revision',[(name,data)],'lawyer',*paths())
+            fields={k:v for k,v in last.items() if k not in ('id','actor','at')}
+            fields.update(updates,documents=[saved[0]['id']]+last.get('documents',[]))
+            book.add(deal_id,'contract_register',fields,request.state.user)
+            return {'ok':True}
 
     @app.get('/api/sales/register.xlsx')
     def export_register(request:Request):
