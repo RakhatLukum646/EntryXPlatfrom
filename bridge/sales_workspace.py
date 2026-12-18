@@ -288,6 +288,41 @@ def configure_workspace(app, crm, engine, lock):
         registry_access(request)
         return FileResponse(Path(__file__).with_name('static') / 'sales-register.html')
 
+    @app.get('/api/sales/requisites')
+    def company_cards(request:Request):
+        from p7 import reference
+        registry_access(request)
+        from p7 import org
+        from core_context import can_see_deal
+        cards={name:reference(book,name) for name in PROCESS.get('requisites',{})}
+        # Only propose data from independently confirmed contracts, never from a current draft.
+        for deal_id, in engine.store.db.execute("SELECT DISTINCT deal_id FROM sales_record WHERE kind='p7_confirmation'"):
+            if not can_see_deal(engine,deal_id):continue
+            rec=book.latest(deal_id,'contract_register') or {}
+            if rec.get('state')!='signed' or rec.get('at')!=book.latest(deal_id,'p7_confirmation')['record']:continue
+            if re.search(r'тест|учеб|test',rec.get('deal_name') or '',re.I):continue
+            for name,(values,source) in cards.items():
+                if values or org(rec.get('supplier'))!=org(name):continue
+                candidate=rec.get('supplierDetails') or {}
+                if all(candidate.get(k) for k in ('bin','bank','iban','bic')):
+                    cards[name]=(candidate,'Из договора № '+str(rec.get('number'))+' · проверьте и подтвердите')
+        return cards
+
+    @app.post('/api/sales/requisites')
+    def save_company_card(request:Request,body:dict):
+        from p7 import org
+        registry_access(request)
+        name=body.get('company')
+        if name not in PROCESS.get('requisites',{}) or body.get('verified') is not True:
+            raise HTTPException(422,'Выберите ТОО и подтвердите сверку')
+        values={k:str(body.get(k) or '').strip() for k in ('bin','bank','iban','bic')}
+        if not (re.fullmatch('[0-9]{12}',values['bin']) and 2<=len(values['bank'])<=160
+                and re.fullmatch('KZ[A-Z0-9]{18}',values['iban']) and re.fullmatch('[A-Z0-9]{8}([A-Z0-9]{3})?',values['bic'])):
+            raise HTTPException(422,'Проверьте БИН, банк, ИИК и БИК')
+        with lock:
+            book.add("org:"+org(name),"p7_reference",dict(values=values),request.state.user)
+        return {'ok':True}
+
     @app.get('/api/sales/register')
     def register(request: Request):
         registry_access(request)

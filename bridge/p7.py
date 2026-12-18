@@ -88,6 +88,110 @@ def facts(text):
     return fields
 
 
+def org(name):
+    return re.sub(r"^тоо", "", norm(name or ""))
+
+
+def supplier_block(text):
+    # Never use the customer's bank details to validate our supplier.
+    m = re.search(r"(?i)\b(?:поставщик|подрядчик)\s*[:—-]?\s*ТОО\b", text)
+    if not m:
+        return ""
+    return re.split(
+        r"(?im)\b(?:покупатель|заказчик)\s*[:—-]?\s*ТОО\b|^\s*\d+[.)]\s",
+        text[m.start() :],
+    )[0]
+
+
+def requisites(text):
+    block = supplier_block(text)
+    return {
+        k: v
+        for k, rx in {
+            "bin": r"\bБИН\s*[:№]?\s*(\d{12})\b",
+            "bank": r"\bБанк\s*[:—-]\s*([^\n,;]+)",
+            "iban": r"\b(KZ[A-Z0-9]{18})\b",
+            "bic": r"\bБИК\s*[:№]?\s*([A-Z0-9]{8}(?:[A-Z0-9]{3})?)\b",
+        }.items()
+        if (v := find(rx, block))
+    }
+
+
+def reference(book, company):
+    from engine import PROCESS
+
+    rec = book.latest("org:" + org(company), "p7_reference")
+    if rec:
+        return rec["values"], "Справочник CRM · " + rec["at"][:10]
+    for k, v in (PROCESS.get("requisites") or {}).items():
+        if org(k) == org(company) and v:
+            data = requisites("Поставщик ТОО " + k + "\n" + v)
+            if data.get("bin") and data.get("bank"):
+                return data, "Реквизиты процесса CRM"
+    return {}, ""
+
+
+def transit(book, deal):
+    from engine import PROCESS
+    from datetime import date
+    import math
+
+    factory = norm(deal.get("factory") or "")
+    route = norm(deal.get("transportRoute") or "")
+    address = norm(deal.get("objectAddress") or "")
+    for field in ("deliveryDays", "salesDeliveryDays"):
+        if deal.get(field):
+            return deal[field], "Срок из сделки"
+    if (
+        factory
+        and (route or address)
+        and book.store.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='truck'"
+        ).fetchone()
+    ):
+        trips = {}
+        history = {
+            r["id"]: r
+            for r in book.crm.list("opportunities")
+            if r["id"] != deal["id"]
+            and not re.search(r"тест|учебн|test\b", r.get("name") or "", re.I)
+        }
+        for tid, start, payload in book.store.db.execute(
+            "SELECT id,load_date,data FROM truck WHERE composed=1 AND load_date IS NOT NULL"
+        ):
+            for stop in (json.loads(payload or "{}") or {}).get("stops", []):
+                past = history.get(stop.get("deal"))
+                if not past or norm(past.get("factory") or "") != factory:
+                    continue
+                if not (
+                    (route and route == norm(past.get("transportRoute") or ""))
+                    or (
+                        address
+                        and address
+                        == norm(stop.get("address") or past.get("objectAddress") or "")
+                    )
+                ):
+                    continue
+                try:
+                    end = date.fromisoformat(str(past.get("deliveredDate"))[:10])
+                    days = (end - date.fromisoformat(start[:10])).days
+                except ValueError:
+                    continue
+                if days > 0 and end <= date.today():
+                    trips[tid] = days
+        if trips:
+            return (
+                math.ceil(sum(trips.values()) / len(trips)),
+                f"Среднее по направлению · рейсов {len(trips)} · погрузка → акт, округлено вверх",
+            )
+    configured = json.loads(os.getenv("P7_TRANSIT_DAYS", "{}")).get(
+        str(deal.get("factory"))
+    )
+    if configured:
+        return configured, "Настройка завода"
+    return PROCESS.get("transit_days"), "Норматив CRM · нет истории по направлению"
+
+
 def report(
     contract,
     spec,
@@ -106,6 +210,7 @@ def report(
     rows = []
     if not f["date"]:
         f["date"] = find(r"(\d{1,2}\s+[а-я]+\s+20\d\d)\s*г", c)
+    f["supplierDetails"] = requisites(c)
     f["partyDetails"] = [
         v.strip()
         for v in c.splitlines()
@@ -194,7 +299,8 @@ def report(
         row(
             2,
             "red" if spare < 0 else "yellow" if spare < 5 else "green",
-            f"Завод {lead} дн. + доставка {transit} дн. = {int(lead) + int(transit)} дн. По договору {f['days']} дн.",
+            f"Завод {lead} дн. + доставка {transit} дн. = {int(lead) + int(transit)} дн. По договору {f['days']} дн."
+            + (" " + deal["transitSource"] if deal.get("transitSource") else ""),
             dates,
         )
     else:
@@ -336,28 +442,46 @@ def report(
     company = (
         fields.get("ourCompany") or deal.get("ourCompanyName") or deal.get("ourCompany")
     )
-    ref = json.loads(os.environ.get("P7_COMPANIES", "{}")).get(str(company), {})
-    wrong_company = (
+    lookup = deal.get("p7Reference") or json.loads(os.environ.get("P7_COMPANIES", "{}"))
+    ref = next((v for k, v in lookup.items() if org(k) == org(company)), {})
+    block = supplier_block(c)
+    actual = requisites(c)
+    issues = []
+    if (
         company
         and f["supplier"]
-        and norm(company) not in norm(f["supplier"])
-        or any(norm(v) not in norm(c) for v in ref.values())
+        and org(company) != org(f["supplier"].split(" БИН")[0])
+    ):
+        issues.append("ТОО")
+    missing = []
+    for k, label in (("bin", "БИН"), ("bank", "Банк"), ("iban", "ИИК"), ("bic", "БИК")):
+        if not ref.get(k):
+            continue
+        if actual.get(k):
+            if norm(actual[k]) != norm(ref[k]):
+                issues.append(label)
+        elif k == "bank" and norm(ref[k]) in norm(block):
+            continue
+        else:
+            missing.append(label)
+    verified = bool(
+        ref.get("bin") and ref.get("bank") and f["supplier"] and not missing
     )
     row(
         9,
-        "red"
-        if wrong_company
-        else "green"
-        if company and ref and complete
-        else "yellow",
+        "red" if issues else "green" if verified else "yellow",
         str(company or "ТОО не задано")
+        + " · "
         + (
-            " · расхождение реквизитов"
-            if wrong_company
-            else ""
-            if ref
-            else " · нет записи в справочнике"
-        ),
+            "Расхождение: " + ", ".join(issues)
+            if issues
+            else "Не найдено: " + ", ".join(missing)
+            if missing
+            else "БИН и банк совпадают"
+            if verified
+            else "Нет подтверждённых реквизитов или поставщика"
+        )
+        + (" · " + deal["p7Source"] if deal.get("p7Source") else ""),
         banks,
     )
     no = f.get("customerContractNumber")
@@ -525,10 +649,15 @@ def evaluate(
     calc = book.version(key) or {}
     offer = book.latest(key, "offer") or {}
     context = {**deal}
-    context["deliveryDays"] = context.get("deliveryDays") or json.loads(
-        os.getenv("P7_TRANSIT_DAYS", "{}")
-    ).get(str(deal.get("factory")))
+    company = (
+        fields.get("ourCompany") or deal.get("ourCompany") or deal.get("ourCompanyName")
+    )
+    values, source = reference(book, company)
+    if values:
+        context.update(p7Reference={company: values}, p7Source=source)
     quote = book.selection(key) or {}
+    context["factory"] = context.get("factory") or quote.get("factory")
+    context["deliveryDays"], context["transitSource"] = transit(book, context)
     context["salesFactoryLeadDays"] = context.get("salesFactoryLeadDays") or quote.get(
         "lead_days"
     )

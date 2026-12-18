@@ -1,7 +1,29 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Договоры · Entryx</title><style>body{margin:auto;padding:4vw;background:#f6f6f4;color:#202127;font:15px system-ui}section,details{background:white;overflow:auto;border-radius:18px;padding:18px;margin:20px 0}a{color:#265bc1;text-decoration:none}table{width:100%;border-collapse:collapse}th,td{padding:12px;text-align:left;border-bottom:1px solid #eee}th{color:#646873;font-size:13px}input,select{border:1px solid #ddd;padding:10px;border-radius:10px;font:inherit;max-width:100%;margin:4px}h1{letter-spacing:-1px}</style><a href="/app">← В приложение</a><h1>Реестр договоров</h1><select id="filter"><option value="">Все статусы</option></select><input placeholder="Менеджер" id="employee"><input placeholder="Заказчик" id="customer"> <a href="/api/sales/register.xlsx">Скачать Excel</a><section><table><thead><tr><th>Договор<th>Вид<th>Заказчик<th>Объект<th>Сумма, ₸<th>Аванс<th>Поставка<th>Менеджер<th>Статус<th>Контрольные даты<th>Файлы</thead><tbody></tbody></table><p id="message"></p></section><details><summary>Подтверждено заказчиками</summary></details>
+<details id="companies"><summary>Реквизиты наших ТОО</summary>
+<p>П7 сверяет поставщика с подтверждённой карточкой. Введите данные из официальной карточки компании.</p>
+<form><select name="company"></select><input required name="bin" placeholder="БИН" pattern="[0-9]{12}"><input required name="bank" placeholder="Банк"><input name="iban" required placeholder="ИИК" pattern="KZ[A-Z0-9]{18}"><input name="bic" required placeholder="БИК" pattern="[A-Z0-9]{8}([A-Z0-9]{3})?"><button>Подтвердить реквизиты</button></form><p id="reference"></p></details>
 <script>
 (async()=>{const q=s=>document.querySelector(s),r=await fetch('/api/sales/register');if(!r.ok){q('#message').textContent='Нет доступа к реестру';return}
 const data=await r.json(),status=q('#filter');
+const form=q('#companies form'),fields=form.elements;
+async function refreshCards(){
+const response=await fetch('/api/sales/requisites',{cache:'no-store'});
+if(!response.ok)return;
+const cards=await response.json();
+for(const company of Object.keys(cards))fields.company.add(new Option(company,company));
+fields.company.onchange=()=>{
+ const [values,source]=cards[fields.company.value];
+ for(const k of ['bin','bank','iban','bic'])fields[k].value=values[k]||'';
+ q('#reference').textContent=source||'Нет подтверждённой карточки'
+};fields.company.onchange();
+form.onsubmit=async e=>{
+ e.preventDefault();
+ if(!confirm('Подтверждаете реквизиты '+fields.company.value+' для проверки всех договоров этой компании?'))return;
+ const res=await fetch('/api/sales/requisites',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(form)),verified:true})});
+ if(res.ok)location.reload();else alert((await res.json()).detail)
+}
+}
+refreshCards();
 for(let s of new Set(data.contracts.map(x=>x.status)))status.add(new Option(s,s))
 function render(){
 let body=q('tbody');body.replaceChildren()
