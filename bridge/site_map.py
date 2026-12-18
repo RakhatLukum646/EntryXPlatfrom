@@ -39,7 +39,8 @@ PAGES = {
     "/service-install-notices": ("Монтаж (на паузе)", "Уведомления и просрочки монтажа", "монтаж"),
 }
 # Страницы, которые открываются только из карточки с параметрами, служебные адреса и файлы оформления.
-HIDDEN = {"/health", "/context", "/chat", "/sales/workspace", "/document-aliases", "/unloading"}
+HIDDEN = {"/health", "/context", "/chat", "/sales/workspace", "/document-aliases", "/unloading",
+          "/sales/new"}  # /sales/new — только переадресация в чат
 ANALYTICS_PAGES = ("people", "deals", "logistics", "quality", "service")
 ORDER = ("Управление", "Работа", "Продажи", "Сервис", "Аналитика", "Вход", "Монтаж (на паузе)", "Прочее")
 

@@ -184,6 +184,12 @@ class OtherRolesAreClosed(Base):
 
 
 class NewDealFromChat(Base):
+    def test_old_new_deal_link_opens_the_form_in_chat(self):
+        response = self.client(MANAGER).get("/sales/new", follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        from urllib.parse import unquote
+        self.assertEqual(unquote(response.headers["location"]), "/app?agent=manager&question=/создать#achat")
+
     def test_manager_creates_deal_with_first_card_fields(self):
         made, updated = [], []
         with patch.object(app.crm, "create", lambda plural, data: made.append(data) or {"id": "deal-new", **data}), \

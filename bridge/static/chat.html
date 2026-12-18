@@ -997,7 +997,8 @@ $('step-feedback-form').addEventListener('submit', async e => {
     $('feedback-send').textContent = 'Отправить';
   }
 });
-const NEW_DEAL = /^\/(создать|create|new)$/i;
+// «создать», «/создать», «создать сделку», «новая сделка» — форма новой сделки (правка Юсупа 18.12).
+const NEW_DEAL = /^\/?(создать( сделку)?|новая сделка|create|new)[.!]?$/i;
 function openNewDeal() {
   const f = $('new-deal-form'); f.reset(); $('new-deal-error').hidden = true;
   $('new-deal-dialog').showModal(); f.elements.name.focus();

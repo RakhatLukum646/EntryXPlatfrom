@@ -216,7 +216,7 @@ function board() {
     .map((s) => link("#" + s.key, s.label + " " + count([s]), "muted"))
     .join(
       "",
-    )}</div><div class="row">${btn("view", table ? "Канбан" : "Таблица", "", "ghost")}${link("/sales/new", "＋ Новая сделка", "btn")}</div></div>
+    )}</div><div class="row">${btn("view", table ? "Канбан" : "Таблица", "", "ghost")}</div></div>
  ${tiles([
    ["В работе", work.length + " сделок", money(sum(work, (d) => d.total))],
    [

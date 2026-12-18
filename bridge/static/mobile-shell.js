@@ -203,7 +203,7 @@
   document.addEventListener('click',async e=>{
     const el=e.target.closest('button');if(!el||!root?.contains(el))return;
     // Форма «Новая сделка» живёт в чате (та же, что по команде /создать); без неё — отдельная страница.
-    if(el.hasAttribute('data-mobile-new-deal')){if(typeof window.openNewDeal==='function')window.openNewDeal();else location.assign('/sales/new');return;}
+    if(el.hasAttribute('data-mobile-new-deal')){if(typeof window.openNewDeal==='function')window.openNewDeal();else location.assign('/app?agent=manager&question='+encodeURIComponent('/создать')+'#achat');return;}
     if(el.hasAttribute('data-mobile-logout')){await fetch('/api/logout',{method:'POST'});location.assign('/login');}
     if(el.hasAttribute('data-mobile-back')){state.error='';state.rejection=false;location.hash=location.hash==='#requests'?'home':location.hash==='#request-form'?'request-new':'requests';}
     if(el.dataset.requestFilter){state.filter=el.dataset.requestFilter;render();}

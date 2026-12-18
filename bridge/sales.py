@@ -2,10 +2,11 @@
 import re
 from datetime import date
 from decimal import Decimal, ROUND_FLOOR
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from urllib.parse import quote
+
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 SALES_START = "SALES_NEW"
@@ -95,10 +96,12 @@ def configure_sales(app, crm, engine, lock):
         if not getattr(request.state, "user", None) or (allowed is not None and "manager" not in allowed):
             raise HTTPException(403, "Создание сделки доступно менеджеру")
 
+    # Отдельной страницы больше нет (правка Юсупа 18.12): сделку создают в чате словом «создать».
+    # Старые ссылки и закладки ведут в чат менеджера с открытой формой.
     @router.get("/sales/new", include_in_schema=False)
     def page(request: Request):
         manager(request)
-        return FileResponse(Path(__file__).with_name("static") / "sales-new.html", headers={"Cache-Control": "no-store"})
+        return RedirectResponse("/app?agent=manager&question=" + quote("/создать") + "#achat", 303)
 
     @router.post("/api/sales/deals")
     def create(body: NewSale, request: Request):
