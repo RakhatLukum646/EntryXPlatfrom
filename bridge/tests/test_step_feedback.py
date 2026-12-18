@@ -116,6 +116,21 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse({r['id'] for r in first['items']} & {r['id'] for r in last['items']})
         self.assertEqual(self.reports(limit=101).status_code, 422)
 
+    def test_admin_comment_and_status_live_next_to_the_untouched_message(self):
+        saved = self.send().json()
+        url = f"/api/step-feedback/{saved['id']}/note"
+        self.assertEqual(self.client.put(url, json={'comment': 'x'}).status_code, 403)  # сотрудник не может
+        self.assertEqual(self.client.put(url, json={'status': 'done'}, headers={'x-user': 'admin'}).status_code, 422)
+        self.assertEqual(self.client.put('/api/step-feedback/nope/note', json={}, headers={'x-user': 'admin'}).status_code, 404)
+        ok = self.client.put(url, json={'comment': '  Поправим в пятницу ', 'status': 'in_work'}, headers={'x-user': 'admin'})
+        self.assertEqual((ok.status_code, ok.json()['comment'], ok.json()['note_updated_by']), (200, 'Поправим в пятницу', 'admin'))
+        table = self.client.get('/api/step-feedback/all', headers={'x-user': 'admin'}).json()
+        row = table['items'][0]
+        self.assertEqual((row['comment'], row['status'], row['problem']), ('Поправим в пятницу', 'in_work', self.payload['problem']))
+        self.assertEqual(table['statuses']['fixed'], 'Исправлено')
+        self.assertEqual(self.client.get('/api/step-feedback/all').status_code, 403)
+        self.assertEqual(self.reports().json()['items'][0]['problem'], self.payload['problem'])
+
     def test_crm_error_does_not_save_incomplete_report(self):
         with patch.object(self.crm, 'get', side_effect=RuntimeError('private connection string')):
             response = self.send()

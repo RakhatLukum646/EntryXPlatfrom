@@ -1,4 +1,7 @@
-"""Step feedback is an append-only record, never a workflow action."""
+"""Step feedback is an append-only record, never a workflow action.
+
+Сообщение сотрудника не меняется. Комментарий и статус администратора лежат рядом, в step_feedback_note
+(правка Юсупа 18.12: таблица с комментарием прямо в строке)."""
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +14,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from core_context import can_see_task
 from engine import PROCESS, STAGES, step_of
 from service_transport import database
+
+
+STATUSES = {'new': 'Новое', 'in_work': 'В работе', 'fixed': 'Исправлено'}
+
+
+class FeedbackNote(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    comment: str = Field(default='', max_length=4000)
+    status: str = Field(default='new', pattern='^(new|in_work|fixed)$')
 
 
 class FeedbackMessage(BaseModel):
@@ -36,6 +48,9 @@ def configure_step_feedback(app, auth, crm, engine, lock, path):
                    'id TEXT PRIMARY KEY, employee_login TEXT NOT NULL, request_id TEXT NOT NULL, '
                    'created_at TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(employee_login,request_id))')
         db.execute('CREATE INDEX IF NOT EXISTS step_feedback_date ON step_feedback(created_at DESC)')
+        db.execute('CREATE TABLE IF NOT EXISTS step_feedback_note('
+                   'feedback_id TEXT PRIMARY KEY REFERENCES step_feedback(id), comment TEXT NOT NULL DEFAULT \'\', '
+                   'status TEXT NOT NULL DEFAULT \'new\', updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)')
 
     def employee(request):
         login = getattr(request.state, 'user', None)
@@ -98,6 +113,31 @@ def configure_step_feedback(app, auth, crm, engine, lock, path):
             rows = db.execute('SELECT body FROM step_feedback ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?',
                               (limit, offset)).fetchall()
         return {'items': [json.loads(r[0]) for r in rows], 'total': total, 'offset': offset, 'limit': limit}
+
+    @app.get('/api/step-feedback/all')
+    def table(request: Request):
+        """Все сообщения с комментариями — для таблицы: сортировка и фильтры работают на странице."""
+        admin(request)
+        with database(path) as db:
+            rows = db.execute('SELECT f.body, n.comment, n.status, n.updated_at, n.updated_by FROM step_feedback f '
+                              'LEFT JOIN step_feedback_note n ON n.feedback_id=f.id ORDER BY f.created_at DESC, f.id DESC').fetchall()
+        return {'items': [{**json.loads(body), 'comment': comment or '', 'status': status or 'new',
+                           'note_updated_at': updated_at, 'note_updated_by': updated_by}
+                          for body, comment, status, updated_at, updated_by in rows],
+                'statuses': STATUSES}
+
+    @app.put('/api/step-feedback/{feedback_id}/note')
+    def note(feedback_id: str, value: FeedbackNote, request: Request):
+        admin(request)
+        login = getattr(request.state, 'user', '')
+        moment = datetime.now(timezone.utc).isoformat()
+        with database(path) as db:
+            if not db.execute('SELECT 1 FROM step_feedback WHERE id=?', (feedback_id,)).fetchone():
+                raise HTTPException(404, 'Сообщение не найдено')
+            db.execute('INSERT INTO step_feedback_note VALUES(?,?,?,?,?) ON CONFLICT(feedback_id) DO UPDATE SET '
+                       'comment=excluded.comment, status=excluded.status, updated_at=excluded.updated_at, updated_by=excluded.updated_by',
+                       (feedback_id, value.comment.strip(), value.status, moment, login))
+        return {'comment': value.comment.strip(), 'status': value.status, 'note_updated_at': moment, 'note_updated_by': login}
 
     @app.get('/step-feedback', include_in_schema=False)
     def page(request: Request):
