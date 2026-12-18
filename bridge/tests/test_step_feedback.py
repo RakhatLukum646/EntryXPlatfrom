@@ -131,6 +131,21 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/step-feedback/all').status_code, 403)
         self.assertEqual(self.reports().json()['items'][0]['problem'], self.payload['problem'])
 
+    def test_notice_is_private_and_retries_do_not_duplicate(self):
+        saved = self.send().json()
+        url = f"/api/step-feedback/{saved['id']}/note"
+        headers = {'x-user':'admin'}
+        data = dict(assignee='manager',status='fixed')
+        for _ in range(2):
+            self.assertEqual(self.client.put(url,json=data,headers=headers).json()['assignee'],'manager')
+        path = '/api/step-feedback/notices'
+        self.assertEqual(self.client.get(path,headers=headers).json(),[])
+        notice, = self.client.get(path).json()
+        self.client.delete(path+'/'+notice['id'],headers=headers)
+        self.assertEqual(len(self.client.get(path).json()),1)
+        self.client.delete(path+'/'+notice['id'])
+        self.assertEqual(self.client.get(path).json(),[])
+
     def test_crm_error_does_not_save_incomplete_report(self):
         with patch.object(self.crm, 'get', side_effect=RuntimeError('private connection string')):
             response = self.send()

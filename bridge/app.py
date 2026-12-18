@@ -561,7 +561,9 @@ configure_reports(app, engine, crm, own_task, service_desk)
 
 
 @app.get("/api/tracker")
-def tracker_api() -> dict:
+def tracker_api(request: Request) -> dict:
+    if request.state.agents is not None:
+        raise HTTPException(403)
     return tracker(crm, engine)
 
 
@@ -1258,46 +1260,11 @@ def file_api(doc_id: str, request: Request) -> FileResponse:
     return FileResponse(path, filename=doc["name"], content_disposition_type="inline")
 
 
-@app.get("/status", response_class=PlainTextResponse)
-def status() -> str:
-    """Где каждая сделка и на ком она сейчас: для ручной проверки процесса."""
-    out = []
-    for deal in crm.list("opportunities"):
-        key = deal.get("stage")
-        if key not in STAGES:
-            continue
-        stage = STAGES[key]
-        _, wave, held = engine.store.deal(deal["id"])
-        waves = stage.get("waves", [])
-        out.append(f"■ {deal.get('name')}\n  Этап: {stage['label']} · волна {min(wave + 1, len(waves))} из {len(waves)}")
-        if held:
-            out.append(f"  СТОИТ: {held}")
-        rows = engine.store.db.execute(
-            "select id, role, card, blocking, stage from task where deal_id=? and done=0", (deal["id"],)
-        ).fetchall()
-        current = [r for r in rows if r[4] == key and r[3]]
-        side = [r for r in rows if not (r[4] == key and r[3])]
-        out.append("  Сейчас на ком (держат переход):" if current else "  Блокирующих задач нет.")
-        for _, role, card, _, _ in current:
-            out.append(f"    - {PROCESS['roles'][role]['person']} ({PROCESS['roles'][role]['name']}), карточка {card}")
-        for _, role, card, blocking, st in side:
-            who = f"{PROCESS['roles'][role]['person']}, карточка {card}"
-            if st == key:
-                out.append(f"  Параллельно: {who}, переход не держит")
-            elif blocking:
-                out.append(f"  Хвост с этапа «{STAGES[st]['label']}»: {who} — сделку перевели дальше, задача осталась открытой")
-            else:
-                out.append(f"  Параллельно с этапа «{STAGES[st]['label']}»: {who}, переход не держит")
-        nxt = [
-            f"{PROCESS['roles'][s['role']]['person']} ({s['card']})"
-            for w in waves[wave + 1:] for s in w if engine.needed(deal, s)
-        ]
-        if nxt:
-            out.append("  Дальше на этом этапе: " + " → ".join(nxt))
-        if stage.get("next"):
-            out.append(f"  После этапа: {STAGES[stage['next']]['label']}")
-        out.append("")
-    return "\n".join(out) or "Сделок в процессе нет."
+@app.get("/status", include_in_schema=False)
+def status(request: Request):
+    if request.state.agents is not None:
+        raise HTTPException(403)
+    return RedirectResponse("/#check", status_code=303)
 
 
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))

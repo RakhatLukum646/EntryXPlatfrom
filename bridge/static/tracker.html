@@ -41,7 +41,7 @@ main>section,aside{min-width:0}
 .kp span{display:block;font-size:12px;color:var(--muted)}.kp b{font-size:22px;font-variant-numeric:tabular-nums}
 .kp.on{outline:2px solid var(--accent);outline-offset:-1px}
 .kp.stop b{color:var(--stop)}.kp.late b{color:var(--late)}.kp.ok b{color:var(--ok)}
-.board{display:grid;grid-template-columns:repeat(var(--phase-count,7),minmax(180px,1fr));gap:10px;overflow-x:auto;padding-bottom:6px}
+.board{display:grid;grid-template-columns:repeat(var(--phase-count,7),minmax(0,1fr));gap:10px;overflow-x:auto;padding-bottom:6px}
 .col{background:var(--sunken);border-radius:10px;padding:8px;min-height:160px;display:flex;flex-direction:column;gap:8px}
 .col h3{margin:2px 4px 4px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between}
 .card{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--ok);border-radius:8px;padding:9px 10px;cursor:pointer;display:grid;gap:4px;text-align:left;font:inherit;color:inherit}
@@ -69,18 +69,23 @@ aside h2{margin:0;font-size:18px}
 .ev time{font:11.5px var(--f-mono);color:var(--faint)}
 .ev.stage,.ev.manual{font-weight:600}.ev.held{color:var(--stop)}.ev.manual{color:var(--late)}
 .hint{color:var(--muted);font-size:13px}
+ .col,.card,.card>*{min-width:0;overflow-wrap:anywhere}
+.col h3{flex-wrap:wrap;gap:3px;letter-spacing:0}
+@media(max-width:1600px){main{grid-template-columns:minmax(0,1fr)}aside{position:static}}
+@media(max-width:1050px){.board{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}header{flex-wrap:wrap;height:auto}}
+#check{padding:16px;background:white;border-radius:12px;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
 <header>
   <div class="brand"><span class="logo">E</span><div><b>ENTRYX · трекер проектов</b><span>Где каждая сделка, на ком она и что дальше. Данные из CRM и процесса.</span></div></div>
-  <nav class="tabs"><a href="/tasks">Задачи</a><a href="/" aria-current="page">Проекты</a><a href="/analytics">Аналитика</a><a href="/app">Чат</a></nav>
+  <nav class="tabs"><a href="#check" id="check-link">Режим проверки</a><a href="/tasks">Задачи</a><a href="/" aria-current="page">Проекты</a><a href="/analytics">Аналитика</a><a href="/app">Чат</a></nav>
   <div class="sp"></div>
   <a id="crm" href="#" target="_blank" rel="noopener">Открыть CRM</a>
   <span class="upd" id="upd">загрузка…</span>
 <a href="/flow-console" style="margin-left:auto;color:var(--accent);font-size:12px;text-decoration:none">Пульт этапов ↗</a>
 </header>
-<main>
+<section id="check" hidden></section><main>
   <section>
     <div class="kpi" id="kpi"></div>
     <div class="board" id="board"></div>
@@ -108,7 +113,7 @@ function board(){
     return `<div class="col"><h3>${esc(ph)}<span>${ds.length}</span></h3>${ds.map(d => `
       <button class="card ${d.status}${d.id===SEL?' sel':''}" data-id="${d.id}">
         <b>${esc(d.name)}</b>
-        <span class="st">${esc(d.stage_label)}${d.days_on_stage!=null?` · ${d.days_on_stage} дн.`:''}</span>
+        <span class="st">${esc(d.stage_label)}${d.days_on_stage!=null?` · ${d.days_on_stage===0?'меньше дня':d.days_on_stage+' дн.'}`:''}</span>
         <span class="who">${d.now.length ? 'Сейчас: '+who(d.now) : (d.held ? 'Стоит' : 'Ждёт бота')}</span>
         <span><span class="chip ${d.status}">${ST[d.status]}</span></span>
       </button>`).join('') || '<div class="empty">нет сделок</div>'}</div>`;
@@ -122,7 +127,7 @@ function detail(){
   if (!d){ el.innerHTML = '<p class="hint">Выберите сделку на доске: здесь появится полоса фаз, кто сейчас держит шаг, что дальше и история.</p>'; return; }
   const strip = DATA.phases.map((p,i) => `<div class="${i<d.phase?'done':i===d.phase?'cur':''}">${esc(p)}</div>`).join('');
   const item = x => `<div class="item${x.late?' late':''}"><div class="p">${esc(x.person)} · ${esc(x.role_name)} · карточка ${esc(x.card)}</div><div class="t">${esc(x.title||'')}</div>${x.due?`<div class="m">${x.late?'просрочено, ':''}срок ${esc(x.due)}</div>`:''}</div>`;
-  const facts = [['Этап', d.stage_label], ['На этапе', d.days_on_stage!=null ? d.days_on_stage+' дн.' : '—'], ['Завод', d.factory], ['Дверей', d.doors], ['Сумма', d.amount!=null ? d.amount.toLocaleString('ru-RU')+' '+(d.currency||'') : null], ['Объект', d.address], ['Флаги', d.flags.join(', ')]].filter(f => f[1]);
+  const facts = [['Этап', d.stage_label], ['На этапе', d.days_on_stage!=null ? (d.days_on_stage===0?'меньше дня':d.days_on_stage+' дн.') : '—'], ['Завод', d.factory], ['Дверей', d.doors], ['Сумма', d.amount!=null ? d.amount.toLocaleString('ru-RU')+' '+(d.currency||'') : null], ['Объект', d.address], ['Флаги', d.flags.join(', ')]].filter(f => f[1]);
   el.innerHTML = `
     <div><h2>${esc(d.name)}</h2><span class="chip ${d.status}">${ST[d.status]}</span> · <a href="/crm#deal/${encodeURIComponent(d.id)}" target="_blank" rel="noopener">открыть в CRM</a></div>
     <div class="strip">${strip}</div>
@@ -134,7 +139,20 @@ function detail(){
     <div class="sec"><h4>История</h4>${d.events.length ? d.events.map(e => `<div class="ev ${e.kind}"><time>${fmtT(e.at)}</time><div>${esc(e.text)}</div></div>`).join('') : '<p class="hint">История начнёт записываться с этого момента.</p>'}</div>`;
 }
 
-function render(){ if (!DATA) return; document.documentElement.style.setProperty("--phase-count", DATA.phases.length); kpi(); board(); detail(); }
+function checkMode(){
+ const box=document.getElementById('check'), active=location.hash==='#check';
+ box.hidden=!active;document.querySelector('main').style.display=active?"none":"";
+ document.getElementById('check-link').href=active?'#board':'#check';
+ document.getElementById('check-link').textContent=active?'К доске':'Режим проверки';
+ if(!active||!DATA)return;
+ const list=tasks=>tasks.map(t=>esc(t.person)+' · '+esc(t.title)).join('<br>')||'—';
+ box.innerHTML='<h2>Проверка сделок</h2>'+DATA.deals.map(d=>`<article><h3>${esc(d.name)} · ${esc(d.stage_label)}</h3>
+ ${d.held?'Приостановлено · '+esc(d.held):''}<p>Для перехода<br>${list(d.now)}</p>
+ <p>Параллельные задачи и предыдущие этапы<br>${list(d.side)}</p>
+ <p>Дальше · ${d.next.map(t=>esc(t.person)).join(', ')||esc(d.next_stage||'—')}</p></article>`).join('<hr>');
+}
+window.addEventListener('hashchange',checkMode);
+function render(){ if (!DATA) return; checkMode(); document.documentElement.style.setProperty("--phase-count", DATA.phases.length); kpi(); board(); detail(); }
 
 async function load(){
   try {

@@ -184,6 +184,18 @@ class OtherRolesAreClosed(Base):
 
 
 class NewDealFromChat(Base):
+    def test_review_pages(self):
+        admin = self.client(ADMIN)
+        self.assertEqual(admin.get('/api/admin/counters').status_code,403)
+        self.assertEqual(admin.get('/status',follow_redirects=False).headers['location'],'/#check')
+        self.assertNotIn('/status',[i['path'] for i in admin.get('/api/admin/pages').json()['items']])
+        for role in [MANAGER,ACCOUNTANT]:
+            client = self.client(role)
+            for path in ['/api/admin/counters','/api/step-feedback/all','/api/tracker','/status','/api/flow-console/live','/api/analytics-mcp/keys']:
+                self.assertEqual(client.get(path).status_code,403,path)
+        client = self.client(MANAGER)
+        self.assertEqual(client.post('/api/sales/deals',json={'name':'жк  ОБЪЕКТ deal-a'}).status_code,409)
+
     def test_old_new_deal_link_opens_the_form_in_chat(self):
         response = self.client(MANAGER).get("/sales/new", follow_redirects=False)
         self.assertEqual(response.status_code, 303)
@@ -200,11 +212,11 @@ class NewDealFromChat(Base):
             self.assertEqual(bad.status_code, 422)
             self.assertEqual(client.post("/api/sales/deals", json={"name": "ЖК Юсуп", "gisLink": "2gis"}).status_code, 422)
             response = client.post("/api/sales/deals", json={
-                "name": " ЖК Юсуп ", "doorType": "Технические", "objectAddress": "Алматы, Абая 1",
+                "name": " жк   Юсуп ", "customerCompany": "ТОО Тест", "doorType": "Технические", "objectAddress": "Алматы, Абая 1",
                 "gisLink": "https://2gis.kz/almaty/geo/1", "contactName": "Асхат", "contactPhone": "+7 701 123 45 67"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(made, [{"name": "ЖК Юсуп", "stage": "SALES_NEW"}])
-        self.assertEqual(updated, [("deal-new", {"techDoors": True, "objectAddress": "Алматы, Абая 1",
+        self.assertEqual(updated, [("deal-new", {"customerCompany":"ТОО Тест","techDoors": True, "objectAddress": "Алматы, Абая 1",
                                                  "gisLink": "https://2gis.kz/almaty/geo/1",
                                                  "salesContactName": "Асхат",
                                                  "salesContactPhone": "+7 701 123 45 67"})])

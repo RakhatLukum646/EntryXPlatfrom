@@ -39,6 +39,17 @@ class MCPTests(unittest.TestCase):
         return self.client.post(m.PATH, headers={'Authorization':'Bearer '+key['token']},
                                 json={'id':1, 'jsonrpc':'2.0', 'method':method, 'params':params})
 
+    def test_usage(self):
+        import time
+        for days in (0,91):
+            self.assertEqual(self.client.post(m.KEYS,json=dict(label="test",days=days),headers=self.manage).status_code,422)
+        key = self.client.post(m.KEYS,json=dict(label="test",days=7),headers=self.manage).json()
+        row, = self.client.get(m.KEYS).json()
+        self.assertIsNone(row['last_used'])
+        self.assertAlmostEqual(row['expires']-time.time(), 604800, delta=5)
+        self.assertEqual(self.call(key).status_code,200)
+        self.assertTrue(self.client.get(m.KEYS).json()[0]['last_used'])
+
     def test_access(self):
         self.assertEqual(self.client.post(m.KEYS, json={'label':'a'}).status_code, 403)
         a,b = self.issue(),self.issue()

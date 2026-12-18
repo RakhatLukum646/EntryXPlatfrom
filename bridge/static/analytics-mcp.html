@@ -12,12 +12,12 @@ ul{padding:0}li{border-top:1px solid #dadce0;padding:14px 0}li button{background
 section{padding:16px;background:#eaf0fd;border-radius:16px;margin:16px 0;overflow-wrap:anywhere}
 #err{color:#ad311c}code{user-select:all}
 </style>
-<a href="/app">← Entryx</a>
+<a href="/admin">← В админку</a>
 <h1>Аналитика в Claude</h1>
-<p>Каждый ключ открывает общие сводки компании, включая финансы, на 90 дней. Данные передаются в Claude при запросе. Изменять CRM и читать документы через этот ключ нельзя.</p>
+<p>Каждый ключ открывает общие сводки компании, включая финансы. Срок действия ключа выбирается при выдаче и не ограничивает период отчёта. Данные передаются в Claude при запросе. Изменять CRM и читать документы через этот ключ нельзя.</p>
 <section>В Claude выберите Customize → Connectors → Add custom connector. Укажите адрес <code>https://85.202.192.44/entryx-mcp</code> и способ входа API key → Authorization: Bearer. Вставьте только ключ.</section>
 <h2>Выдать доступ</h2>
-<form><input required maxlength="80" aria-label="Получатель" placeholder="Имя получателя"><button>Создать ключ</button></form>
+<form><input required maxlength="80" aria-label="Получатель" placeholder="Имя получателя"><label>Срок ключа <select><option value="7">7 дней</option><option value="30">30 дней</option><option selected value="90">90 дней</option></select></label><button>Создать ключ</button></form>
 <section hidden id="secret">Передайте ключ получателю по защищённому каналу. Любой обладатель ключа получает доступ. Повторно посмотреть ключ нельзя.
 <p><code></code></p><button>Скрыть ключ</button></section>
 <p role="alert" id="err"></p><h2>Выданные ключи</h2><ul></ul>
@@ -39,6 +39,7 @@ async function refresh(){
   const li=document.createElement('li'),t=document.createElement('span'),d=document.createElement('small'),b=document.createElement('button')
   t.textContent=k.label
   d.textContent='Выдал '+k.owner+' · '+(k.expires*1000<Date.now()?'истёк ':'до ')+new Date(k.expires*1000).toLocaleString('ru')
+  d.textContent+=' · Последнее использование — '+(k.last_used?new Date(k.last_used*1000).toLocaleString('ru'):'нет данных')
   b.textContent='Отозвать'
   b.onclick=async()=>{if(confirm('Отозвать ключ для '+k.label+'?'))try{await api('/'+k.id,'DELETE');hide();await refresh()}catch(e){fail(e)}}
   t.append(d);li.append(t,b);$('ul').append(li)
@@ -49,7 +50,7 @@ $('form').onsubmit=async e=>{
  if(!$('#secret').hidden&&!confirm('Предыдущий ключ будет скрыт. Продолжить?'))return
  $('form button').disabled=true;$('#err').textContent=''
  try{
-  const k=await api('','POST',JSON.stringify({label:$('input').value.trim()}))
+  const k=await api('','POST',JSON.stringify({days:Number($('select').value),label:$('input').value.trim()}))
   $('#secret code').textContent=k.token;$('#secret').hidden=false;$('input').value=''
   await refresh()
  }catch(e){fail(e)}finally{$('form button').disabled=false}

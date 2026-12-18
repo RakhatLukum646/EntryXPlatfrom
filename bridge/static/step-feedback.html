@@ -47,7 +47,7 @@ tr[data-status=in_work] td{background:#fffbf0}
 (() => {
 const $ = id => document.getElementById(id);
 const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let items = [], statuses = {}, sort = {key: 'created_at', dir: -1}, filters = {};
+let people = {}, items = [], statuses = {}, sort = {key: 'created_at', dir: -1}, filters = {};
 const when = r => new Date(r.created_at).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'});
 // Колонки: ключ, заголовок, значение для сортировки, фильтра и CSV.
 const COLS = [
@@ -60,6 +60,7 @@ const COLS = [
   ['problem', 'Что не так', r => r.problem],
   ['expected', 'Что нужно сделать', r => r.expected],
   ['status', 'Статус', r => statuses[r.status] || r.status],
+  ['assignee','Ответственный', r => people[r.assignee] || r.assignee],
   ['comment', 'Комментарий', r => r.comment],
 ];
 const value = (r, key) => COLS.find(c => c[0] === key)[2](r) || '';
@@ -85,17 +86,18 @@ function render() {
     <td>${esc(r.role_name)}</td>
     <td><a href="/app?agent=${encodeURIComponent(r.agent)}#deal=${encodeURIComponent(r.deal_id)}">${esc(r.deal_name)}</a></td>
     <td>${esc(r.stage_label)}</td>
-    <td>${esc(r.step_id || '')}<small>${esc(r.step_title || '')}</small></td>
+    <td><a href="/app?agent=${encodeURIComponent(r.agent)}&amp;step=${encodeURIComponent(r.task_id)}#deal=${encodeURIComponent(r.deal_id)}">${esc(r.step_id || r.card)}</a><small>${esc(r.step_title || '')}</small></td>
     <td class="long">${esc(r.problem)}</td>
     <td class="long">${esc(r.expected)}</td>
     <td><select class="status" data-note="status" aria-label="Статус">${Object.entries(statuses).map(([v, l]) => `<option value="${v}" ${r.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td><select data-note="assignee" aria-label="Ответственный"><option value="">Не назначен</option>${Object.entries(people).map(([k,n])=>`<option value="${esc(k)}" ${r.assignee===k?'selected':''}>${esc(n)} · ${esc(k)}</option>`).join('')}</select></td>
     <td><textarea data-note="comment" maxlength="4000" placeholder="Комментарий" aria-label="Комментарий">${esc(r.comment)}</textarea><div class="saved" aria-live="polite"></div></td>
   </tr>`).join('') || `<tr><td colspan="${COLS.length}" class="hint">${items.length ? 'Ничего не найдено по фильтрам.' : 'Сообщений пока нет.'}</td></tr>`;
 }
 async function save(tr) {
   const r = items.find(i => i.id === tr.dataset.id), mark = tr.querySelector('.saved');
-  const body = {comment: tr.querySelector('textarea').value, status: tr.querySelector('select.status').value};
-  if (body.comment === r.comment && body.status === r.status) return;
+  const body = {assignee:tr.querySelector('[data-note="assignee"]').value, comment: tr.querySelector('textarea').value, status: tr.querySelector('select.status').value};
+  if (body.assignee === r.assignee && body.comment === r.comment && body.status === r.status) return;
   mark.className = 'saved'; mark.textContent = 'Сохраняю…';
   try {
     const res = await fetch('/api/step-feedback/' + encodeURIComponent(r.id) + '/note', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
@@ -119,14 +121,14 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => { const f = e.target.closest('[data-filter]'); if (f) { filters[f.dataset.filter] = f.value; render(); } });
 document.addEventListener('change', e => {
   const f = e.target.closest('select[data-filter]'); if (f) { filters.status = f.value; render(); return; }
-  if (e.target.matches('[data-note]')) save(e.target.closest('tr'));
+  if (e.target.matches('[data-note]')) { const tr=e.target.closest('tr'); tr.pending=(tr.pending||Promise.resolve()).then(()=>save(tr)); }
 });
-$('rows').addEventListener('focusout', e => { if (e.target.matches('textarea[data-note]')) save(e.target.closest('tr')); });
+
 $('reset').onclick = () => { filters = {}; header(); render(); };
 $('csv').onclick = csv;
 fetch('/api/step-feedback/all').then(async r => {
   if (!r.ok) throw Error(r.status === 403 ? 'Просмотр доступен только администратору.' : r.status === 401 ? 'Войдите в приложение.' : 'Не удалось загрузить сообщения.');
-  ({items, statuses} = await r.json()); header(); render();
+  ({items, statuses, people} = await r.json()); header(); render();
 }).catch(e => { $('error').textContent = e.message; $('error').hidden = false; $('count').textContent = ''; });
 })();
 </script></body></html>

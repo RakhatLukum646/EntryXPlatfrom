@@ -98,6 +98,35 @@ with sync_playwright() as w:
         "/api/login",
         data=dict(login="admin", password=os.environ["APP_ADMIN_PASSWORD"]),
     ).ok
+    p.goto("/admin")
+    p.locator("nav strong").first.wait_for()
+    assert p.locator("nav strong").count() == 3
+    assert not p.locator('a[href="/status"]').count()
+    p.goto("/status")
+    p.locator("#check article").first.wait_for()
+    p.locator("#check-link").click()
+    p.locator(".board .card").first.wait_for()
+    for width in (390, 1440):
+        p.set_viewport_size(dict(width=width,height=844))
+        assert p.locator(".board").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    p.goto("/analytics-mcp")
+    p.locator("select").select_option("7")
+    p.locator("form input").fill("Test")
+    p.locator("form button").click()
+    p.locator("li small").first.wait_for()
+    p.goto("/step-feedback")
+    p.locator('[data-sort="assignee"]').wait_for()
+    p.goto("/flow-console")
+    p.locator("#stage-select").select_option("SVERKA")
+    dialogs = []
+    def cancel_plan(dialog):
+        dialogs.append(dialog.message)
+        dialog.dismiss()
+    p.once("dialog",cancel_plan)
+    p.locator("#jump-stage").click()
+    p.wait_for_function("document.querySelector('#console').getAttribute('aria-busy')==='false'")
+    assert dialogs and "Закроются" in dialogs[0], p.locator("#message").inner_text()
+    assert not errors, errors
     p.goto("/crm")
     p.locator(".card").first.wait_for()
     from crm_layout_check import compare_layout

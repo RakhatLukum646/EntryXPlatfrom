@@ -43,7 +43,18 @@ def sales_fields(step, option, deal, values, today):
     return result
 
 
+def display_name(value):
+    import re
+    return re.sub(r'^жк(?=\s|$)', 'ЖК', ' '.join(value.split()), flags=re.I)
+
+
+def object_key(value):
+    import re
+    return re.sub(r'[\W_]+', '', display_name(value or '').casefold().removeprefix('жк ').replace('ё','е'))
+
+
 class NewSale(BaseModel):
+    customerCompany: str = Field(default='', max_length=200)
     name: str = Field(min_length=1, max_length=200)
     # Необязательные поля формы «/создать» в чате: те же, что менеджер проверяет на П1/1.
     doorType: str | None = Field(default=None, max_length=40)
@@ -106,12 +117,18 @@ def configure_sales(app, crm, engine, lock):
     @router.post("/api/sales/deals")
     def create(body: NewSale, request: Request):
         manager(request)
-        name = body.name.strip()
-        if not name:
+        name = display_name(body.name)
+        if not object_key(name) or name == "ЖК":
             raise HTTPException(422, "Введите название объекта")
         from engine import PROCESS
         extra = first_card_fields(body, PROCESS)
+        if body.customerCompany.strip():
+            extra['customerCompany'] = ' '.join(body.customerCompany.split())
         with lock:
+            if hasattr(crm, 'refresh'):
+                crm.refresh('opportunities')
+            if any(object_key(d.get('name')) == object_key(name) for d in crm.list('opportunities')):
+                raise HTTPException(409, "Объект с таким названием уже есть. Откройте его в CRM или уточните очередь и корпус.")
             deal = crm.create("opportunities", {"name": name, "stage": SALES_START})
             if extra:  # так же, как шаг записывает свои поля: обновлением сделки в CRM
                 crm.update("opportunities", deal["id"], extra)

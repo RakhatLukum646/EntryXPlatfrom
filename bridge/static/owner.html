@@ -61,7 +61,6 @@ const links=[
 ['Авансы и согласования','Заявки на аванс и их согласование','/app#requests','#7840c9','M5 3h10l4 4v14H5zM9 12h6m-6 4h6'],
 ['Пульт этапов','Управление этапами сделок','/flow-console','#146e70','M3 6h18M3 12h18M3 18h18M8 4v4m8 2v4m-6 2v4'],
 ['Задачи','Список задач по сотрудникам','/tasks','#2559cd','M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9'],
-['Статус сделок','Этапы, ответственные и сроки','/status','#146e70','M4 4h16v16H4zM4 9h16M10 9v11'],
 ['Реестр договоров','Договоры, суммы, реквизиты наших ТОО','/sales/register','#7241cc','M6 3h9l4 4v14H6zM9 10h7m-7 4h7m-7 4h4'],
 ['Трекер','Доска сделок по фазам','/','#2559cd','M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v7h-4z'],
 ['Уведомления','Уведомления по ролям','/inbox','#c54b10','M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4'],
@@ -75,6 +74,22 @@ links.forEach(([name,description,url,color,path],i)=>{
  link.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.8"><path d="'+path+'"/></svg><span><b>'+name+'</b><small>'+description+'</small></span>';
  document.getElementById(i<4?'top':'links').append(link);
 });
+async function counters(){
+ const labels={'/tasks':'Просрочено','/crm':'С блокировкой','/step-feedback':'Новых проблем'};
+ try{
+  const response=await fetch('/api/admin/counters',{cache:'no-store'});
+  if(!response.ok)throw Error();
+  const values=await response.json();
+  for(const [url,title] of Object.entries(labels)){
+   const link=document.querySelector('a[href="'+url+'"] span');
+   if(!link)continue;
+   const badge=link.querySelector('strong')||document.createElement('strong');
+   badge.style.cssText='display:block;margin-top:6px;font-size:13px;color:var(--ink)';
+   badge.textContent=title+' · '+values[url];link.append(badge);
+  }
+ }catch{document.querySelectorAll('a span strong').forEach(b=>b.textContent='Данные недоступны');}
+}
+counters();setInterval(counters,60000);
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 fetch('/api/admin/pages').then(r=>r.ok?r.json():Promise.reject(r.status)).then(({items})=>{
  const groups={};items.forEach(i=>(groups[i.group]=groups[i.group]||[]).push(i));

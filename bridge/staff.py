@@ -51,6 +51,19 @@ def configure_staff(app, auth, engine, crm, process):
                     if person['twenty_member_id']:
                         crm.update('tasks',task_id,{'assigneeId':person['twenty_member_id']})
 
+    @app.get('/api/admin/counters')
+    def counters(request: Request):
+        if admin(request) != 'admin':
+            raise HTTPException(403)
+        from tracker import all_tasks
+        tasks = all_tasks(crm, engine)['tasks']
+        with engine.store.lock:
+            db = engine.store.db
+            new = db.execute("SELECT count(*) FROM step_feedback f LEFT JOIN step_feedback_note n "
+                             "ON n.feedback_id=f.id WHERE coalesce(n.status,'new')='new'").fetchone()[0]
+        blocked = sum(bool(engine.store.deal(d['id'])[2]) for d in crm.list('opportunities'))
+        return {'/tasks': sum(t['late'] for t in tasks), '/crm': blocked, '/step-feedback': new}
+
     @app.get('/admin',include_in_schema=False)
     def owner_home(request:Request):
         if admin(request) != 'admin':

@@ -10,7 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from analytics_reader import aggregate, PERIODS, TTL, admin
+from analytics_reader import aggregate, PERIODS, admin
 
 PATH = '/entryx-mcp'
 KEYS = '/api/analytics-mcp/keys'
@@ -44,6 +44,7 @@ TOOLS = [tool(False), tool(True)]
 
 
 class Recipient(BaseModel):
+    days: int = Field(default=90, ge=1, le=90, strict=True)
     label: str = Field(min_length=1, max_length=80)
 
 
@@ -59,6 +60,9 @@ def configure_mcp(app, engine, crm, auth):
             id TEXT PRIMARY KEY, label TEXT NOT NULL, owner TEXT NOT NULL,
             version TEXT NOT NULL, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL)""")
 
+        if 'last_used' not in {r[1] for r in db.execute("pragma table_info(analytics_mcp_keys)")}:
+            db.execute("ALTER TABLE analytics_mcp_keys ADD COLUMN last_used INTEGER")
+
     @app.get('/analytics-mcp')
     def manage(request: Request):
         admin(request)
@@ -69,8 +73,8 @@ def configure_mcp(app, engine, crm, auth):
     def listing(request: Request):
         admin(request)
         with store.lock:
-            rows = db.execute('SELECT id,label,owner,expires FROM analytics_mcp_keys ORDER BY expires DESC').fetchall()
-        return JSONResponse([dict(id=i, label=l, owner=o, expires=e) for i,l,o,e in rows], headers=NO_STORE)
+            rows = db.execute('SELECT id,label,owner,expires,last_used FROM analytics_mcp_keys ORDER BY expires DESC').fetchall()
+        return JSONResponse([dict(id=i, label=l, owner=o, expires=e,last_used=u) for i,l,o,e,u in rows], headers=NO_STORE)
 
     def mutation(request):
         admin(request)
@@ -86,9 +90,9 @@ def configure_mcp(app, engine, crm, auth):
         token = 'exm_' + secrets.token_urlsafe(40)
         key = secrets.token_hex(16)
         with store.lock, db:
-            db.execute('INSERT INTO analytics_mcp_keys VALUES (?,?,?,?,?,?)',
+            db.execute('INSERT INTO analytics_mcp_keys(id,label,owner,version,digest,expires) VALUES (?,?,?,?,?,?)',
                        (key, recipient.label.strip(), owner, auth.users[owner]['session_version'],
-                        digest(token), int(time.time()) + TTL))
+                        digest(token), int(time.time()) + recipient.days * 86400))
         return JSONResponse(dict(id=key, token=token), headers=NO_STORE)
 
     @app.delete(KEYS+'/{key}')
@@ -106,7 +110,12 @@ def configure_mcp(app, engine, crm, auth):
             return False
         auth.refresh()
         owner = auth.users.get(row[0], {})
-        return owner.get('agents', []) is None and owner.get('session_version') == row[1]
+        if owner.get('agents', []) is not None or owner.get('session_version') != row[1]:
+            return False
+        with store.lock, db:
+            now = int(time.time())
+            return bool(db.execute("UPDATE analytics_mcp_keys SET last_used=? WHERE digest=? AND expires>?",
+                                   (now, digest(token), now)).rowcount)
 
     def report(days, scope):
         return aggregate(engine, crm.list('opportunities'), days, scope)

@@ -20,6 +20,7 @@ STATUSES = {'new': 'Новое', 'in_work': 'В работе', 'fixed': 'Исп�
 
 
 class FeedbackNote(BaseModel):
+    assignee: str = Field(default="", max_length=160)
     model_config = ConfigDict(extra='forbid')
     comment: str = Field(default='', max_length=4000)
     status: str = Field(default='new', pattern='^(new|in_work|fixed)$')
@@ -52,6 +53,10 @@ def configure_step_feedback(app, auth, crm, engine, lock, path):
                    'feedback_id TEXT PRIMARY KEY REFERENCES step_feedback(id), comment TEXT NOT NULL DEFAULT \'\', '
                    'status TEXT NOT NULL DEFAULT \'new\', updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)')
 
+        if 'assignee' not in {r[1] for r in db.execute("pragma table_info(step_feedback_note)")}:
+            db.execute("ALTER TABLE step_feedback_note ADD COLUMN assignee TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE TABLE IF NOT EXISTS feedback_notice(id TEXT PRIMARY KEY, feedback_id TEXT, login TEXT)")
+
     def employee(request):
         login = getattr(request.state, 'user', None)
         if not login or login not in auth.users:
@@ -62,6 +67,20 @@ def configure_step_feedback(app, auth, crm, engine, lock, path):
         employee(request)
         if getattr(request.state, 'agents', []) is not None:
             raise HTTPException(403, 'Сообщения о проблемах доступны администратору')
+
+    @app.get('/api/step-feedback/notices')
+    def notices(request: Request):
+        login, _ = employee(request)
+        with database(path) as db:
+            rows = db.execute("SELECT n.id,f.body FROM feedback_notice n JOIN step_feedback f ON f.id=n.feedback_id WHERE n.login=?", (login,)).fetchall()
+        return [dict(id=i, deal=json.loads(body)['deal_name'], step=json.loads(body)['step_title']) for i,body in rows]
+
+    @app.delete('/api/step-feedback/notices/{nid}')
+    def dismiss(nid: str, request: Request):
+        login, _ = employee(request)
+        with database(path) as db:
+            db.execute("DELETE FROM feedback_notice WHERE login=? AND id=?", (login,nid))
+        return {'ok':True}
 
     @app.post('/api/step-feedback', status_code=201)
     def report(value: FeedbackMessage, request: Request):
@@ -119,11 +138,12 @@ def configure_step_feedback(app, auth, crm, engine, lock, path):
         """Все сообщения с комментариями — для таблицы: сортировка и фильтры работают на странице."""
         admin(request)
         with database(path) as db:
-            rows = db.execute('SELECT f.body, n.comment, n.status, n.updated_at, n.updated_by FROM step_feedback f '
+            rows = db.execute('SELECT f.body, n.comment, n.status, n.updated_at, n.updated_by,n.assignee FROM step_feedback f '
                               'LEFT JOIN step_feedback_note n ON n.feedback_id=f.id ORDER BY f.created_at DESC, f.id DESC').fetchall()
         return {'items': [{**json.loads(body), 'comment': comment or '', 'status': status or 'new',
-                           'note_updated_at': updated_at, 'note_updated_by': updated_by}
-                          for body, comment, status, updated_at, updated_by in rows],
+                           'note_updated_at': updated_at, 'note_updated_by': updated_by, 'assignee': assignee or ''}
+                          for body, comment, status, updated_at, updated_by, assignee in rows],
+                'people': {k:v.get('name') or k for k,v in auth.users.items()},
                 'statuses': STATUSES}
 
     @app.put('/api/step-feedback/{feedback_id}/note')
@@ -132,12 +152,20 @@ def configure_step_feedback(app, auth, crm, engine, lock, path):
         login = getattr(request.state, 'user', '')
         moment = datetime.now(timezone.utc).isoformat()
         with database(path) as db:
-            if not db.execute('SELECT 1 FROM step_feedback WHERE id=?', (feedback_id,)).fetchone():
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT f.employee_login,n.status,n.assignee FROM step_feedback f LEFT JOIN step_feedback_note n ON f.id=n.feedback_id WHERE f.id=?", (feedback_id,)).fetchone()
+            if not row:
                 raise HTTPException(404, 'Сообщение не найдено')
-            db.execute('INSERT INTO step_feedback_note VALUES(?,?,?,?,?) ON CONFLICT(feedback_id) DO UPDATE SET '
+            if value.assignee and value.assignee not in auth.users and value.assignee != row[2]:
+                raise HTTPException(422, 'Сотрудник не найден')
+            if row[1] != value.status:
+                db.execute('DELETE FROM feedback_notice WHERE feedback_id=?', (feedback_id,))
+                if value.status == 'fixed':
+                    db.execute('INSERT INTO feedback_notice VALUES(?,?,?)', (str(uuid4()),feedback_id,row[0]))
+            db.execute('INSERT INTO step_feedback_note VALUES(?,?,?,?,?,?) ON CONFLICT(feedback_id) DO UPDATE SET assignee=excluded.assignee, '
                        'comment=excluded.comment, status=excluded.status, updated_at=excluded.updated_at, updated_by=excluded.updated_by',
-                       (feedback_id, value.comment.strip(), value.status, moment, login))
-        return {'comment': value.comment.strip(), 'status': value.status, 'note_updated_at': moment, 'note_updated_by': login}
+                       (feedback_id, value.comment.strip(), value.status, moment, login, value.assignee))
+        return {'assignee': value.assignee, 'comment': value.comment.strip(), 'status': value.status, 'note_updated_at': moment, 'note_updated_by': login}
 
     @app.get('/step-feedback', include_in_schema=False)
     def page(request: Request):

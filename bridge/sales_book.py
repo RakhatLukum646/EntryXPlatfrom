@@ -274,11 +274,23 @@ class SalesBook:
                 'options': [{'label': 'Расчёт обновлён'}]}
         self.engine.create_tasks(deal, STAGES[deal['stage']], self.store.deal(deal['id'])[1], [step])
 
+    def close_revision_notices(self, deal_id, signed_at):
+        if not signed_at:
+            return
+        rows = self.store.db.execute(
+            "SELECT id FROM task WHERE deal_id=? AND card='П7/изменения' AND done=0 AND blocking=0 "
+            "AND julianday(at)<=julianday(?)", (deal_id, signed_at)).fetchall()
+        for (tid,) in rows:
+            self.engine.crm.update("tasks", tid, {"status": "DONE"})
+            self.store.mark_done(tid)
+            self.store.log(deal_id, "info", "Уведомление об изменении договора закрыто после подписания")
+
     def poll(self, deal):
         from engine import STAGES, BUSINESS_TZ
         today = datetime.now(BUSINESS_TZ).date().isoformat()
         contract=self.latest(deal['id'],'contract_register')
         if contract and contract.get('state')=='signed' and deal.get('stage') in STAGES:
+            self.close_revision_notices(deal['id'], contract.get('signedAt'))
             from datetime import timedelta
             from engine import add_bank_days
             now=datetime.now(BUSINESS_TZ).date()

@@ -42,8 +42,37 @@ class LiveConsoleTests(unittest.TestCase):
         self.addCleanup(self.client.__exit__, None, None, None)
 
     def start(self, stage, expected='SALES_NEW', **kwargs):
+        data = {'stage': stage, 'expected_stage': expected}
+        plan = self.client.post('/api/flow-console/live/deal/preview', json=data, **kwargs)
+        if plan.status_code != 200:
+            return plan
         return self.client.post('/api/flow-console/live/deal/stage',
-                                json={'stage': stage, 'expected_stage': expected}, **kwargs)
+            json=dict(data, reason='Проверка', confirmed=True, revision=plan.json()['revision']), **kwargs)
+
+    def test_preview_without_write_and_invalid_confirmation(self):
+        data = dict(stage='SVERKA', expected_stage='SALES_NEW')
+        path = '/api/flow-console/live/deal/'
+        plan = self.client.post(path+'preview', json=data).json()
+        self.assertTrue(plan['close'] and plan['create'])
+        self.assertEqual(self.crm.get('opportunities','deal')['stage'], 'SALES_NEW')
+        for reason, confirmed, rev, code in [(' ',True,plan['revision'],422),('ok',False,plan['revision'],422),('ok',True,'old',409)]:
+            self.assertEqual(self.client.post(path+'stage',json=dict(data,reason=reason,confirmed=confirmed,revision=rev)).status_code,code)
+
+    def test_tracker_and_signed_contract(self):
+        from tracker import history
+        from sales_book import book_of
+        at = '2026-12-18T11:00:00+00:00'
+        events = [(at,'actor','Админ (admin): Согласовано'),(at,'done','Мадина подтвердил(а) задачу'),(at,'answer','Мадина: «Согласовано»')]
+        self.assertEqual(len(history(events)),1)
+        self.assertIn('Админ',history(events)[0]['text'])
+        old = set(self.store.open_task_ids())
+        for key,when in [('before','2026-12-17'),('after','2026-12-19')]:
+            self.crm.data['tasks'][key] = dict(id=key,status='TODO')
+            self.store.db.execute("INSERT INTO task(id,deal_id,card,blocking,at) VALUES(?,'deal','П7/изменения',0,?)",(key,when))
+        self.store.db.commit()
+        book_of(self.engine).close_revision_notices('deal',at)
+        self.assertEqual(set(self.store.open_task_ids()),old|{'after'})
+        self.assertEqual(self.crm.get('tasks','before')['status'],'DONE')
 
     def test_changes_actual_crm_closes_old_tasks_and_creates_target_tasks(self):
         old = set(self.store.open_task_ids())

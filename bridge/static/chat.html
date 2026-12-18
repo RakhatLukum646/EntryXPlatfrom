@@ -96,6 +96,7 @@
   <form id="new-deal-form">
     <div class="handle" aria-hidden="true"></div><h2 id="new-deal-title">Новая сделка</h2>
     <p>Сделка появится на этапе П1, карточка «Проверить карточку новой сделки» откроется уже заполненной.</p>
+    <label>Заказчик<input name="customerCompany" maxlength="200" placeholder="Название компании" autocomplete="off"></label>
     <label>Название объекта<input name="name" required maxlength="200" placeholder="Например, ЖК Атлант" autocomplete="off"></label>
     <label>Тип дверей<select name="doorType" required><option value="">Выберите</option><option>Технические</option><option>Квартирные</option></select></label>
     <label>Адрес объекта<input name="objectAddress" maxlength="300" placeholder="Город, улица, дом" autocomplete="off"></label>
@@ -1478,9 +1479,32 @@ $("screen").addEventListener("touchend", e => {
   if (ask) { const u = new URL(location.href); u.searchParams.delete("ask"); history.replaceState(null, "", u); if (ask === "Мои проекты") go("notif"); else go("today"); }
   else if (h === "#inbox" || h === "#notif") go("notif");
   else if (h === "#achat") { go("achat"); if(qs.get("question")){const question=qs.get("question");const u=new URL(location.href);u.searchParams.delete("question");history.replaceState(null,"",u);send("a",question);} }
-  else if (h.startsWith("#deal=")) go("pchat", h.slice(6));
+  else if (h.startsWith("#deal=")) {
+    const did=h.slice(6), step=qs.get('step');
+    const target=S.me?.tasks?.find(t=>t.id===step && t.deal_id===did);
+    if(target){S.draft['active:'+did]=target.id;S.focus=target.id;}
+    go('pchat',did);
+    if(step && !target) toast("Шаг уже закрыт или недоступен. Открыта сделка.");
+  }
   else if (h.startsWith("#group=")) go("grp", h.slice(7));
   if(h === "#home" || h.startsWith("#request")){history.replaceState(null,"",h);window.EntryxMobile?.render();}
+  async function feedbackNotices(){
+    if(document.getElementById('fixed-note'))return;
+    try{
+      const response=await fetch('/api/step-feedback/notices',{cache:'no-store'});
+      if(!response.ok)return;
+      const [n]=await response.json();
+      if(!n||document.getElementById('fixed-note'))return;
+      const box=document.createElement('aside'), button=document.createElement('button');
+      box.id='fixed-note';box.setAttribute('role','status');
+      box.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);width:min(90%,420px);background:white;color:#15243c;padding:16px;box-shadow:0 4px 24px #0003;z-index:99999;border-radius:16px';
+      box.textContent='Проблема исправлена · '+n.deal+' · '+n.step+' ';
+      button.textContent='Прочитано';
+      button.onclick=async()=>{if((await fetch('/api/step-feedback/notices/'+encodeURIComponent(n.id),{method:'DELETE'})).ok){box.remove();feedbackNotices();}};
+      box.append(button);document.body.append(box);
+    }catch{}
+  }
+  feedbackNotices();setInterval(feedbackNotices,60000);
   setInterval(() => { loadMe(); loadInbox(); }, 15000);
   // В фоне браузер почти останавливает таймер: вернулись на вкладку — сразу берём свежие задачи.
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderPhone(); loadMe(); loadInbox(); } });
