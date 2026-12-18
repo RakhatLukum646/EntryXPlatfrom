@@ -38,6 +38,10 @@ def configure_staff(app, auth, engine, crm, process):
             raise HTTPException(403,'Управление сотрудниками доступно администратору')
         return login
 
+    import os
+    from site_map import configure_site_map
+    configure_site_map(app, admin, os.getenv('BRIDGE_PUBLIC_URL', ''))
+
     def ensure_assignments():
         for task_id in engine.store.open_task_ids():
             if not auth.accounts.assignment(task_id):

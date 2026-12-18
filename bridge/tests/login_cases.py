@@ -173,6 +173,15 @@ class OtherRolesAreClosed(Base):
                      "/api/admin/staff", "/api/seal?agent=manager&task_id=task-other&sha=x"):
             self.assertEqual(client.get(path).status_code, 200, path)
 
+    def test_admin_sees_every_page_of_the_platform(self):
+        pages = {i["path"]: i for i in self.client(ADMIN).get("/api/admin/pages").json()["items"]}
+        for path in ("/admin", "/staff", "/sales/register", "/app", "/crm", "/analytics/deals", "/forgot"):
+            self.assertIn(path, pages)
+        self.assertEqual(pages["/sales/register"]["url"], "https://entryx.test/sales/register")
+        self.assertFalse([p for p in pages if p.startswith("/api") or "{" in p or p.endswith((".js", ".css"))])
+        self.assertFalse([p for p, i in pages.items() if i["group"] == "Прочее"], "у новой страницы нет описания в site_map.PAGES")
+        self.assertEqual(self.client(MANAGER).get("/api/admin/pages").status_code, 403)
+
 
 class NewDealFromChat(Base):
     def test_manager_creates_deal_with_first_card_fields(self):
