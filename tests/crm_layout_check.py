@@ -21,6 +21,29 @@ def compare_layout(page, screen):
     ref.locator(".tab[data-go=" + screen + "]").click()
     actual = page.locator(".crm-layout")
     expected = ref.locator(".screen.on>div")
+    if screen in ("funnel", "late", "deal"):
+        # Point 14 changes the deal palette only. Keep the reference geometry and service theme.
+        expected.evaluate("""root => {
+            const [header, hero] = root.children;
+            for (const part of [header, hero]) {
+                part.style.background = "white";
+                part.style.color = "#16181d";
+                part.style.borderColor = "#dadce0";
+            }
+            header.children[0].lastElementChild.style.color = "#16181d";
+            const nav = header.children[1];
+            for(const item of nav.children) item.style.color = "#5f6368";
+            nav.firstElementChild.style.color = "#2457d6";
+            nav.firstElementChild.style.borderColor = "#2457d6";
+            const search = header.children[2].firstElementChild;
+            search.style.background = "#f4f4f2";
+            search.style.color = "#5f6368";
+            hero.firstElementChild.style.color = "#5f6368";
+            if(hero.querySelector("h1")) hero.querySelector("h1").style.color = "#16181d";
+            if (hero.children[1].children.length===5) {
+                for (const tile of hero.children[1].children) tile.style.background="#f7f7f5";
+            }
+        }""")
     for p in (page, ref):
         p.evaluate("document.fonts.ready")
     items = ["0", "0.0", "0.1", "0.2.0", "1", "1.0"]

@@ -1,6 +1,7 @@
 """Entryx CRM UI. Twenty owns opportunities, the process engine owns transitions."""
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
@@ -63,6 +64,34 @@ FIELDS = {
     for key in row.split()
 }
 ROLES = PROCESS["roles"]
+
+
+def paid_summary(deal, total, text_of):
+    """Read-only display values. Never write the act price to the contract."""
+    from doc_check import spec_quantity
+    from delivery_docs import contract_values
+    doors = deal.get("doorsCount")
+    source = ""
+    if total is None and text_of:
+        total = contract_values(text_of("contract") or "").get("customerContractSum") or None
+        if total:
+            source = "По договору"
+    if not doors and text_of:
+        doors = spec_quantity(text_of("spec_final")) or spec_quantity(text_of("spec"))
+    if text_of and (not doors or total is None):
+        act = (text_of("acceptance_act") or "").replace("\xa0", " ")
+        if not doors:
+            quantities = set(re.findall(r"(?i)(?<![\w.,-])(\d+)\s+(?:doors?|дверь|двери|дверей)\b", act))
+            if len(quantities) == 1:
+                doors = next(iter(quantities))
+        if total is None:
+            sums = set(re.findall(
+                r"(?i)(?:итого|всего|общая сумма|на сумму|(?:doors?|дверь|двери|дверей)\s*/)\s*[:—-]?\s*"
+                r"(\d+(?: \d{3})*(?:[.,]\d{1,2})?)\s*(?:₸|тенге\b|KZT\b)", act))
+            if len(sums) == 1:
+                total = next(iter(sums)).replace(" ", "").replace(",", ".")
+                source = "По акту"
+    return doors, total, source
 
 
 def comparison_rows(payload):
@@ -356,6 +385,11 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             "customerContractNumber",
         ]:
             data[field] = d.get(field)
+        if key == "OPLACHENO":
+            read_doc = getattr(engine, "doc_text", None)
+            data["doorsCount"], data["total"], data["totalSource"] = paid_summary(
+                d, total, (lambda kind: read_doc(did, kind)) if read_doc else None
+            )
         if current:
             data.update(
                 person=current["person"],
@@ -367,6 +401,8 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             )
         else:
             data["action"] = (engine.crm_fields(did, d) or {}).get("nowOn")
+            if key == "OPLACHENO":
+                data.update(person="Оплачено", action=data.get("totalSource") or "Поставка оплачена")
         data["sign"] = any(describe(t["spec"])["sign"] for t in active)
         login = request.state.user
         last = db.execute(

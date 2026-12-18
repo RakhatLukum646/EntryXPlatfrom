@@ -17,6 +17,15 @@ const fmt = (n) => Number(n).toLocaleString("ru-RU"),
         .replace(/[\s₸]/g, "")
         .replace(",", "."),
     ) || 0;
+const pluralRules = new Intl.PluralRules("ru");
+function counted(n, one, few, many) {
+  const word = {one, few, many}[pluralRules.select(num(n))] || many;
+  return fmt(num(n)) + " " + word;
+}
+const dealCount = n => counted(n, "сделка", "сделки", "сделок");
+const doorCount = (n, tech = false) => tech
+  ? counted(n, "техническая дверь", "технические двери", "технических дверей")
+  : counted(n, "дверь", "двери", "дверей");
 const money = (v) =>
   v === null || v === undefined || v === ""
     ? "—"
@@ -144,7 +153,7 @@ const stage = (k) => db.stages.find((s) => s.key === k),
 function card(d, service) {
   const href = service ? "/service#" + d.id : "#deal/" + d.id;
   return `<a class="card ${slow(d) ? "late" : ""}" href="${esc(href)}" ${service ? "" : 'draggable="true" data-id="' + esc(d.id) + '"'}><div class="spread"><h3>${esc(d.name)}</h3>${delay(d.late)}</div>
- ${service ? `<p class="muted">${esc(d.problem)}</p>` : `<div class="spread"><small>${d.stage === "AVANS_ZAVOD" ? "аванс заводу" : esc(d.doorsCount || "—") + " дверей"}</small><b>${money(d.stage === "AVANS_ZAVOD" ? d.factoryAdvanceSum : d.total)}</b></div>`}
+ ${service ? `<p class="muted">${esc(d.problem)}</p>` : `<div class="spread"><small>${d.stage === "AVANS_ZAVOD" ? "аванс заводу" : d.doorsCount ? doorCount(d.doorsCount) : "Количество не указано"}</small><b>${money(d.stage === "AVANS_ZAVOD" ? d.factoryAdvanceSum : d.total)}</b></div>`}
  ${d.stage === "IZGOTOVLENIE" ? `<div class="spread"><small>Готовность</small><b>${d.readyDate && d.factoryReadyDate && d.readyDate !== d.factoryReadyDate ? `<s>${esc(date(d.factoryReadyDate))}</s> <span class="danger">${esc(date(d.readyDate))}</span>` : esc(date(d.readyDate || d.factoryReadyDate))}</b></div>` : ""}
  <div class="step"><b>${esc(d.person || "—")}</b>${esc(d.action || d.held || "—")}</div>${service ? "" : `<footer class="spread"><small>Ответственный</small>${esc(d.owner || "—")}</footer>`}</a>`;
 }
@@ -158,7 +167,7 @@ function columns(stages, items, service = false) {
       !expanded.has(key);
     const count = `<span class="badge">${a.length}</span>`;
     (phases[p] ??= []).push(
-      `<section data-column="${key}" class="column ${small ? "narrow" : ""} ${conditional(key) ? "conditional" : ""}" ${small ? 'tabindex="0" role="button" data-action="expand" data-key="' + key + '"' : ""}>${small ? count + esc(label) : `<div><div class="spread"><h3>${esc(label)}</h3>${count}</div>${service ? "" : money(sum(a, (d) => d.total))}</div>${a.map((d) => card(d, service)).join("")}`}</section>`,
+      `<section data-column="${key}" class="column ${small ? "narrow" : ""} ${conditional(key) ? "conditional" : ""}" ${small ? 'tabindex="0" role="button" data-action="expand" data-key="' + key + '"' : ""}>${small ? count + esc(label) : `<div><div class="spread"><h3>${esc(label)}</h3>${count}</div>${service ? "" : a.some(d => d.total != null) ? money(sum(a, (d) => d.total)) : "—"}</div>${a.map((d) => card(d, service)).join("")}`}</section>`,
     );
   });
   return `<div class="scroll"><div class="board ${service ? "service" : ""}">${Object.entries(
@@ -218,7 +227,7 @@ function board() {
       "",
     )}</div><div class="row">${btn("view", table ? "Канбан" : "Таблица", "", "ghost")}</div></div>
  ${tiles([
-   ["В работе", work.length + " сделок", money(sum(work, (d) => d.total))],
+   ["В работе", dealCount(work.length), money(sum(work, (d) => d.total))],
    [
      "Ждут подписи",
      sign.length,
@@ -229,7 +238,7 @@ function board() {
    [
      "Тормозят",
      late.length,
-     "в сумме " + sum(late, (d) => d.late) + " дней",
+     "в сумме " + counted(sum(late, (d) => d.late), "день", "дня", "дней"),
      true,
    ],
    [
@@ -240,8 +249,8 @@ function board() {
        .slice(0, 85),
      true,
    ],
-   ["До оплаты", money(sum(pay, (d) => d.total)), pay.length + " сделок"],
- ])}</header><div class="body">${tools}${table || funnel.length === 1 ? `<div class="scroll"><table><tr><th>ЖК</th><th>Этап</th><th>Сумма</th><th>Сейчас на ком</th><th>Ответственный</th></tr>${a.map((d) => `<tr data-go="#deal/${esc(d.id)}"><td>${link("#deal/" + d.id, d.name)} ${delay(d.late)}</td><td>${esc(stage(d.stage).label)}</td><td>${money(d.total)}</td><td>${esc(d.person)} · ${esc(d.action)}</td><td>${esc(d.owner)}</td></tr>`).join("")}</table></div>` : columns(funnel, a)}</div>`;
+   ["До оплаты", money(sum(pay, (d) => d.total)), dealCount(pay.length)],
+ ])}</header><div class="body">${tools}${table || funnel.length === 1 ? `<div class="scroll"><table><tr><th>ЖК</th><th>Этап</th><th>Сумма</th><th>Сейчас на ком</th><th>Ответственный</th></tr>${a.map((d) => `<tr data-go="#deal/${esc(d.id)}"><td>${link("#deal/" + d.id, d.name)} ${delay(d.late)}</td><td>${esc(stage(d.stage).label)}</td><td>${money(d.total)}${d.totalSource ? "<br><small>" + esc(d.totalSource) + "</small>" : ""}</td><td>${esc(d.person)} · ${esc(d.action)}</td><td>${esc(d.owner)}</td></tr>`).join("")}</table></div>` : columns(funnel, a)}</div>`;
 }
 const chat = (d) =>
   "/app" +
@@ -662,7 +671,7 @@ function detail(d) {
         : "—";
   const sub = [
     d.doorsCount
-      ? d.doorsCount + (d.flags.techDoors ? " технических дверей" : " дверей")
+      ? doorCount(d.doorsCount, d.flags.techDoors)
       : "",
     d.factory,
     d.values.objectAddress,

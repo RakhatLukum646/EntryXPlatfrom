@@ -300,5 +300,43 @@ with sync_playwright() as w:
     )
     assert c.get("opportunities", item["id"])["stage"] == "IZGOTOVLENIE"
     print("2.1 and transition guards OK")
+    # Point 14. Use a paid deal without typed values and an already read acceptance act.
+    from crm_ui import paid_summary
+    def read_act(kind):
+        return "Итого 200 000 ₸" if kind == "acceptance_act" else ""
+    assert paid_summary({}, None, read_act)[1:] == ("200000", "По акту")
+    assert paid_summary({"doorsCount":"3"}, 0, read_act) == ("3", 0, "")
+    assert paid_summary({}, None, lambda k: "Итого 200 ₸\nИтого 300 ₸" if k=="acceptance_act" else "")[1] is None
+    paid_id = str(uuid4())
+    c.data["opportunities"][paid_id] = {"id": paid_id, "name": "QA Маяк", "stage": "OPLACHENO"}
+    previous_text = e.doc_text
+    e.doc_text = lambda key, kind: (
+        "D-1, D-2 / 2 doors / 200000 KZT" if key == paid_id and kind == "acceptance_act"
+        else "" if key == paid_id else previous_text(key, kind)
+    )
+    p.goto("/crm")
+    paid = p.locator('.card:has-text("QA Маяк")')
+    paid.wait_for()
+    assert p.evaluate("[1,2,5,11,21,22].map(dealCount)") == [
+        "1 сделка","2 сделки","5 сделок","11 сделок","21 сделка","22 сделки"
+    ]
+    assert p.get_by_text("Новая сделка", exact=True).count() == 0
+    for width in (320,390,430,1440):
+        p.set_viewport_size({"width":width,"height":844})
+        paid.scroll_into_view_if_needed()
+        assert p.locator(".board > div:first-child").evaluate("""row => [...row.children].every(
+          (el,i,all) => el.scrollWidth <= el.clientWidth + 1 &&
+            (!i || all[i-1].getBoundingClientRect().right <= el.getBoundingClientRect().left + 1)
+        )""")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        assert "2 двери" in paid.inner_text() and "200 000 ₸" in paid.inner_text().replace(chr(160)," ")
+        assert "По акту" in paid.inner_text()
+        if os.getenv("CRM_SCREEN_DIR"):
+            p.screenshot(path=str(Path(os.environ["CRM_SCREEN_DIR"])/f"CRM-{width}.png"))
+    paid.click()
+    p.get_by_text("Сумма по акту",exact=True).first.wait_for()
+    assert not c.get("opportunities",paid_id).get("customerContractSum")
+    assert not errors, errors
+    print("Paid card, plural forms and mobile headers OK")
     b.close()
 sv.should_exit = True

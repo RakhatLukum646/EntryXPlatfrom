@@ -799,3 +799,54 @@ form > * {
   overflow: hidden !important;
   text-overflow: ellipsis !important;
 }
+
+/* Light Entryx palette for the deal funnel and deal details. */
+.crm-layout.deals {
+  background: #f4f4f2 !important;
+}
+.deals > header, .deals > header + div {
+  background: white !important;
+  color: #16181d !important;
+  border-color: #dadce0 !important;
+}
+.deals > header > div:first-child > span:last-child,
+.deals > header + div h1,
+.deals > header + div > div:first-child > span:last-child,
+.deals .tile > :nth-child(2) {
+  color: #16181d !important;
+}
+.deals > header nav > a,
+.deals > header > div:last-child > span:first-of-type,
+.deals > header + div > div:first-child,
+.deals > header + div > div:first-child a,
+.deals > header + div h1 + div:not(.tabs),
+.deals > header + div .muted,
+.deals .tile > :first-child,
+.deals .tile > :last-child,
+.deals > header + div > div:nth-child(2) span:first-child {
+  color: #5f6368 !important;
+}
+.deals > header nav > a:first-child {
+  color: #2457d6 !important;
+  border-color: #2457d6 !important;
+}
+.deals > header > div:last-child > div:first-child,
+.deals > header + div .tabs {
+  color: #5f6368 !important;
+  background: #f4f4f2 !important;
+}
+.deals > header + div .tabs a.active,
+.deals > header + div button {
+  background: #eaf0fd !important;
+  color: #2457d6 !important;
+  border-color: #dadce0 !important;
+}
+.deals .tile {
+  background: #f7f7f5 !important;
+  border-color: #ededea !important;
+}
+.deals .tile:nth-child(3) > :nth-child(2),
+.deals .tile:nth-child(4) > :nth-child(2) {
+  color: #b42318 !important;
+}
+

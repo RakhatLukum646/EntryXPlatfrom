@@ -109,11 +109,7 @@ const layout = (() => {
         links = old.querySelectorAll("a.muted");
       other.append(links[0], " · ", links[1]);
       other.before(old.querySelector("[data-action=view]"));
-      bind(
-        get(row, 2).lastElementChild,
-        old.querySelector(".btn"),
-        "Новая сделка",
-      );
+      get(row, 2).lastElementChild.remove();
     } else
       bind(
         get(row, "2.0"),
@@ -240,16 +236,25 @@ const layout = (() => {
               drawCard(card, svc),
             ),
           );
-          const add = block(base + "." + (svc ? 4 : 2)),
-            source = c.querySelector(".add") || $("[data-action=newRequest]");
+          const source = svc && $("[data-action=newRequest]");
           if (source) {
-            bind(add, source, svc ? "Заявка" : "Сделка");
+            const add = block(base + ".4");
+            bind(add, source, "Заявка");
             col.append(add);
           }
         }
         row.append(col);
       });
+      // Give collapsed groups enough width for their full heading.
+      const minimum = { "Производство": 112, "Отгрузка": 84, "Дорога и приёмка": 136, "Закрытие": 84, "Запуск": 64 }[label.textContent];
+      if (!svc && width < minimum) {
+        const cols = [...row.children].slice(-part.querySelectorAll(".column").length);
+        const extra = Math.ceil((minimum - width) / cols.length);
+        cols.forEach(col => col.style.width = (parseFloat(col.style.width) + extra) + "px");
+        width += cols.length * extra;
+      }
       label.style.width = width + "px";
+      label.title = label.textContent;
       if (label.textContent) headers.append(label);
     });
     if (!headers.childElementCount) headers.remove();
@@ -457,7 +462,7 @@ const layout = (() => {
     top.style.boxSizing = "border-box";
     put(top, "1.0.0", deal.name);
     put(top, "1.0.1", hero.querySelector(".spread .muted").textContent);
-    put(top, "1.1.0.0", "Сумма договора");
+    put(top, "1.1.0.0", deal.totalSource === "По акту" ? "Сумма по акту" : "Сумма договора");
     put(top, "1.1.0.1", deal.total != null ? fmt(num(deal.total)) + " ₸" : "—");
     bind(get(top, "1.1.1.0"), money.querySelector("a"), "Открыть в Entryx AI");
     bind(get(top, "1.1.1.1"), money.querySelector("button"));
@@ -568,6 +573,7 @@ const layout = (() => {
     root.style.lineHeight = "normal";
     root.style.fontSize = "16px";
     root.classList.add("crm-layout");
+    if (!serviceMode) root.classList.add("deals");
     root.append(head);
     if (deal) root.append(...detailPage(type, hero, body));
     else {
