@@ -76,6 +76,14 @@ class P7(unittest.TestCase):
             self.assertEqual(result["rows"][-1]["n"], 11)
             self.assertIn("6.2", result["rows"][-1]["reason"])
 
+    def test_supplier_name_ends_before_buyer(self):
+        from p7 import facts
+
+        self.assertEqual(
+            facts("Поставщик ТОО ENTRYX и Покупатель ТОО Тест.")["supplier"],
+            "ТОО ENTRYX",
+        )
+
     def test_clean(self):
         data = sample(1)
         self.assertEqual([x for x in data["rows"] if x["state"] != "green"], [])
