@@ -1,4 +1,5 @@
 """Small sales extension of the existing deal process, not a separate CRM."""
+import re
 from datetime import date
 from decimal import Decimal, ROUND_FLOOR
 from pathlib import Path
@@ -43,6 +44,45 @@ def sales_fields(step, option, deal, values, today):
 
 class NewSale(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+    # Необязательные поля формы «/создать» в чате: те же, что менеджер проверяет на П1/1.
+    doorType: str | None = Field(default=None, max_length=40)
+    objectAddress: str | None = Field(default=None, max_length=300)
+    gisLink: str | None = Field(default=None, max_length=500)
+    contactName: str | None = Field(default=None, max_length=120)
+    contactPhone: str | None = Field(default=None, max_length=40)
+
+
+def first_card_fields(body: NewSale, process) -> dict:
+    """Поля новой сделки для карточки П1/1; тип дверей — по вариантам из процесса."""
+    def find(node):
+        if isinstance(node, dict):
+            if node.get("id") == "П1/1":
+                return node
+            node = list(node.values())
+        if isinstance(node, list):
+            for item in node:
+                if (hit := find(item)):
+                    return hit
+        return None
+    step = find(process.get("stages")) or {}
+    doors = next((f for f in step.get("fields") or [] if f.get("key") == "techDoors"), {})
+    out = {}
+    if body.doorType:
+        choices = doors.get("choices") or ["Технические", "Квартирные"]
+        if body.doorType not in choices:
+            raise HTTPException(422, "Тип дверей: выберите вариант из списка")
+        out["techDoors"] = body.doorType == choices[0]
+    link = (body.gisLink or "").strip()
+    if link and not re.match(r"https?://\S+$", link):
+        raise HTTPException(422, "Ссылка 2ГИС должна начинаться с https://")
+    phone = (body.contactPhone or "").strip()
+    if phone and len(re.sub(r"\D", "", phone)) < 10:
+        raise HTTPException(422, "Телефон контакта: укажите номер полностью, например +7 701 123 45 67")
+    for key, value in (("objectAddress", body.objectAddress), ("gisLink", link),
+                       ("salesContactName", body.contactName), ("salesContactPhone", phone)):
+        if (value or "").strip():
+            out[key] = value.strip()
+    return out
 
 
 def configure_sales(app, crm, engine, lock):
@@ -66,8 +106,13 @@ def configure_sales(app, crm, engine, lock):
         name = body.name.strip()
         if not name:
             raise HTTPException(422, "Введите название объекта")
+        from engine import PROCESS
+        extra = first_card_fields(body, PROCESS)
         with lock:
             deal = crm.create("opportunities", {"name": name, "stage": SALES_START})
+            if extra:  # так же, как шаг записывает свои поля: обновлением сделки в CRM
+                crm.update("opportunities", deal["id"], extra)
+                deal = {**deal, **extra}
             engine.on_deal(deal)
         return {"id": deal["id"], "url": "/app?agent=manager#deal=" + deal["id"]}
 

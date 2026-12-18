@@ -53,7 +53,7 @@
   .feedback-sheet h2 { font-size: 22px; margin: 0; }
   .feedback-sheet p { margin: 0; font-size: 13px; color: var(--mut); line-height: 1.5; }
   .feedback-sheet label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; }
-  .feedback-sheet textarea, .feedback-sheet select { font: inherit; font-size: 16px; font-weight: 400; border: 1px solid var(--line); border-radius: 14px; padding: 12px; width: 100%; min-width: 0; background: #fff; color: var(--ink); }
+  .feedback-sheet textarea, .feedback-sheet select, .feedback-sheet input { font: inherit; font-size: 16px; font-weight: 400; border: 1px solid var(--line); border-radius: 14px; padding: 12px; width: 100%; min-width: 0; background: #fff; color: var(--ink); }
   .feedback-sheet textarea { resize: vertical; min-height: 100px; }
   .feedback-sheet .feedback-actions { display: flex; gap: 10px; margin-top: 4px; }
   .feedback-sheet .feedback-actions button { flex: 1; justify-content: center; }
@@ -90,6 +90,20 @@
     <p>Сообщение сохранится вместе с вашим именем, сделкой и шагом. Работа по задаче продолжится.</p>
     <div id="feedback-error" role="alert" hidden></div>
     <div class="feedback-actions"><button type="button" class="btn" id="feedback-cancel">Отмена</button><button type="submit" class="btn pri" id="feedback-send">Отправить</button></div>
+  </form>
+</dialog>
+<dialog id="new-deal-dialog" class="feedback-sheet" aria-labelledby="new-deal-title">
+  <form id="new-deal-form">
+    <div class="handle" aria-hidden="true"></div><h2 id="new-deal-title">Новая сделка</h2>
+    <p>Сделка появится на этапе П1, карточка «Проверить карточку новой сделки» откроется уже заполненной.</p>
+    <label>Название объекта<input name="name" required maxlength="200" placeholder="Например, ЖК Атлант" autocomplete="off"></label>
+    <label>Тип дверей<select name="doorType" required><option value="">Выберите</option><option>Технические</option><option>Квартирные</option></select></label>
+    <label>Адрес объекта<input name="objectAddress" maxlength="300" placeholder="Город, улица, дом" autocomplete="off"></label>
+    <label>Ссылка 2ГИС<input name="gisLink" type="url" maxlength="500" placeholder="https://2gis.kz/…" autocomplete="off"></label>
+    <label>Контакт заказчика: имя<input name="contactName" maxlength="120" autocomplete="off"></label>
+    <label>Телефон контакта<input name="contactPhone" type="tel" maxlength="40" placeholder="+7 701 123 45 67" autocomplete="off"></label>
+    <div id="new-deal-error" role="alert" hidden></div>
+    <div class="feedback-actions"><button type="button" class="btn" id="new-deal-cancel">Отмена</button><button type="submit" class="btn pri" id="new-deal-send">Создать сделку</button></div>
   </form>
 </dialog>
 <script src="/logistics.js?v=2"></script>
@@ -983,6 +997,27 @@ $('step-feedback-form').addEventListener('submit', async e => {
     $('feedback-send').textContent = 'Отправить';
   }
 });
+const NEW_DEAL = /^\/(создать|create|new)$/i;
+function openNewDeal() {
+  const f = $('new-deal-form'); f.reset(); $('new-deal-error').hidden = true;
+  $('new-deal-dialog').showModal(); f.elements.name.focus();
+}
+$('new-deal-cancel').addEventListener('click', () => $('new-deal-dialog').close());
+$('new-deal-form').addEventListener('submit', async e => {
+  e.preventDefault(); e.stopPropagation();
+  const f = e.target, btn = $('new-deal-send');
+  if (btn.disabled) return;
+  const body = Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v));
+  btn.disabled = true; btn.textContent = 'Создаю…'; $('new-deal-error').hidden = true;
+  try {
+    const r = await fetch('/api/sales/deals', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw Error(typeof d.detail === 'string' ? d.detail : r.status === 403 ? 'Создавать сделки может менеджер продаж.' : 'Не удалось создать сделку. Проверьте поля.');
+    $('new-deal-dialog').close(); toast('Сделка «' + esc(body.name) + '» создана');
+    await loadMe(); go('pchat', d.id);
+  } catch (error) { $('new-deal-error').textContent = error.message; $('new-deal-error').hidden = false; }
+  finally { btn.disabled = false; btn.textContent = 'Создать сделку'; }
+});
 function pchatHTML() {
   const p = projectOf(S.pid), now = Date.now();
   const name = p ? p.name : "Сделка";
@@ -1150,6 +1185,8 @@ const waitsReason = key => /причин/i.test(lastBot(key)) && /Отмена/.
 async function send(key, query, label, opt) {
   query = String(query || "").trim();
   if (!query || S.busy) return;
+  // «/создать» — форма новой сделки (правка Юсупа), а не вопрос модели.
+  if (!opt && NEW_DEAL.test(query)) { openNewDeal(); return; }
   if (!S.chats[key] || !S.chats[key].loaded) await loadChat(key);
   const c = S.chats[key];
   last = [key, query, label, opt];
@@ -1401,6 +1438,7 @@ document.addEventListener("submit", e => {
   const key = f.dataset.form, inp = f.querySelector("input"), v = inp.value.trim();
   if (!v || S.busy) return;
   inp.value = ""; S.draft[key === "today" ? "today" : key] = "";
+  if (NEW_DEAL.test(v)) { openNewDeal(); return; }  // из любого поля ввода, и на главном, и в чате сделки
   if (key === "today") { go("achat"); send("a", v); return; }
   if (key === "a") { send("a", v); return; }
   // Чат сделки: вопрос агенту — с названием сделки; ответ на «напишите причину» — как есть.

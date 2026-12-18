@@ -174,6 +174,27 @@ class OtherRolesAreClosed(Base):
             self.assertEqual(client.get(path).status_code, 200, path)
 
 
+class NewDealFromChat(Base):
+    def test_manager_creates_deal_with_first_card_fields(self):
+        made, updated = [], []
+        with patch.object(app.crm, "create", lambda plural, data: made.append(data) or {"id": "deal-new", **data}), \
+             patch.object(app.crm, "update", lambda plural, key, data: updated.append((key, data))), \
+             patch.object(app.engine, "on_deal", lambda deal: None):
+            client = self.client(MANAGER)
+            bad = client.post("/api/sales/deals", json={"name": "ЖК Юсуп", "doorType": "Деревянные"})
+            self.assertEqual(bad.status_code, 422)
+            self.assertEqual(client.post("/api/sales/deals", json={"name": "ЖК Юсуп", "gisLink": "2gis"}).status_code, 422)
+            response = client.post("/api/sales/deals", json={
+                "name": " ЖК Юсуп ", "doorType": "Технические", "objectAddress": "Алматы, Абая 1",
+                "gisLink": "https://2gis.kz/almaty/geo/1", "contactName": "Асхат", "contactPhone": "+7 701 123 45 67"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(made, [{"name": "ЖК Юсуп", "stage": "SALES_NEW"}])
+        self.assertEqual(updated, [("deal-new", {"techDoors": True, "objectAddress": "Алматы, Абая 1",
+                                                 "gisLink": "https://2gis.kz/almaty/geo/1",
+                                                 "salesContactName": "Асхат",
+                                                 "salesContactPhone": "+7 701 123 45 67"})])
+
+
 class Passwords(Base):
     def test_only_hashes_are_stored(self):
         with app.auth.accounts.connect() as db:
