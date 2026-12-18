@@ -208,6 +208,22 @@ class SalesWorkspaceTests(unittest.TestCase):
         reminders=[r for r in self.flow.store.open_task_ids() if (self.flow.store.task_row(r)[5] == 'П3/напоминание')]
         self.assertEqual(len(reminders),1)
 
+    def test_legal_revision_requires_current_record_and_confirmation(self):
+        from test_delivery_docs import docx_bytes
+        f=self.flow
+        f.book.add('sale','contract_register',dict(number='Т-1/2026',state='signed',days='45',documents=[]))
+        url='/api/sales/register/sale/'
+        last=f.book.latest('sale','contract_register')
+        token={'at':last['at']}
+        self.assertEqual(self.client.post(url+'confirm',json=token,headers={'x-manager':'1'}).status_code,403)
+        self.assertEqual(self.client.post(url+'confirm',json=token).status_code,200)
+        text='Дополнительное соглашение к договору № Т-1/2026. Срок поставки 60 дней.'
+        data=dict(**token,verified=True,name='ТЕСТ.docx',data=base64.b64encode(docx_bytes(text)).decode())
+        res=self.client.post(url+'revision',json=data)
+        self.assertEqual(res.status_code,200,res.text)
+        self.assertEqual(self.client.post(url+'revision',json=data).status_code,409)
+        self.assertEqual([r['days'] for r in f.book.records('sale','contract_register')],['45','60'])
+
     def test_paper_originals_are_a_separate_legal_task_and_update_register(self):
         self.ready();self.flow.finish('П4/1');self.flow.finish('П5/1');self.flow.finish('П6/1')
         for step in ('П7/1','П7/2','П7/3','П7/4','П7/5'):self.flow.finish(step)

@@ -308,7 +308,9 @@ def configure_workspace(app, crm, engine, lock):
             current[r['deal_id']]=True
             check=book.latest(r['deal_id'],'p7_confirmation') or {}
             r['verifiedBy']=check.get('actor') if check.get('record')==r['at'] else None
-            r['restDue']=(book.latest(r['deal_id'],'p7_balance') or {}).get('due')
+            balance=book.latest(r['deal_id'],'p7_balance') or {}
+            r['restDue']=balance.get('due')
+            r['advanceDue']=r.get('advanceDue') or balance.get('dates',{}).get('аванс')
             r['status']='Оригинал получен' if r.get('originals')=='Оригиналы сданы юристу' else 'Подписан ЭЦП' if r.get('originals')=='Подписано через ЭДО' else 'Оригинал ожидается' if r.get('state')=='signed' else 'Согласован'
         return {'contracts': contracts, 'confirmed': visible('confirmed')}
 
@@ -357,10 +359,14 @@ def configure_workspace(app, crm, engine, lock):
     def export_register(request:Request):
         from openpyxl import Workbook
         w=Workbook();ws=w.active;ws.title='Договоры'
-        ws.append(['Номер','Дата','Вид','Заказчик','Объект','Сумма','Аванс, %','Поставка, дней','Менеджер','Статус','Файл'])
+        ws.append(['Номер','Дата','Вид','Заказчик','Объект','Сумма','Аванс, %','Поставка, дней','Менеджер','Статус','Файл','БИН','Срок действия','Дата аванса','Срок остатка','Проверил','Версия','Аванс, ₸'])
         for r in register(request)['contracts']:
             vals=[r.get(k) for k in ['number','date','type','customer','deal_name','amount','advance','days','manager','status']]
             vals.append(str(request.base_url)+'files/'+r['documents'][0] if r.get('documents') else '')
+            vals.extend(r.get(k) for k in ('buyerBin','expires','advanceDue','restDue','verifiedBy','at'))
+            from decimal import Decimal,InvalidOperation
+            try:vals.append((Decimal(str(r.get('amount')))*Decimal(str(r.get('advance')).replace(',','.'))/100).quantize(Decimal('.01')))
+            except InvalidOperation:vals.append(None)
             ws.append(["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v for v in vals])
         ws.freeze_panes='A2';ws.auto_filter.ref=ws.dimensions
         stream=io.BytesIO();w.save(stream)

@@ -285,8 +285,8 @@ class SalesBook:
             dates={'окончание договора':contract.get('expires'),
                    'аванс':None if deal.get('customerAdvancePaid') else deal.get('customerAdvanceDue'),
                    'остаток':deal.get('paymentDue') or deal.get('contractPaymentDue')}
-            if dates['остаток'] and (self.latest(deal['id'],'p7_balance') or {}).get('due')!=dates['остаток']:
-                self.add(deal['id'],'p7_balance',dict(due=dates['остаток']))
+            if (dates['остаток'] or dates['аванс']) and (self.latest(deal['id'],'p7_balance') or {}).get('dates')!=dates:
+                self.add(deal['id'],'p7_balance',dict(due=dates['остаток'],dates=dict(dates)))
             if deal.get('salesPaperOriginals'):
                 start=contract.get('signedAt') or contract['at']
                 dates['оригинал']=add_bank_days(datetime.fromisoformat(start).astimezone(BUSINESS_TZ).date(),5).isoformat()

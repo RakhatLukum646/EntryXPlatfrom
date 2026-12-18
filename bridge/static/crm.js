@@ -1032,8 +1032,9 @@ async function answer(t, box, j) {
   const reason = box.querySelector("textarea")?.value || "";
   if (o.reason && !reason.trim()) throw Error("Укажите причину");
   if ((o.reason || o.sign) && !confirm(o.label + "?")) return;
-  const r = await api("/api/answer", {
-    signatures: o.sign ? await signDocuments(t) : undefined,
+  const signatures = o.sign ? await signDocuments(t) : undefined;
+  const sendAnswer = () => api("/api/answer", {
+    signatures,
     task_id: t.id,
     agent: t.agent,
     opt: j,
@@ -1042,6 +1043,12 @@ async function answer(t, box, j) {
     checks,
     reason,
   });
+  let r;
+  try { r = await sendAnswer(); } catch(e) {
+    if(t.step_id !== "П7/5" || !(e instanceof TypeError || /50[234]/.test(e.message))) throw e;
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    r = await sendAnswer();
+  }
   await load(false);
   toast(r.reply || "Ответ принят");
 }

@@ -69,7 +69,7 @@ def facts(text):
 
     fields.update(
         date=pick("(" + DATES + ")"),
-        expires=pick(r"(?:действует до|срок действия[^\n]{0,45}?до)\s*("+DATES+")"),
+        expires=pick(r"(?:действует до|срок действия[^\n]{0,45}?до)\s*(" + DATES + ")"),
         days=pick(
             r"(?:срок\s+)?поставк[аи][^\n\d]{0,38}(\d{1,3})\s*(?:\([^)]*\)\s*)?(?:календ|рабоч|дн|день)"
         ),
@@ -383,12 +383,58 @@ def report(
             ]
             if old.get(k) and str(old[k]) != str(f.get(k))
         ]
+
+        # Compare numbered clauses independently of PDF line wrapping and signature blocks.
+        def clauses(text):
+            parts = re.split(
+                r"(?m)^\s*(\d+(?:\.\d+)*)(?:[.)])?\s+(?=[А-Яа-яA-Za-z])", text
+            )
+            return {
+                k: re.split(
+                    r"(?im)^\s*(?:подписано эцп|подписи сторон|реквизиты сторон|покупатель:|поставщик:)",
+                    v,
+                )[0].strip()
+                for k, v in zip(parts[1::2], parts[2::2])
+                if len(k) < 10
+            }
+
+        before, after = clauses(approved), clauses(c)
+        proof = []
+        for key in sorted(set(before) | set(after)):
+            left, right = before.get(key, ""), after.get(key, "")
+            if (
+                re.sub(r"\s+", "", left).casefold()
+                != re.sub(r"\s+", "", right).casefold()
+            ):
+                changes.append("п. " + key)
+                proof.extend(
+                    [
+                        "Согласовано, п. " + key + " · " + left[:400],
+                        "Подписано, п. " + key + " · " + right[:400],
+                    ]
+                )
+        sanction_rx = r"пен[яию]|штраф|неустойк"
+
+        def rates(text):
+            return [
+                re.sub(r"\s+", "", l.lower())
+                for l in text.splitlines()
+                if re.search(sanction_rx, l, re.I)
+            ]
+
+        if rates(approved) != rates(c):
+            changes.append("Условия ответственности")
         if changes:
             row(
                 11,
                 "red",
                 "Подписанная версия отличается от согласованной. " + ", ".join(changes),
-                lines(r"срок|аванс|оплат", ("Согласовано", approved), src[0]),
+                proof
+                + lines(
+                    r"срок|аванс|оплат|пеня|неустойк|штраф",
+                    ("Согласовано", approved),
+                    src[0],
+                ),
             )
     advance = num(amount) * num(f["advance"]) / 100 if amount and f["advance"] else None
     factory = (

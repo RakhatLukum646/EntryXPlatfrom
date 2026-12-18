@@ -60,6 +60,22 @@ def sample(n):
 
 
 class P7(unittest.TestCase):
+    def test_signed_penalty_and_clause(self):
+        for old, new in [("0,5%", "0,6%"), ("недопоставленного", "отгруженного")]:
+            result = report(
+                CONTRACT.replace(old, new),
+                SPEC,
+                {},
+                {},
+                {},
+                "П7/6",
+                {},
+                CONTRACT,
+                signatures=True,
+            )
+            self.assertEqual(result["rows"][-1]["n"], 11)
+            self.assertIn("6.2", result["rows"][-1]["reason"])
+
     def test_clean(self):
         data = sample(1)
         self.assertEqual([x for x in data["rows"] if x["state"] != "green"], [])
