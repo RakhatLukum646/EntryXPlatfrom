@@ -158,7 +158,7 @@ function columns(stages, items, service = false) {
       !expanded.has(key);
     const count = `<span class="badge">${a.length}</span>`;
     (phases[p] ??= []).push(
-      `<section data-column="${key}" class="column ${small ? "narrow" : ""} ${conditional(key) ? "conditional" : ""}" ${small ? 'tabindex="0" role="button" data-action="expand" data-key="' + key + '"' : ""}>${small ? count + esc(label) : `<div><div class="spread"><h3>${esc(label)}</h3>${count}</div>${service ? "" : money(sum(a, (d) => d.total))}</div>${a.map((d) => card(d, service)).join("")}${service ? "" : link("/sales/new", "＋ Сделка", "add")}`}</section>`,
+      `<section data-column="${key}" class="column ${small ? "narrow" : ""} ${conditional(key) ? "conditional" : ""}" ${small ? 'tabindex="0" role="button" data-action="expand" data-key="' + key + '"' : ""}>${small ? count + esc(label) : `<div><div class="spread"><h3>${esc(label)}</h3>${count}</div>${service ? "" : money(sum(a, (d) => d.total))}</div>${a.map((d) => card(d, service)).join("")}`}</section>`,
     );
   });
   return `<div class="scroll"><div class="board ${service ? "service" : ""}">${Object.entries(

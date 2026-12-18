@@ -676,29 +676,123 @@ form > * {
   .crm-layout > header,
   .crm-layout > div > div,
   .crm-layout .strip > div {
-    flex-wrap: wrap;
+    flex-wrap: wrap !important;
     height: auto !important;
     min-height: 56px;
     gap: 8px !important;
   }
   .crm-layout .grid {
-    flex-direction: column;
+    flex-direction: column !important;
+    align-items: stretch !important;
   }
   .crm-layout .grid > * {
     width: 100% !important;
-    min-width: 0;
+    min-width: 0 !important;
+    flex: none !important;
   }
   .crm-layout #edit [style*="grid-template"] {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
   .crm-layout #fields > div > div {
-    flex-wrap: wrap;
+    flex-wrap: wrap !important;
   }
   .crm-layout .tile {
-    min-width: 140px;
+    min-width: 140px !important;
   }
   .crm-layout > header > div {
-    max-width: 100%;
-    flex-wrap: wrap;
+    max-width: 100% !important;
+    flex-wrap: wrap !important;
   }
+}
+/* Телефон (правка Юсупа 18.12, п. 14). Разметку CRM рисует crm-layout.js со стилями в атрибутах,
+   а .crm-layout .art.art.art{all:unset} перебивает обычные правила — поэтому здесь !important. */
+@media (max-width: 700px) {
+  .crm-layout > header {
+    padding: 10px 14px 0 !important;
+    gap: 10px 12px !important;
+    min-height: 0 !important;
+  }
+  .crm-layout > header > div:last-child {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    flex-wrap: nowrap !important;
+    gap: 10px !important;
+  }
+  .crm-layout > header > div:last-child > div {
+    width: auto !important;
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+  }
+  .crm-layout > header > nav {
+    order: 3 !important;
+    width: 100% !important;
+    overflow-x: auto !important;
+    gap: 18px !important;
+    white-space: nowrap !important;
+    scrollbar-width: none !important;
+  }
+  .crm-layout > header > nav > * {
+    flex: none !important;
+    padding: 6px 0 10px !important;
+  }
+  .crm-layout > div:not(.scroll) {
+    padding: 14px !important;
+    gap: 12px !important;
+  }
+  .crm-layout > div > div:first-child {
+    gap: 10px !important;
+  }
+  .crm-layout > div > div:first-child > h1 {
+    font-size: 21px !important;
+  }
+  .crm-layout > div > div:first-child > div:last-child {
+    margin-left: auto !important;
+  }
+  .crm-layout > div > div:has(> .tile) {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    scroll-snap-type: x mandatory !important;
+    scroll-padding-inline: 14px !important;
+    margin: 0 -14px !important;
+    padding: 0 14px 2px !important;
+    scrollbar-width: none !important;
+  }
+  .crm-layout > div > div:has(> .tile) > .tile {
+    flex: 0 0 auto !important;
+    min-width: 128px !important;
+    padding: 10px 12px !important;
+    scroll-snap-align: start !important;
+  }
+  .crm-layout > main {
+    padding: 12px 12px 24px !important;
+  }
+  .crm-layout .tools {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    margin: 0 -12px !important;
+    padding: 0 12px 4px !important;
+    scrollbar-width: none !important;
+  }
+  .crm-layout .tools > * {
+    flex: none !important;
+  }
+  /* Блок шагов: заголовок на всю ширину, прогресс — строкой ниже. */
+  .crm-layout #steps > div:first-child {
+    flex-wrap: wrap !important;
+  }
+  .crm-layout #steps > div:first-child > div:first-child {
+    flex: 1 1 100% !important;
+  }
+  .crm-layout #steps > div:first-child > div:last-child {
+    margin-left: 0 !important;
+  }
+  /* Документы по этапам — одной колонкой. */
+  .crm-layout .grid section > div > div[style*="1fr 1fr"] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+/* Подпись группы над узкими (свёрнутыми) колонками не наезжает на соседнюю. */
+.crm-layout .board > div:first-child > div {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
