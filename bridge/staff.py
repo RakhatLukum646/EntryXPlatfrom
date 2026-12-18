@@ -124,6 +124,28 @@ def configure_staff(app, auth, engine, crm, process):
         from invites import link
         return link(os.getenv('BRIDGE_PUBLIC_URL') or str(request.base_url), token)
 
+    @app.post('/api/admin/staff/archive')
+    def archive(value:Invite,request:Request):
+        actor = admin(request)
+        login = value.login.strip().lower()
+        if login == actor:
+            raise HTTPException(422,'Нельзя убрать в архив свою учётную запись')
+        try:
+            name = auth.accounts.archive(login, actor, engine.store.open_task_ids())
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        auth.refresh()
+        return {'login':login,'name':name}
+
+    @app.post('/api/admin/staff/restore')
+    def restore(value:Invite,request:Request):
+        actor = admin(request)
+        try:
+            name = auth.accounts.restore(value.login.strip().lower(), actor)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        return {'login':value.login,'name':name}
+
     @app.post('/api/admin/staff/invite')
     def invite(value:Invite,request:Request):
         actor = admin(request)

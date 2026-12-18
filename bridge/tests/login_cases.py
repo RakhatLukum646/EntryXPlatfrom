@@ -46,6 +46,7 @@ class Base(unittest.TestCase):
             db.execute("DELETE FROM core_password_resets")
             db.execute("DELETE FROM core_assignments")
             db.execute("DELETE FROM core_invites")
+            db.execute("UPDATE core_accounts SET archived=0")
         for login, name, roles in ((MANAGER, "Данил", ["manager"]), (OTHER, "Гульбану", ["manager"]),
                                    (ACCOUNTANT, "Анара", ["anara"]), (ADMIN, "Администратор", ["admin"])):
             accounts.save(login, name, roles, "test", active=True, password=PASSWORD,
@@ -276,6 +277,37 @@ class Invites(Base):
         self.assertEqual(anon.post("/api/invite", json={"token": token, "email": "zhenya@mail.test",
                                                          "password": "Zhenya-2026!"}).status_code, 200)
         self.assertEqual(anon.get("/api/whoami").json()["login"], "coo@entryx.kz")  # доступ включился
+
+
+class ArchiveStaff(Base):
+    def test_archive_closes_access_keeps_history_and_can_be_undone(self):
+        user = self.client(MANAGER)
+        admin = self.client(ADMIN)
+        self.assertEqual(self.client(OTHER).post("/api/admin/staff/archive", json={"login": MANAGER}).status_code, 403)
+        done = admin.post("/api/admin/staff/archive", json={"login": MANAGER})
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(user.get("/api/whoami").status_code, 401)  # сессия закрыта
+        fresh = TestClient(app.app, headers={"x-forwarded-for": "198.51.100.252"})
+        self.assertEqual(fresh.post("/api/login", json={"login": MANAGER, "password": PASSWORD}).status_code, 401)
+        person = next(p for p in admin.get("/api/admin/staff").json()["items"] if p["login"] == MANAGER)
+        self.assertTrue(person["archived"])
+        self.assertFalse(person["active"])
+        self.assertTrue(any("archived" in h["body"] for h in app.auth.accounts.history(MANAGER)))
+        self.assertEqual(admin.post("/api/admin/staff/invite", json={"login": MANAGER}).status_code, 422)
+        logins = {i["login"] for i in admin.post("/api/admin/staff/invite-all").json()["items"]}
+        self.assertNotIn(MANAGER, logins)
+        with self.assertRaises(ValueError):  # включить доступ, не вернув из архива, нельзя
+            app.auth.accounts.save(MANAGER, "Данил", ["manager"], "test", active=True)
+        self.assertEqual(admin.post("/api/admin/staff/restore", json={"login": MANAGER}).status_code, 200)
+        app.auth.accounts.save(MANAGER, "Данил", ["manager"], "test", active=True)
+        self.client(MANAGER)
+
+    def test_cannot_archive_with_open_tasks(self):
+        app.auth.accounts.assign("task-open", "deal-a", "manager", MANAGER, "test")
+        with patch.object(app.engine.store, "open_task_ids", return_value=["task-open"]):
+            refused = self.client(ADMIN).post("/api/admin/staff/archive", json={"login": MANAGER})
+        self.assertEqual(refused.status_code, 422)
+        self.assertIn("переназначьте", refused.json()["detail"])
 
 
 class Passwords(Base):

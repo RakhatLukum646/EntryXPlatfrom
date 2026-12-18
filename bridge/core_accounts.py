@@ -61,6 +61,9 @@ class CoreAccounts:
                 db.execute('ALTER TABLE core_accounts ADD COLUMN deal_scope TEXT')
             if 'email' not in {r['name'] for r in db.execute('PRAGMA table_info(core_accounts)')}:
                 db.execute('ALTER TABLE core_accounts ADD COLUMN email TEXT')
+            # Архив вместо удаления: входа нет, в списке не мешает, история и прежние задачи на месте.
+            if 'archived' not in {r['name'] for r in db.execute('PRAGMA table_info(core_accounts)')}:
+                db.execute('ALTER TABLE core_accounts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0')
             db.execute('CREATE TABLE IF NOT EXISTS core_password_resets(token_hash TEXT PRIMARY KEY,login TEXT NOT NULL,version INTEGER NOT NULL,created REAL NOT NULL,expires REAL NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS previous_logins(login TEXT PRIMARY KEY, account_id TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS core_invites(token_hash TEXT PRIMARY KEY,login TEXT NOT NULL,created REAL NOT NULL,expires REAL NOT NULL)')
@@ -85,7 +88,8 @@ class CoreAccounts:
         data = dict(row)
         # Сам хеш наружу не отдаём, только признак: странице сотрудников нужно знать, есть ли пароль.
         return {**{k: (json.loads(v) if k in ('roles', 'deal_scope') and v else bool(v) if k == 'active' else v)
-                   for k,v in data.items() if k != 'password_hash'},
+                   for k,v in data.items() if k not in ('password_hash', 'archived')},
+                'archived': bool(data.get('archived')),
                 'has_password': bool(data.get('password_hash'))}
 
     def list(self):
@@ -98,7 +102,7 @@ class CoreAccounts:
                                 'agents': None if ADMIN_ROLE in json.loads(r['roles']) else ['foreman'] if json.loads(r['roles'])==['foreman'] else
                                           sorted({process['roles'][role]['agent'] for role in json.loads(r['roles']) if role in process['roles']}),
                                 'session_version': str(r['version']), 'account_id': r['id']}
-                    for r in db.execute('SELECT * FROM core_accounts WHERE active=1 AND password_hash IS NOT NULL')}
+                    for r in db.execute('SELECT * FROM core_accounts WHERE active=1 AND archived=0 AND password_hash IS NOT NULL')}
 
     def save(self, login, name, roles, actor, *, active=False, twenty_member_id=None, password=None, email=None, deal_scope=None, edit_id=None):
         login = login.strip().lower()
@@ -137,6 +141,8 @@ class CoreAccounts:
                 raise ValueError('Почта должна быть вида name@company.kz')
             if email and db.execute('SELECT 1 FROM core_accounts WHERE login!=? AND (email=? OR login=?)', (login, email, email)).fetchone():
                 raise ValueError('Эта почта уже указана у другого сотрудника')
+            if active and old and old['archived']:
+                raise ValueError('Сотрудник в архиве. Сначала верните его.')
             if active and not encoded:
                 raise ValueError('Сначала выдайте сотруднику пароль')
             data = (login, old['id'] if old else str(uuid4()), name.strip(), json.dumps(sorted(set(roles))), encoded,
@@ -196,6 +202,34 @@ class CoreAccounts:
                        (str(uuid4()), reset['login'], reset['login'], now(), json.dumps({'password_reset': 'по ссылке из письма'}, ensure_ascii=False)))
         return reset['login']
 
+    def archive(self, login, actor, open_task_ids):
+        """В архив: доступ закрыт, сессии завершены, ссылки отменены. С открытыми задачами нельзя — сначала переназначить."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM core_accounts WHERE login=?', (login,)).fetchone()
+            if not row:
+                raise ValueError('Сотрудник не найден')
+            tasks = {r['task_id'] for r in db.execute('SELECT task_id FROM core_assignments WHERE login=?', (login,))}
+            if busy := len(tasks & set(open_task_ids)):
+                raise ValueError(f'У сотрудника открытых задач: {busy}. Сначала переназначьте их в «Назначениях задач».')
+            db.execute('UPDATE core_accounts SET archived=1,active=0,version=version+1 WHERE login=?', (login,))
+            db.execute('DELETE FROM core_invites WHERE login=?', (login,))
+            db.execute('DELETE FROM core_password_resets WHERE login=?', (login,))
+            db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)', (str(uuid4()), login, actor, now(),
+                       json.dumps({'archived': 'доступ закрыт, учётка в архиве'}, ensure_ascii=False)))
+        return row['name']
+
+    def restore(self, login, actor):
+        """Из архива: учётка снова в списке, доступ выключен — включить его или выслать приглашение."""
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM core_accounts WHERE login=? AND archived=1', (login,)).fetchone()
+            if not row:
+                raise ValueError('В архиве такого сотрудника нет')
+            db.execute('UPDATE core_accounts SET archived=0 WHERE login=?', (login,))
+            db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)', (str(uuid4()), login, actor, now(),
+                       json.dumps({'archived': 'возвращён из архива'}, ensure_ascii=False)))
+        return row['name']
+
     # --- приглашения: личная ссылка, по которой сотрудник сам задаёт почту и пароль ---------------
     def invite(self, login, actor):
         """Одноразовая ссылка на 7 дней. Новая отменяет прежнюю; текущий пароль работает, пока приглашение не принято."""
@@ -205,6 +239,8 @@ class CoreAccounts:
                 raise ValueError('Сотрудник не найден')
             if ADMIN_ROLE in json.loads(row['roles']):
                 raise ValueError('Администратору приглашение не нужно')
+            if row['archived']:
+                raise ValueError('Сотрудник в архиве. Сначала верните его.')
             token, now_ts = secrets.token_urlsafe(32), time.time()
             db.execute('DELETE FROM core_invites WHERE login=? OR expires<=?', (login, now_ts))
             db.execute('INSERT INTO core_invites VALUES(?,?,?,?)', (self._token_hash(token), login, now_ts, now_ts + INVITE_SECONDS))
@@ -216,7 +252,7 @@ class CoreAccounts:
         """Ссылки всем, кроме администраторов, бригадиров и учёток, выключенных намеренно (пароль был, доступ снят)."""
         out = []
         for person in self.list():
-            if ADMIN_ROLE in person['roles'] or person['roles'] == ['foreman'] or (person['has_password'] and not person['active']):
+            if person['archived'] or ADMIN_ROLE in person['roles'] or person['roles'] == ['foreman'] or (person['has_password'] and not person['active']):
                 continue
             out.append({'login': person['login'], 'name': person['name'], 'token': self.invite(person['login'], actor)})
         return out
