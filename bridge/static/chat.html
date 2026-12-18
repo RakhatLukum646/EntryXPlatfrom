@@ -620,6 +620,7 @@ function v5HTML(t) {
   const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
   let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
+  if (/^П7\/(?:[1-6]|риск)$/.test(t.step_id)) h += window.p7Block?.(t.id,S.agent,t.step_id)||'';
   if ((t.head||"").startsWith("Шаг 10")) h += `<a class="btn" href="/unloading?deal_id=${encodeURIComponent(t.deal_id||S.pid)}">Вся подготовка разгрузки</a>`;
   if (t.shift) h += metricInput(t, "shiftReason", "Причина переноса срока заводом");
   if (t.metric_fields?.length) h += '<div class="fld">' + t.metric_fields.map(f => metricInput(t, f.key, f.label, f.type)).join("") + '</div>';
@@ -1441,5 +1442,5 @@ $("screen").addEventListener("touchend", e => {
 window.addEventListener("storage", event => { if (event.key === readKey()) renderPhone(); });
 </script>
 <script src="/push-client.js" defer></script>
-</body>
+<script src="/p7.js"></script></body>
 </html>

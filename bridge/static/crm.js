@@ -482,6 +482,7 @@ function task(t, i) {
       encodeURIComponent(t.agent) +
       "#deal=" +
       encodeURIComponent(deal.id);
+    if (/^П7\/(?:[1-6]|риск)$/.test(t.step_id)) html+=window.p7Block(t.id,t.agent,t.step_id);
     html += t.inputs
       .map((f) => {
         const control = f.choices?.length

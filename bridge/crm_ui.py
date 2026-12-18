@@ -454,7 +454,8 @@ def configure_crm(app, engine, crm, auth, lock, pto):
                     }
                     for o in options_of(step)
                 ]
-                item["workspace"] = bool(step.get("sales_workspace"))
+                item["step_id"]=step.get("id")
+                item["workspace"] = bool(step.get("sales_workspace")) and not str(step.get("id")).startswith("П7/")
         if key == "SVERKA":
             for item in data["steps"]:
                 if item["compare"] and not item["done"]:

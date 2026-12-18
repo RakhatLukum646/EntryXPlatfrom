@@ -278,16 +278,19 @@ def configure_workspace(app, crm, engine, lock):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
+    def registry_access(request):
+        agents=request.state.agents
+        if not request.state.user or (agents is not None and 'lawyer' not in agents):
+            raise HTTPException(403,'Реестр доступен юристу и администратору')
+
     @app.get('/sales/register', include_in_schema=False)
     def register_page(request: Request):
-        if not getattr(request.state, 'user', None) or getattr(request.state, 'agents', []) is not None:
-            raise HTTPException(403, 'Реестр доступен администратору')
+        registry_access(request)
         return FileResponse(Path(__file__).with_name('static') / 'sales-register.html')
 
     @app.get('/api/sales/register')
     def register(request: Request):
-        if not getattr(request.state, 'user', None) or getattr(request.state, 'agents', []) is not None:
-            raise HTTPException(403, 'Реестр доступен администратору')
+        registry_access(request)
         def records(kind):
             # У разделённой сделки («200 из 500» и остаток) записи скопированы в обе части: в реестре заказ один раз.
             return [dict(json.loads(body), at=at, deal_id=deal_id) for deal_id, body, at in engine.store.db.execute(
@@ -295,4 +298,23 @@ def configure_workspace(app, crm, engine, lock):
                 " (SELECT MIN(rowid) FROM sales_record WHERE kind=? GROUP BY body,at) ORDER BY rowid DESC LIMIT 200",
                 (kind,))]
 
-        return {'contracts': records('contract_register'), 'confirmed': records('confirmed')}
+        from core_context import can_see_deal
+        def visible(kind):
+            return [r for r in records(kind) if can_see_deal(engine,r['deal_id'])]
+        contracts=visible('contract_register')
+        for r in contracts:
+            r['status']='Оригинал получен' if r.get('originals')=='Оригиналы сданы юристу' else 'Подписан ЭЦП' if r.get('originals')=='Подписано через ЭДО' else 'Оригинал ожидается' if r.get('state')=='signed' else 'Согласован'
+        return {'contracts': contracts, 'confirmed': visible('confirmed')}
+
+    @app.get('/api/sales/register.xlsx')
+    def export_register(request:Request):
+        from openpyxl import Workbook
+        w=Workbook();ws=w.active;ws.title='Договоры'
+        ws.append(['Номер','Дата','Вид','Заказчик','Объект','Сумма','Аванс, %','Поставка, дней','Менеджер','Статус','Файл'])
+        for r in register(request)['contracts']:
+            vals=[r.get(k) for k in ['number','date','type','customer','deal_name','amount','advance','days','manager','status']]
+            vals.append(str(request.base_url)+'files/'+r['documents'][0] if r.get('documents') else '')
+            ws.append(["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v for v in vals])
+        ws.freeze_panes='A2';ws.auto_filter.ref=ws.dimensions
+        stream=io.BytesIO();w.save(stream)
+        return Response(stream.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="contracts.xlsx"'})

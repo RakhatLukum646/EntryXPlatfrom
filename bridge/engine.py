@@ -715,6 +715,10 @@ class Engine:
         return True if not name else bool(deal.get(name))
 
     def needed(self, deal: dict, item: dict) -> bool:
+        if item.get('id') in ('П7/2','П7/3','П7/4'):
+            from sales_book import book_of
+            if item['id'] in (book_of(self).latest(deal['id'],'p7_package') or {}).get('retained',{}):
+                return False
         return self.flag(deal, item.get("when"))
 
     def available_on(self, step: dict, deal: dict):

@@ -805,6 +805,8 @@ async def bot_letter(request: Request) -> dict:
 
 
 FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+import p7
+p7.configure(app,engine,FILES_DIR,own_task)
 from installations import configure_installations, access as installation_access
 if installation_switch.ENABLED:
     configure_installations(app, crm, engine, FILES_DIR, service_desk)
