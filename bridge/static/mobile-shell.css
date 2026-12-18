@@ -57,3 +57,4 @@ body:has(>entryx-app-header)>.service-shell{min-height:calc(100dvh - var(--entry
 
 /* Keep the home question field in reach while the cards and tasks scroll. */
 .mobile-home .mobile-ask{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:2;box-shadow:0 5px 18px #00000012}
+.mobile-shell .mobile-new-deal{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin:6px 0 12px;padding:14px 16px;border:0;border-radius:18px;background:#16181d;color:#fff;font:inherit;font-size:16px;font-weight:600;cursor:pointer}.mobile-shell .mobile-new-deal svg{width:20px;height:20px}.mobile-shell .mobile-new-deal:active{transform:scale(.99)}

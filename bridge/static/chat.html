@@ -67,9 +67,9 @@
 </style>
 <link rel="manifest" href="/entryx.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="/mobile-shell.css?v=3">
+<link rel="stylesheet" href="/mobile-shell.css?v=5">
 <script>window.entryxInitialHash=location.hash;</script>
-<script src="/mobile-shell.js?v=11" defer></script>
+<script src="/mobile-shell.js?v=12" defer></script>
 </head>
 <body>
 <entryx-app-header></entryx-app-header>
@@ -1014,6 +1014,8 @@ $('new-deal-form').addEventListener('submit', async e => {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw Error(typeof d.detail === 'string' ? d.detail : r.status === 403 ? 'Создавать сделки может менеджер продаж.' : 'Не удалось создать сделку. Проверьте поля.');
     $('new-deal-dialog').close(); toast('Сделка «' + esc(body.name) + '» создана');
+    // С главного экрана (оболочка поверх чата) — полноценный переход в чат сделки менеджера.
+    if (document.body.classList.contains('mobile-shell-open') || S.agent !== 'manager') { location.assign(d.url); return; }
     await loadMe(); go('pchat', d.id);
   } catch (error) { $('new-deal-error').textContent = error.message; $('new-deal-error').hidden = false; }
   finally { btn.disabled = false; btn.textContent = 'Создать сделку'; }
