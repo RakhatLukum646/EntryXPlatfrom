@@ -63,8 +63,11 @@ class CoreAccounts:
 
     @staticmethod
     def public(row):
-        return {k: (json.loads(v) if k in ('roles', 'deal_scope') and v else bool(v) if k == 'active' else v)
-                for k,v in dict(row).items() if k != 'password_hash'}
+        data = dict(row)
+        # Сам хеш наружу не отдаём, только признак: странице сотрудников нужно знать, есть ли пароль.
+        return {**{k: (json.loads(v) if k in ('roles', 'deal_scope') and v else bool(v) if k == 'active' else v)
+                   for k,v in data.items() if k != 'password_hash'},
+                'has_password': bool(data.get('password_hash'))}
 
     def list(self):
         with self.connect() as db:
