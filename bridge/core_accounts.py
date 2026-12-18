@@ -14,6 +14,7 @@ from service_accounts import password_hash
 ADMIN_ROLE = 'admin'  # не роль процесса: видит все сделки и управляет сотрудниками
 RESET_SECONDS = 30 * 60
 RESET_PAUSE = 60
+INVITE_SECONDS = 7 * 24 * 3600
 PASSWORD_RULES = (  # правила пароля, который сотрудник задаёт сам (правка Юсупа 18.12)
     ('не меньше 8 символов', lambda p: len(p) >= 8),
     ('заглавная буква', lambda p: any(c.isupper() for c in p)),
@@ -62,6 +63,7 @@ class CoreAccounts:
                 db.execute('ALTER TABLE core_accounts ADD COLUMN email TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS core_password_resets(token_hash TEXT PRIMARY KEY,login TEXT NOT NULL,version INTEGER NOT NULL,created REAL NOT NULL,expires REAL NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS previous_logins(login TEXT PRIMARY KEY, account_id TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS core_invites(token_hash TEXT PRIMARY KEY,login TEXT NOT NULL,created REAL NOT NULL,expires REAL NOT NULL)')
             for prefix, name, roles in ROSTER:
                 if db.execute('SELECT 1 FROM previous_logins WHERE login=?',(prefix+'@entryx.kz',)).fetchone():
                     continue
@@ -193,6 +195,61 @@ class CoreAccounts:
             db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)',
                        (str(uuid4()), reset['login'], reset['login'], now(), json.dumps({'password_reset': 'по ссылке из письма'}, ensure_ascii=False)))
         return reset['login']
+
+    # --- приглашения: личная ссылка, по которой сотрудник сам задаёт почту и пароль ---------------
+    def invite(self, login, actor):
+        """Одноразовая ссылка на 7 дней. Новая отменяет прежнюю; текущий пароль работает, пока приглашение не принято."""
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM core_accounts WHERE login=?', (login,)).fetchone()
+            if not row:
+                raise ValueError('Сотрудник не найден')
+            if ADMIN_ROLE in json.loads(row['roles']):
+                raise ValueError('Администратору приглашение не нужно')
+            token, now_ts = secrets.token_urlsafe(32), time.time()
+            db.execute('DELETE FROM core_invites WHERE login=? OR expires<=?', (login, now_ts))
+            db.execute('INSERT INTO core_invites VALUES(?,?,?,?)', (self._token_hash(token), login, now_ts, now_ts + INVITE_SECONDS))
+            db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)', (str(uuid4()), login, actor, now(),
+                       json.dumps({'invite': 'выдана ссылка-приглашение на 7 дней'}, ensure_ascii=False)))
+        return token
+
+    def invite_everyone(self, actor):
+        """Ссылки всем, кроме администраторов, бригадиров и учёток, выключенных намеренно (пароль был, доступ снят)."""
+        out = []
+        for person in self.list():
+            if ADMIN_ROLE in person['roles'] or person['roles'] == ['foreman'] or (person['has_password'] and not person['active']):
+                continue
+            out.append({'login': person['login'], 'name': person['name'], 'token': self.invite(person['login'], actor)})
+        return out
+
+    def invite_info(self, token):
+        with self.connect() as db:
+            row = db.execute('SELECT a.login,a.name,a.email FROM core_invites i JOIN core_accounts a ON a.login=i.login '
+                             'WHERE i.token_hash=? AND i.expires>?', (self._token_hash(token), time.time())).fetchone()
+        return dict(row) if row else None
+
+    def accept_invite(self, token, email, password):
+        """Сотрудник указал почту и пароль: доступ включается, прежние сессии завершаются."""
+        if (missing := password_problems(password)):
+            raise ValueError('В пароле не хватает: ' + ', '.join(missing))
+        email, key = email.strip().lower(), self._token_hash(token)
+        if len(email) > 160 or not EMAIL.match(email):
+            raise ValueError('Почта должна быть вида name@mail.kz')
+        expired = ValueError('Приглашение недействительно или устарело. Попросите администратора прислать новое.')
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            invite = db.execute('SELECT * FROM core_invites WHERE token_hash=? AND expires>?', (key, time.time())).fetchone()
+            if not invite:
+                raise expired
+            login = invite['login']
+            if db.execute('SELECT 1 FROM core_accounts WHERE login!=? AND (email=? OR login=?)', (login, email, email)).fetchone():
+                raise ValueError('Эта почта уже указана у другого сотрудника')
+            db.execute('DELETE FROM core_invites WHERE login=?', (login,))
+            db.execute('DELETE FROM core_password_resets WHERE login=?', (login,))
+            db.execute('UPDATE core_accounts SET email=?,password_hash=?,active=1,version=version+1 WHERE login=?',
+                       (email, password_hash(password), login))
+            db.execute('INSERT INTO core_account_history VALUES(?,?,?,?,?)', (str(uuid4()), login, login, now(),
+                       json.dumps({'invite': 'принято: сотрудник указал почту и пароль', 'email': email}, ensure_ascii=False)))
+        return login
 
     def history(self, login):
         with self.connect() as db:

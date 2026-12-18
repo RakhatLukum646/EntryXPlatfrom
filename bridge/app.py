@@ -1310,6 +1310,8 @@ engine.mailer, engine.registry = Mailer.from_env(), Registry.from_env()
 CONTRACT_IN_CONTEXT = 6000
 from password_reset import configure_password_reset
 configure_password_reset(app, auth, lambda: engine.mailer, PUBLIC_URL)
+from invites import configure_invites  # noqa: E402
+configure_invites(app, auth, COOKIE, SESSION_DAYS, _secure)
 
 
 def auto_answer(task_id: str, idx: int) -> None:

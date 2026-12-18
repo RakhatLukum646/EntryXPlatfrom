@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Приглашение · Entryx AI</title>
+<meta name="referrer" content="no-referrer">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+  :root { --ink: #16181D; --mut: #5F6368; --line: #E3E3DE; --page: #F4F4F1; --red: #B42318; --blue: #2457D6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; background: var(--page); color: var(--ink);
+         font: 400 15px/1.45 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; -webkit-font-smoothing: antialiased; padding: 16px; }
+  .card { width: 100%; max-width: 380px; background: #fff; border-radius: 24px; padding: 32px 28px 28px;
+          box-shadow: 0 24px 48px -28px rgba(22, 24, 29, .35); }
+  .logo { width: 44px; height: 44px; border-radius: 13px; background: var(--ink); color: #fff; display: grid; place-items: center; margin-bottom: 18px; }
+  h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
+  .sub { margin: 0 0 24px; color: var(--mut); }
+  .ver { font-size: 12px; font-weight: 600; color: var(--mut); letter-spacing: 0; }
+  label { display: block; font-size: 13px; font-weight: 500; color: var(--mut); margin: 0 0 6px; }
+  input { width: 100%; height: 48px; border: 1px solid var(--line); border-radius: 14px; padding: 0 14px; font: inherit; font-size: 16px; color: var(--ink); background: #fff; margin-bottom: 16px; }
+  input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(36, 87, 214, .15); }
+  button { width: 100%; height: 50px; border: 0; border-radius: 25px; background: var(--ink); color: #fff; font: inherit; font-weight: 600; font-size: 16px; cursor: pointer; margin-top: 4px; }
+  button:disabled { opacity: .6; cursor: default; }
+  .err { color: var(--red); font-size: 14px; min-height: 20px; margin: 10px 0 0; }
+  .forgot { text-align: center; margin: 4px 0 0; font-size: 14px; }
+  .forgot a { color: var(--blue); }
+  .ok { color: #174a38; }
+  [hidden] { display: none; }
+  .rules { list-style: none; margin: -8px 0 16px; padding: 0; font-size: 13px; color: var(--mut); display: grid; gap: 4px; }
+  .rules li::before { content: "○"; display: inline-block; width: 18px; }
+  .rules li.done { color: #174a38; }
+  .rules li.done::before { content: "✓"; }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1 id="title">Приглашение в Entryx</h1>
+  <p class="sub" id="sub">Проверяем ссылку…</p>
+  <form id="set" novalidate hidden>
+    <label for="email">Ваша почта</label>
+    <input id="email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required>
+    <label for="password">Пароль</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" required aria-describedby="rules">
+    <ul class="rules" id="rules" aria-live="polite">
+      <li data-rule="len">Не меньше 8 символов</li>
+      <li data-rule="upper">Заглавная буква</li>
+      <li data-rule="digit">Цифра</li>
+      <li data-rule="special">Спецсимвол, например ! ? # @</li>
+    </ul>
+    <label for="repeat">Пароль ещё раз</label>
+    <input id="repeat" name="repeat" type="password" autocomplete="new-password" required>
+    <button id="save">Сохранить и войти</button>
+  </form>
+  <p class="err" id="msg" role="status"></p>
+  <p class="forgot"><a href="/login">Ко входу</a></p>
+</main>
+<script>
+const $ = id => document.getElementById(id), msg = $("msg");
+const token = new URLSearchParams(location.hash.slice(1)).get("token");
+history.replaceState(null, "", "/invite");  // чтобы ссылка не осталась в истории браузера
+// Те же правила, что проверяет сервер (core_accounts.PASSWORD_RULES).
+const RULES = {len: p => p.length >= 8, upper: p => /\p{Lu}/u.test(p), digit: p => /\d/.test(p), special: p => /[^\p{L}\p{N}\s]/u.test(p)};
+const missing = p => Object.keys(RULES).filter(k => !RULES[k](p));
+$("password").addEventListener("input", e => {
+  const bad = missing(e.target.value);
+  document.querySelectorAll("#rules li").forEach(li => li.classList.toggle("done", !bad.includes(li.dataset.rule)));
+});
+const post = (path, body) => fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+const invalid = text => { $("title").textContent = "Ссылка недействительна"; $("sub").textContent = text; };
+(async () => {
+  if (!token) return invalid("Откройте ссылку из сообщения целиком или попросите администратора прислать новую.");
+  try {
+    const r = await post("/api/invite/check", {token}), d = await r.json().catch(() => ({}));
+    if (!r.ok) return invalid(d.detail || "Попросите администратора прислать новую ссылку.");
+    $("title").textContent = d.name + ", добро пожаловать";
+    $("sub").textContent = "Укажите свою почту и придумайте пароль. Входить можно будет по почте или по логину " + d.login + ".";
+    $("email").value = d.email; $("set").hidden = false; $("email").focus();
+  } catch { invalid("Нет связи с сервером. Обновите страницу."); }
+})();
+$("set").addEventListener("submit", async e => {
+  e.preventDefault();
+  const email = $("email").value.trim(), password = $("password").value;
+  msg.textContent = "";
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.textContent = "Укажите почту вида name@mail.kz"; $("email").focus(); return; }
+  if (missing(password).length) { msg.textContent = "Пароль не подходит: выполните все правила под полем."; $("password").focus(); return; }
+  if (password !== $("repeat").value) { msg.textContent = "Пароли не совпадают."; $("repeat").focus(); return; }
+  $("save").disabled = true;
+  try {
+    const r = await post("/api/invite", {token, email, password}), d = await r.json().catch(() => ({}));
+    if (r.ok) { location.replace(d.next || "/app"); return; }
+    msg.textContent = typeof d.detail === "string" ? d.detail : "Не удалось сохранить. Попробуйте ещё раз.";
+  } catch { msg.textContent = "Нет связи с сервером. Попробуйте ещё раз."; }
+  $("save").disabled = false;
+});
+</script>
+</body>
+</html>

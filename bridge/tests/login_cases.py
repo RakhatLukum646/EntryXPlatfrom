@@ -45,6 +45,7 @@ class Base(unittest.TestCase):
         with accounts.connect() as db:
             db.execute("DELETE FROM core_password_resets")
             db.execute("DELETE FROM core_assignments")
+            db.execute("DELETE FROM core_invites")
         for login, name, roles in ((MANAGER, "Данил", ["manager"]), (OTHER, "Гульбану", ["manager"]),
                                    (ACCOUNTANT, "Анара", ["anara"]), (ADMIN, "Администратор", ["admin"])):
             accounts.save(login, name, roles, "test", active=True, password=PASSWORD,
@@ -220,6 +221,61 @@ class NewDealFromChat(Base):
                                                  "gisLink": "https://2gis.kz/almaty/geo/1",
                                                  "salesContactName": "Асхат",
                                                  "salesContactPhone": "+7 701 123 45 67"})])
+
+
+class Invites(Base):
+    def invite(self, login=MANAGER):
+        result = self.client(ADMIN).post("/api/admin/staff/invite", json={"login": login})
+        self.assertEqual(result.status_code, 200, result.text)
+        link = result.json()["link"]
+        self.assertIn("/invite#token=", link)
+        return link.split("#token=")[1]
+
+    def test_only_admin_invites_and_not_admins(self):
+        self.assertEqual(self.client(MANAGER).post("/api/admin/staff/invite", json={"login": OTHER}).status_code, 403)
+        self.assertEqual(self.client(ADMIN).post("/api/admin/staff/invite", json={"login": ADMIN}).status_code, 422)
+
+    def test_invite_sets_email_and_password_and_logs_in(self):
+        old = self.client(MANAGER)
+        token = self.invite()
+        self.assertEqual(old.get("/api/whoami").status_code, 200)  # до принятия всё работает по-старому
+        anon = TestClient(app.app, headers=self.ip)
+        self.assertEqual(anon.get("/invite").status_code, 200)
+        info = anon.post("/api/invite/check", json={"token": token}).json()
+        self.assertEqual((info["name"], info["login"]), ("Данил", MANAGER))
+        self.assertEqual(anon.post("/api/invite", json={"token": token, "email": "d@mail.test", "password": "weak"}).status_code, 400)
+        self.assertEqual(anon.post("/api/invite", json={"token": token, "email": "manager2@mail.test",
+                                                         "password": "Danil-2026!"}).status_code, 400)
+        done = anon.post("/api/invite", json={"token": token, "email": "Danil@Mail.test", "password": "Danil-2026!"})
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(anon.get("/api/whoami").json()["login"], MANAGER)  # сразу вошёл
+        self.assertEqual(old.get("/api/whoami").status_code, 401)  # прежние сессии завершены
+        self.assertEqual(anon.post("/api/invite/check", json={"token": token}).status_code, 404)  # одноразовая
+        self.client("danil@mail.test", "Danil-2026!")
+        fresh = TestClient(app.app, headers={"x-forwarded-for": "198.51.100.251"})
+        self.assertEqual(fresh.post("/api/login", json={"login": MANAGER, "password": PASSWORD}).status_code, 401)
+
+    def test_new_invite_cancels_old_and_link_expires(self):
+        first, second = self.invite(), self.invite()
+        anon = TestClient(app.app, headers=self.ip)
+        self.assertEqual(anon.post("/api/invite/check", json={"token": first}).status_code, 404)
+        with app.auth.accounts.connect() as db:
+            db.execute("UPDATE core_invites SET expires=?", (time.time() - 1,))
+        self.assertEqual(anon.post("/api/invite/check", json={"token": second}).status_code, 404)
+
+    def test_invite_everyone_skips_admins_and_disabled(self):
+        app.auth.accounts.save(OTHER, "Гульбану", ["manager"], "test", active=False)
+        items = self.client(ADMIN).post("/api/admin/staff/invite-all").json()["items"]
+        logins = {i["login"] for i in items}
+        self.assertIn(MANAGER, logins)
+        self.assertIn("coo@entryx.kz", logins)  # у кого пароля ещё не было — тоже
+        self.assertNotIn(ADMIN, logins)
+        self.assertNotIn(OTHER, logins)
+        token = next(i for i in items if i["login"] == "coo@entryx.kz")["link"].split("#token=")[1]
+        anon = TestClient(app.app, headers=self.ip)
+        self.assertEqual(anon.post("/api/invite", json={"token": token, "email": "zhenya@mail.test",
+                                                         "password": "Zhenya-2026!"}).status_code, 200)
+        self.assertEqual(anon.get("/api/whoami").json()["login"], "coo@entryx.kz")  # доступ включился
 
 
 class Passwords(Base):

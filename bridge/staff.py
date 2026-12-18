@@ -19,6 +19,10 @@ class StaffChange(BaseModel):
     issue_password: bool = False
     email: str | None = Field(default=None, max_length=160)
 
+class Invite(BaseModel):
+    login: str = Field(min_length=1, max_length=160)
+
+
 class Assignment(BaseModel):
     login: str
 
@@ -115,6 +119,25 @@ def configure_staff(app, auth, engine, crm, process):
         auth.refresh()
         ensure_assignments()
         return {'item':person, **({'temporary_password':password} if password else {})}
+
+    def invite_link(request, token):
+        from invites import link
+        return link(os.getenv('BRIDGE_PUBLIC_URL') or str(request.base_url), token)
+
+    @app.post('/api/admin/staff/invite')
+    def invite(value:Invite,request:Request):
+        actor = admin(request)
+        try:
+            token = auth.accounts.invite(value.login.strip().lower(), actor)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        return {'link':invite_link(request,token)}
+
+    @app.post('/api/admin/staff/invite-all')
+    def invite_all(request:Request):
+        actor = admin(request)
+        return {'items':[{'login':i['login'],'name':i['name'],'link':invite_link(request,i['token'])}
+                         for i in auth.accounts.invite_everyone(actor)]}
 
     @app.get('/api/admin/staff/history')
     def history(login:str,request:Request):
