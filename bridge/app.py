@@ -552,7 +552,8 @@ def context(agent: str = "") -> str:
 
 @app.get("/", include_in_schema=False)
 def tracker_page() -> FileResponse:
-    """Вкладка «Трекер проектов»: доска по 7 фазам, на ком сделка, что дальше, история."""
+    """ТРЕКЕР ДЛЯ АДМИНА (решение Юсупа 18.12): доска по 7 фазам, на ком сделка, что дальше, история.
+    Дальше страница развивается под администратора; сотрудники работают в /app."""
     return FileResponse(Path(__file__).with_name("static") / "tracker.html")
 
 
