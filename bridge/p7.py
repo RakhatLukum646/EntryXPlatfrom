@@ -296,6 +296,9 @@ def report(
             x
             for x in s.splitlines()
             if norm(name) in norm(x)
+            or (
+                norm(name) in ("двери", "дверь") and re.search(r"\bдвер[ьи]\b", x, re.I)
+            )
             or code
             and re.search(r"(?<!\w)" + re.escape(code) + r"(?!\w)", x, re.I)
         ]
@@ -304,6 +307,12 @@ def report(
             for l in matched
             for x in re.findall(r"(\d+(?:[.,]\d+)?)\s*шт", l, re.I)
         ]
+        if not found and re.search(r"кол-?во|количество", s, re.I):
+            found = [
+                num(m[1])
+                for line in matched
+                if (m := re.search(r"\|\s*(\d+(?:[.,]\d+)?)\s*\|", line))
+            ]
         if found:
             counts.append(name + " · " + str(sum(found)) + " / " + str(qty))
             if sum(found) != qty:
