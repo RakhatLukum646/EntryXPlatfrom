@@ -14,6 +14,23 @@ from service_accounts import password_hash
 ADMIN_ROLE = 'admin'  # не роль процесса: видит все сделки и управляет сотрудниками
 RESET_SECONDS = 30 * 60
 RESET_PAUSE = 60
+PASSWORD_RULES = (  # правила пароля, который сотрудник задаёт сам (правка Юсупа 18.12)
+    ('не меньше 8 символов', lambda p: len(p) >= 8),
+    ('заглавная буква', lambda p: any(c.isupper() for c in p)),
+    ('цифра', lambda p: any(c.isdigit() for c in p)),
+    ('спецсимвол', lambda p: any(not c.isalnum() and not c.isspace() for c in p)),
+)
+
+
+class ResetRefused(ValueError):
+    def __init__(self, message, status=404):
+        super().__init__(message)
+        self.status = status
+
+
+def password_problems(password):
+    """Невыполненные правила; пустой список — пароль подходит."""
+    return [label for label, ok in PASSWORD_RULES if not ok(password)]
 EMAIL = re.compile(r'^[^@\s,;|]+@[^@\s,;|]+\.[^@\s,;|]+$')
 
 ROSTER = [
@@ -87,8 +104,8 @@ class CoreAccounts:
             raise ValueError('Некорректный должностной логин')
         if not name.strip() or not roles:
             raise ValueError('Заполните имя и роли')
-        if password is not None and len(password)<12:
-            raise ValueError('Пароль должен содержать не меньше 12 символов')
+        if password is not None and len(password)<8:
+            raise ValueError('Пароль должен содержать не меньше 8 символов')
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             old = db.execute('SELECT * FROM core_accounts WHERE login=?', (login,)).fetchone()
@@ -136,14 +153,18 @@ class CoreAccounts:
             row = db.execute('SELECT login FROM core_accounts WHERE email=?', (email.strip().lower(),)).fetchone()
             return row['login'] if row else None
 
-    def start_reset(self, identifier):
-        """(почта, имя, одноразовый токен) или None. В базе лежит только хеш токена; новая ссылка отменяет прежнюю."""
-        value, now_ts = identifier.strip().lower(), time.time()
+    def start_reset(self, email):
+        """(почта, имя, одноразовый токен). В базе лежит только хеш токена; новая ссылка отменяет прежнюю.
+        ResetRefused с причиной: такой почты нет, доступ выключен, письмо уже ушло меньше минуты назад."""
+        value, now_ts = email.strip().lower(), time.time()
         with self.connect() as db:
-            row = db.execute('SELECT * FROM core_accounts WHERE active=1 AND password_hash IS NOT NULL AND email IS NOT NULL AND (login=? OR email=?)',
-                             (value, value)).fetchone()
-            if not row or db.execute('SELECT 1 FROM core_password_resets WHERE login=? AND created>?', (row['login'], now_ts - RESET_PAUSE)).fetchone():
-                return None
+            row = db.execute('SELECT * FROM core_accounts WHERE email=?', (value,)).fetchone()
+            if not row:
+                raise ResetRefused('Такого пользователя нет')
+            if not row['active'] or not row['password_hash']:
+                raise ResetRefused('Доступ для этой почты выключен. Обратитесь к администратору.')
+            if db.execute('SELECT 1 FROM core_password_resets WHERE login=? AND created>?', (row['login'], now_ts - RESET_PAUSE)).fetchone():
+                raise ResetRefused('Письмо уже отправлено. Повторно можно через минуту.', 429)
             token = secrets.token_urlsafe(32)
             db.execute('DELETE FROM core_password_resets WHERE login=? OR expires<=?', (row['login'], now_ts))
             db.execute('INSERT INTO core_password_resets VALUES(?,?,?,?,?)',
@@ -156,8 +177,8 @@ class CoreAccounts:
 
     def finish_reset(self, token, password):
         """Меняет пароль по ссылке из письма. Версия учётки растёт, поэтому прежние сессии перестают действовать."""
-        if len(password) < 12:
-            raise ValueError('Пароль должен содержать не меньше 12 символов')
+        if (missing := password_problems(password)):
+            raise ValueError('В пароле не хватает: ' + ', '.join(missing))
         encoded, key = password_hash(password), self._token_hash(token)
         expired = ValueError('Ссылка недействительна или устарела. Запросите новую.')
         with self.connect() as db:

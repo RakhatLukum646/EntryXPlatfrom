@@ -22,6 +22,15 @@ class StaffChange(BaseModel):
 class Assignment(BaseModel):
     login: str
 
+
+def temporary_password():
+    """Временный пароль сразу по правилам сброса: заглавная, строчная, цифра, спецсимвол, 16 знаков."""
+    import string
+    pools = (string.ascii_uppercase, string.ascii_lowercase, string.digits, "!#%+-=?@")
+    chars = [secrets.choice(pool) for pool in pools] + [secrets.choice("".join(pools)) for _ in range(12)]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
 def configure_staff(app, auth, engine, crm, process):
     def admin(request):
         login = getattr(request.state,'user',None)
@@ -75,7 +84,7 @@ def configure_staff(app, auth, engine, crm, process):
         login = change.login.strip().lower()
         if login in auth.users and login not in auth._core_logins:
             raise HTTPException(409,'Этот логин используется другим аккаунтом')
-        password = secrets.token_urlsafe(18) if change.issue_password else None
+        password = temporary_password() if change.issue_password else None
         if change.twenty_member_id and str(change.twenty_member_id) not in {m['id'] for m in crm.list('workspaceMembers')}:
             raise HTTPException(422,'Участник CRM не найден')
         scope = [str(d) for d in change.deal_scope] if change.deal_scope is not None else None

@@ -217,9 +217,10 @@ class Passwords(Base):
         self.assertEqual(codes[-1], 429)
 
     def ask(self, login):
-        return self.client().post("/api/password/forgot", json={"login": login})
+        email = login.replace("@entryx.kz", "@mail.test") if login.endswith("@entryx.kz") else login
+        return self.client().post("/api/password/forgot", json={"email": email})
 
-    def reset(self, token, password="brand-new-password"):
+    def reset(self, token, password="Brand-new-1"):
         return self.client().post("/api/password/reset", json={"token": token, "password": password})
 
     def test_reset_link_works_once_and_ends_old_sessions(self):
@@ -229,11 +230,13 @@ class Passwords(Base):
         token = self.mail.token()
         with app.auth.accounts.connect() as db:
             self.assertNotIn(token, "\n".join(db.iterdump()))
-        self.assertEqual(self.reset(token, "short").status_code, 400)  # короткий пароль ссылку не тратит
+        for weak in ("Sh0rt!", "no-capital-1", "No-digits-here", "NoSpecial123"):  # слабый пароль ссылку не тратит
+            self.assertEqual(self.reset(token, weak).status_code, 400, weak)
+        self.assertIn("спецсимвол", self.reset(token, "NoSpecial123").json()["detail"])
         self.assertEqual(self.reset(token).status_code, 200)
-        self.assertEqual(self.reset(token, "yet-another-password").status_code, 400)
+        self.assertEqual(self.reset(token, "Yet-another-2").status_code, 400)
         self.assertEqual(old_session.get("/api/whoami").status_code, 401)
-        self.client(MANAGER, "brand-new-password")
+        self.client(MANAGER, "Brand-new-1")
         self.assertEqual(self.client().post("/api/login", json={"login": MANAGER, "password": PASSWORD}).status_code, 401)
 
     def test_reset_link_expires(self):
@@ -252,8 +255,10 @@ class Passwords(Base):
         self.assertEqual(self.reset(first).status_code, 400)
 
     def test_repeated_requests_send_one_letter(self):
-        self.ask(MANAGER)
-        self.ask(MANAGER)
+        self.assertEqual(self.ask(MANAGER).json()["message"], "Ссылка отправлена на manager1@mail.test. Она действует 30 минут.")
+        again = self.ask(MANAGER)
+        self.assertEqual(again.status_code, 429)
+        self.assertIn("через минуту", again.json()["detail"])
         self.assertEqual(len(self.mail.sent), 1)
 
     def test_account_change_by_admin_cancels_the_link(self):
@@ -261,15 +266,17 @@ class Passwords(Base):
         app.auth.accounts.save(MANAGER, "Новый человек", ["manager"], "test", active=False)
         self.assertEqual(self.reset(self.mail.token()).status_code, 400)
 
-    def test_answer_does_not_reveal_whether_the_account_exists(self):
-        app.auth.accounts.save(OTHER, "Гульбану", ["manager"], "test", active=True, email="")
-        known, unknown, no_email = self.ask(MANAGER), self.ask("nobody@mail.test"), self.ask(OTHER)
-        self.assertEqual(known.json(), unknown.json())
-        self.assertEqual(known.json(), no_email.json())
-        self.assertEqual(len(self.mail.sent), 1)
+    def test_unknown_email_is_reported_and_login_is_not_accepted(self):
+        # Правка Юсупа 18.12: форма спрашивает только почту и прямо говорит, что такого пользователя нет.
+        unknown = self.ask("nobody@mail.test")
+        self.assertEqual((unknown.status_code, unknown.json()["detail"]), (404, "Такого пользователя нет"))
+        self.assertEqual(self.client().post("/api/password/forgot", json={"login": MANAGER}).status_code, 422)
+        app.auth.accounts.save(OTHER, "Гульбану", ["manager"], "test", active=False, email="manager2@mail.test")
+        self.assertIn("выключен", self.ask(OTHER).json()["detail"])
+        self.assertEqual(self.mail.sent, [])
 
     def test_requests_are_limited_and_mail_must_be_configured(self):
-        self.assertEqual([self.ask("nobody").status_code for _ in range(6)][-1], 429)
+        self.assertEqual([self.ask("nobody@mail.test").status_code for _ in range(6)][-1], 429)
         app.engine.mailer = None
         self.ip = {"x-forwarded-for": "192.0.2.200"}
         self.assertEqual(self.ask(MANAGER).status_code, 503)
