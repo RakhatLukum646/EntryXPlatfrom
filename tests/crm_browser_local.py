@@ -109,6 +109,20 @@ with sync_playwright() as w:
     p.locator("#search").fill("")
     p.locator("[data-action=view]").click()
     assert p.locator("tr[data-go]").count() == 2
+    amount = p.locator('tr[data-go^="#deal/"] td:nth-child(3)').first
+    original = amount.inner_text()
+    for width in (320, 390, 430):
+        p.set_viewport_size({"width": width, "height": 844})
+        assert amount.evaluate("""cell => {
+            cell.textContent = "20,38 млн ₸";
+            const range = document.createRange();
+            range.selectNodeContents(cell);
+            return range.getClientRects().length === 1 &&
+                cell.scrollWidth <= cell.clientWidth + 1 &&
+                document.documentElement.scrollWidth <= window.innerWidth + 1;
+        }"""), width
+    amount.evaluate("(cell, value) => cell.textContent = value", original)
+    p.set_viewport_size({"width": 1440, "height": 844})
     p.locator("[data-action=view]").click()
     p.locator(".narrow").first.click()
     assert p.locator(".column:not(.narrow)").count() == 3
