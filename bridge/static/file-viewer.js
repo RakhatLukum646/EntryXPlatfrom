@@ -64,12 +64,15 @@
     }
   }
 
-  document.addEventListener("click", e => {
+  // На window в фазе перехвата: раньше старого просмотра из push-client.js (он на document и без «Поделиться»).
+  window.addEventListener("click", e => {
     if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const el = e.target.closest && e.target.closest('a[href^="/files/"], [data-go^="/files/"]');
+    const el = e.target.closest && e.target.closest('a[href], [data-go]');
     if (!el || el.closest(".fv") || el.hasAttribute("download")) return;
-    const href = el.getAttribute("href") || el.dataset.go;
-    e.preventDefault(); e.stopPropagation();
+    let url; try { url = new URL(el.getAttribute("href") || el.dataset.go || "", location.href); } catch (err) { return; }
+    if (url.origin !== location.origin || !/^\/files\/[^/]+\/?$/.test(url.pathname)) return;
+    const href = url.pathname;
+    e.preventDefault(); e.stopImmediatePropagation();
     view(href, (el.textContent || "").replace(/^[\s▤▧]+/, "").trim());
   }, true);
 })();
