@@ -1,6 +1,7 @@
 """Entryx CRM UI. Twenty owns opportunities, the process engine owns transitions."""
 
 import json
+import logging
 import re
 from datetime import datetime
 from pathlib import Path
@@ -365,6 +366,7 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             "total": total,
             "owner": owner,
             "manage": manage,
+            "admin": admin,
             "mine": manager == request.state.user or any(t["mine"] for t in rows),
             "count": sum(t["mine"] for t in active),
             "held": held,
@@ -706,6 +708,24 @@ def configure_crm(app, engine, crm, auth, lock, pto):
                 if not 0 < len(message) <= 4000:
                     raise HTTPException(422, "Введите сообщение до 4000 символов")
                 store.log(did, "group", f"{author}: {message}")
+                return {"ok": True}
+            if action == "delete":
+                if request.state.agents is not None:
+                    raise HTTPException(403, "Удалять сделки может только администратор")
+                if body.get("updated") != deal.get("updatedAt"):
+                    raise HTTPException(409, "Сделка изменилась. Обновите страницу.")
+                # Twenty переносит запись в корзину: из интерфейса её можно вернуть.
+                crm.delete("opportunities", did)
+                with store.lock:
+                    # Открытые задачи и назначения убираем, чтобы сделка не висела у людей в списках;
+                    # события, ответы и документы остаются как журнал.
+                    db.execute("DELETE FROM task WHERE deal_id=? AND done=0", (did,))
+                    db.commit()
+                with auth.accounts.connect() as accounts:
+                    accounts.execute("DELETE FROM core_assignments WHERE deal_id=?", (did,))
+                logging.getLogger(__name__).warning(
+                    "Сделка %s удалена администратором %s", did, login
+                )
                 return {"ok": True}
             if body.get("stage") != deal["stage"] or body.get("updated") != deal.get(
                 "updatedAt"

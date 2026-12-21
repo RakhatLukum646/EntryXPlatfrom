@@ -66,7 +66,7 @@ class Auth:
         # Пользователь → роли, которые ему видны (None — все). Потом сюда добавятся люди со своими ролями.
         self.users: dict[str, dict] = {}
         if password:
-            self.users[login] = {"hash": _hash(password), "agents": None, "name": "Админ",
+            self.users[login] = {"hash": _hash(password), "agents": None, "name": "MCPG Digital",
                                  "session_version": hmac.new(self.key,password.encode(),hashlib.sha256).hexdigest()}
         else:
             log.warning("APP_ADMIN_PASSWORD не задан в bridge/.env: войти в приложение нельзя")

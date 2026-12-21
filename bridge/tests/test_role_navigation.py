@@ -27,6 +27,13 @@ class RoleNavigationTests(unittest.TestCase):
         self.assertTrue(all(r['url'].startswith('/app?agent=') for r in rows))
         self.assertEqual(self.nav.service_view('admin',SERVICE_TECH+P2)['profile_id'],P2)
 
+    def test_admin_sees_real_service_lead_not_own_name(self):
+        card=next(r for r in self.nav.catalog('admin') if r['key']==SERVICE_LEAD)
+        self.assertEqual(card['people'],['Руководитель'])
+        self.auth.users['lead']['name']='Игорь'
+        self.assertEqual(next(r for r in self.nav.catalog('admin') if r['key']==SERVICE_LEAD)['people'],['Игорь'])
+        self.assertEqual(next(r for r in self.nav.catalog('lead'))['people'],['Игорь'])
+
     def test_service_staff_only_see_their_authorized_role(self):
         self.assertEqual([r['key'] for r in self.nav.catalog('dmitry')],[SERVICE_TECH+P1])
         self.assertEqual([r['key'] for r in self.nav.catalog('lead')],[SERVICE_LEAD])

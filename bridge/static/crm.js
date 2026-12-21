@@ -1137,7 +1137,7 @@ async function action(b) {
   }
   if (a === "menu")
     return modal(
-      `<h2>${esc(deal.name)}</h2><div class="tools">${deal.manage ? btn("OTLOZHENA", "Отложить") + btn("OTMENENA", "Отменить сделку") : ""}${btn("history", "История")}</div>`,
+      `<h2>${esc(deal.name)}</h2><div class="tools">${deal.manage ? btn("OTLOZHENA", "Отложить") + btn("OTMENENA", "Отменить сделку") : ""}${deal.admin ? btn("delete", "Удалить сделку", "", "danger") : ""}${btn("history", "История")}</div>`,
     );
   if (a === "history" || a === "ask") {
     dialog.close();
@@ -1223,6 +1223,13 @@ async function action(b) {
     if (fresh.stage !== deal.stage) return load(false);
     deal.updated = fresh.updated;
     return;
+  }
+  if (a === "delete") {
+    if (!confirm("Удалить сделку «" + deal.name + "»? Она уйдёт из CRM и из списков сотрудников. Запись можно вернуть из корзины Twenty.")) return;
+    await write(deal, "delete");
+    dialog.close();
+    location.hash = "";
+    return load(false);
   }
   if (a === "remind") {
     await write(deal, "remind");

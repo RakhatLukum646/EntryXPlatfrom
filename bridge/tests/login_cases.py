@@ -264,6 +264,28 @@ class NewDealFromChat(Base):
                                                  "salesContactPhone": "+7 701 123 45 67"}])
 
 
+class CrmDeleteDeal(Base):
+    DEAL = "11111111-1111-4111-8111-111111111111"
+
+    def post(self, client, deal):
+        with patch.object(app.crm, "get", return_value=deal), patch.object(app.crm, "delete") as delete:
+            response = client.post(f"/api/crm/{self.DEAL}", headers={"x-entryx": "crm"},
+                                   json={"action": "delete", "stage": deal["stage"], "updated": deal["updatedAt"]})
+        return response, delete
+
+    def test_only_admin_deletes_deal(self):
+        deal = {"id": self.DEAL, "name": "ЖК Удаляемый", "stage": "SALES_NEW", "updatedAt": "2026-12-21T00:00:00Z"}
+        app.engine.store.add_task("task-del", self.DEAL, "SALES_NEW", 0, {"role": "manager", "card": "C"})
+        response, delete = self.post(self.client(MANAGER), deal)
+        self.assertIn(response.status_code, (403, 404), response.text)
+        delete.assert_not_called()
+        response, delete = self.post(self.client(ADMIN), deal)
+        self.assertEqual(response.status_code, 200, response.text)
+        delete.assert_called_once_with("opportunities", self.DEAL)
+        left = app.engine.store.db.execute("SELECT count(*) FROM task WHERE deal_id=?", (self.DEAL,)).fetchone()[0]
+        self.assertEqual(left, 0)
+
+
 class Invites(Base):
     def invite(self, login=MANAGER):
         result = self.client(ADMIN).post("/api/admin/staff/invite", json={"login": login})
