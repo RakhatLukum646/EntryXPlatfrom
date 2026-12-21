@@ -225,7 +225,7 @@ function board() {
     .map((s) => link("#" + s.key, s.label + " " + count([s]), "muted"))
     .join(
       "",
-    )}</div><div class="row">${btn("view", table ? "Канбан" : "Таблица", "", "ghost")}</div></div>
+    )}</div><div class="row">${db.create ? btn("newDeal", "+ Новая сделка", "", "primary") : ""}${btn("view", table ? "Канбан" : "Таблица", "", "ghost")}</div></div>
  ${tiles([
    ["В работе", dealCount(work.length), money(sum(work, (d) => d.total))],
    [
@@ -1107,6 +1107,10 @@ async function action(b) {
   if (a === "chip") {
     chip = +k;
     draw();
+    return;
+  }
+  if (a === "newDeal") {
+    window.crmNewDeal();
     return;
   }
   if (a === "view") {

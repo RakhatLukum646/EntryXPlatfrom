@@ -286,6 +286,18 @@ class CrmDeleteDeal(Base):
         self.assertEqual(left, 0)
 
 
+class CrmNewDealButton(Base):
+    def test_form_asset_and_who_may_create(self):
+        admin = self.client(ADMIN)
+        asset = admin.get("/crm-assets/crm-new-deal.js")
+        self.assertEqual(asset.status_code, 200)
+        self.assertIn("crmNewDeal", asset.text)
+        with patch.object(app.crm, "list", return_value=[]):
+            self.assertTrue(admin.get("/api/crm").json()["create"])
+            self.assertTrue(self.client(MANAGER).get("/api/crm").json()["create"])
+            self.assertFalse(self.client(ACCOUNTANT).get("/api/crm").json()["create"])
+
+
 class Invites(Base):
     def invite(self, login=MANAGER):
         result = self.client(ADMIN).post("/api/admin/staff/invite", json={"login": login})

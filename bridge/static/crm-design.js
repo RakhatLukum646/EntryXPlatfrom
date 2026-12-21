@@ -108,6 +108,8 @@ const layout = (() => {
       const other = get(row, "2.0"),
         links = old.querySelectorAll("a.muted");
       other.append(links[0], " · ", links[1]);
+      const create = old.querySelector("[data-action=newDeal]");
+      if (create) other.before(create);
       other.before(old.querySelector("[data-action=view]"));
       get(row, 2).lastElementChild.remove();
     } else

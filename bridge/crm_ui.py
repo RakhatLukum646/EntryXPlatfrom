@@ -242,6 +242,7 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             "crm.js",
             "crm-layout.js",
             "crm-design.js",
+            "crm-new-deal.js",
             "crm.css",
             "latin.woff2",
             "cyrillic.woff2",
@@ -562,6 +563,7 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             "types": PROCESS["doc_types"],
             "name": auth.users[request.state.user]["name"],
             "admin": request.state.agents is None,
+            "create": request.state.agents is None or "manager" in request.state.agents,
         }
 
     @app.get("/api/crm/{deal_id}")
