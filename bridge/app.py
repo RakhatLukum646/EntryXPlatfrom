@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import uuid
 import logging
 import os
 import sys
@@ -789,6 +790,47 @@ async def bot_reply(request: Request) -> dict:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/bot/task")
+async def bot_task(request: Request) -> dict:
+    """Карточка «Создаю задачу»: сохранить поручение себе и/или нескольким людям, с вложением."""
+    body = await request.json()
+    check_agent(request, body.get("agent", ""))
+    saved = None
+    upload = body.get("file")
+    if isinstance(upload, dict) and upload.get("data"):
+        data = base64.b64decode(upload["data"])
+        if len(data) > MAX_FILE:
+            raise HTTPException(413, "Файл больше 25 МБ.")
+        name = re.sub(r"[^\w.\- ()]", "_", Path(str(upload.get("name") or "file")).name)[:120] or "file"
+        folder = FILES_DIR / "errands"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{uuid.uuid4().hex}_{name}"
+        path.write_bytes(data)
+        saved = (name, str(path))
+
+    def run() -> dict:
+        with lock:
+            return assistant.create_tasks(body.get("agent", ""), request.state.user,
+                                          str(body.get("text") or ""), str(body.get("due") or ""),
+                                          body.get("roles") or [], str(body.get("deal_id") or ""), saved)
+    try:
+        return await run_in_threadpool(run)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/bot/file/{errand_id}")
+async def bot_file(request: Request, errand_id: int, agent: str = ""):
+    check_agent(request, agent)
+    try:
+        path, name = assistant.errand_file(agent, request.state.user, errand_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return FileResponse(path, filename=name)
 
 
 @app.post("/api/bot/letter")

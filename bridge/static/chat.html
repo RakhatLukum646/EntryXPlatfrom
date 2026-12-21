@@ -154,7 +154,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 </form></dialog>
 <script src="/logistics.js?v=2"></script>
 <script src="/sales-intake.js?v=1"></script>
-<script src="/bot.js?v=2"></script>
+<script src="/bot.js?v=3"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -218,6 +218,7 @@ function toast(html) {
 
 /* ---------- состояние ---------- */
 const S = {
+  tdfile: {}, tdcards: {},  // карточки «Создаю задачу»: выбранные файлы и сами карточки
   agents: [], agent: "", me: null, inbox: null, allDue: false, slots: {},
   scr: "today", pid: null, focus: null, pop: false,
   chats: {},          // ключ: "a" (ассистент) или id сделки → {conv, list, loaded}
@@ -1389,6 +1390,8 @@ document.addEventListener("click", e => {
   if (ds.errand) { go("achat"); setTimeout(() => { const el = $("er-" + ds.errand); if (el) el.scrollIntoView({block: "center"}); }, 300); return; }
   if (ds.reply) { sendErrandReply(+ds.reply); return; }
   if (ds.letter) { sendLetter(+ds.letter); return; }
+  if (ds.tdpick) { toggleTaskPerson(ds.tdpick, ds.role); return; }
+  if (ds.tdsave) { saveTask(ds.tdsave); return; }
   if (ds.more) { S.draft["open:" + ds.more] = !S.draft["open:" + ds.more]; renderPhone(); return; }
   if (ds.fresh) { salesIntake.reset(); store.set(convKey("a"), ""); loadChat("a", "new"); return; }
   if (ds.upload) { pickFiles(ds.deal, ds.upload); return; }
@@ -1418,6 +1421,12 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.k; if (k) { S.draft[k] = e.target.value; if (k.startsWith('fld:')) scheduleTaskDraft(k.split(':')[1]); } });
 document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
+  if (e.target.dataset && e.target.dataset.tdfile) {
+    const f = e.target.files[0];
+    if (f && f.size > 25 * 1024 * 1024) { S.err["td" + e.target.dataset.tdfile] = "Файл больше 25 МБ"; renderPhone(); return; }
+    if (f) S.tdfile[e.target.dataset.tdfile] = f; else delete S.tdfile[e.target.dataset.tdfile];
+    renderPhone(); return;
+  }
   if (e.target.dataset && e.target.dataset.pos) { S.draft["pos:" + e.target.dataset.pos] = e.target.checked; return; }
   if (!ck) {
     const ds = e.target.dataset || {};

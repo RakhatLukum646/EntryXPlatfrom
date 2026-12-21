@@ -288,6 +288,32 @@ class ErrandTests(BotCase):
         mine = self.ask("Что от меня нужно?", agent="finance", login="madina")
         self.assertIn("Проверить счёт", self.flat(mine))
 
+    def test_create_task_opens_an_editable_card_for_several_people_or_self(self):
+        card = self.blocks(self.ask("Создай задачу проверить счёт до пятницы"), "taskdraft")[0]
+        self.assertEqual((card["text"], card["roles"]), ("Проверить счёт", ["manager"]))  # без имён — себе
+        self.assertTrue(card["due"])
+        many = self.blocks(self.ask("Создай задачу Мадине и Юлии позвонить на завод"), "taskdraft")[0]
+        self.assertEqual((many["text"], sorted(many["roles"])), ("Позвонить на завод", ["madina", "yulia"]))
+        both = self.blocks(self.ask("Создай задачу себе и Жене сверить договор"), "taskdraft")[0]
+        self.assertEqual(sorted(both["roles"]), ["manager", "zhenya"])
+        self.assertEqual(self.bot.inbox("manager", "danil"), [])  # пока не сохранили — никому ничего не ушло
+        self.assertTrue(self.blocks(self.ask("Поставь Мадине задачу проверить счёт"), "taskcard"))  # одному — как раньше
+
+    def test_saving_the_card_creates_one_task_per_person_with_the_file(self):
+        saved = self.bot.create_tasks("manager", "danil", "проверить счёт", "2026-12-15", ["manager", "madina", "madina", "zzz"],
+                                      "", ("act.pdf", "files/errands/act.pdf"))
+        self.assertEqual(saved["count"], 2)
+        mine = [e for e in self.bot.inbox("manager", "danil") if e["kind"] == "task"]
+        self.assertEqual((mine[0]["text"], mine[0]["file"]), ("Проверить счёт", "act.pdf"))
+        theirs = [e for e in self.bot.inbox("finance", "madina") if e["kind"] == "task"]
+        self.assertEqual(len(theirs), 1)
+        with self.assertRaises(ValueError):
+            self.bot.create_tasks("manager", "danil", "  ", "", ["madina"])
+        with self.assertRaises(ValueError):
+            self.bot.create_tasks("manager", "danil", "текст", "", [])
+        with self.assertRaises(LookupError):
+            self.bot.errand_file("logistika", "someone", mine[0]["id"])
+
     def test_mention_writes_to_the_project_group(self):
         self.ask("Тегни Мадину, проверить счёт по Атланту")
         texts = [t for _, kind, t in self.store.events("atlant00") if kind == "group"]

@@ -54,6 +54,19 @@ const BT = {
   sent: b => `<p class="bt-sent">${ic("check", 14, 2.2)}${esc(b.text)}</p>`,
   mention: b => `<div class="bt-box"><p><button type="button" class="bt-blue" data-pid="${esc(b.deal_id)}">@${esc(b.to)}</button> <span class="bt-hint">· ${esc(b.deal)}</span></p><p>${esc(b.text)}</p></div>`,
   taskcard: b => `<div class="bt-box"><div class="bt-ord-h"><span class="bt-pill ok">Задача</span>${b.deal ? `<span class="bt-hint">${esc(b.deal)}</span>` : ""}</div><b class="bt-big">${esc(b.title)}</b><p class="bt-hint">Кому: <b>${esc(b.to)}</b> · в работе${b.due ? " · до " + esc(b.due) : ""}</p></div>`,
+  taskdraft: b => {
+    const k = x => `td:${b.id}:${x}`, done = S.draft[k("done")], err = S.err["td" + b.id], busy = S.sending["td" + b.id];
+    const text = S.draft[k("text")] ?? b.text, due = S.draft[k("due")] ?? b.due, roles = S.draft[k("roles")] ?? b.roles;
+    const names = b.people.filter(p => roles.includes(p.role)).map(p => p.name.replace(/^Себе · /, "себе: "));
+    if (done) return `<div class="bt-box"><div class="bt-ord-h"><span class="bt-pill ok">Задача</span>${b.deal ? `<span class="bt-hint">${esc(b.deal)}</span>` : ""}</div><b class="bt-big">${esc(text)}</b><p class="bt-hint">Кому: <b>${esc(names.join(", "))}</b>${due ? " · до " + esc(due.split("-").reverse().join(".")) : ""}${S.tdfile[b.id] ? " · 📎 " + esc(S.tdfile[b.id].name) : ""}</p></div><p class="bt-sent">${ic("check", 14, 2.2)}Задача сохранена</p>`;
+    const chips = b.people.map(p => `<button type="button" class="chip${roles.includes(p.role) ? " on" : ""}" data-tdpick="${esc(b.id)}" data-role="${esc(p.role)}">${esc(p.name)}</button>`).join("");
+    return `<div class="bt-box"><div class="bt-ord-h"><span class="bt-pill ok">Новая задача</span>${b.deal ? `<span class="bt-hint">${esc(b.deal)}</span>` : ""}</div>
+      <label class="bt-field">Что нужно сделать<textarea data-k="${k("text")}" rows="3" placeholder="Например: проверить счёт завода">${esc(text)}</textarea></label>
+      <p class="bt-hint">Кому — можно выбрать нескольких:</p><div class="bt-chips">${chips}</div>
+      <label class="bt-field">Срок<input type="date" data-k="${k("due")}" value="${esc(due)}"></label>
+      <label class="bt-field">Вложение<input type="file" data-tdfile="${esc(b.id)}">${S.tdfile[b.id] ? `<span class="bt-hint">📎 ${esc(S.tdfile[b.id].name)}</span>` : ""}</label>
+      <div class="btns"><button type="button" class="btn pri" data-tdsave="${esc(b.id)}"${busy ? " disabled" : ""}>Сохранить задачу</button></div>${err ? `<span class="hint bad">${esc(err)}</span>` : ""}</div>`;
+  },
   letter: b => {
     const done = b.sent || S.draft["lt:" + b.id + ":sent"], err = S.err["lt" + b.id], busy = S.sending["lt" + b.id];
     const body = S.draft["lt:" + b.id + ":body"] ?? b.body, email = S.draft["lt:" + b.id + ":email"] ?? b.email;
@@ -64,7 +77,7 @@ const BT = {
   },
 };
 
-const botHTML = widget => `<div class="bt">${(widget.blocks || []).map(b => BT[b.t] ? BT[b.t](b) : "").join("")}</div>`;
+const botHTML = widget => `<div class="bt">${(widget.blocks || []).map(b => { if (b.t === "taskdraft") S.tdcards[b.id] = b; return BT[b.t] ? BT[b.t](b) : ""; }).join("")}</div>`;
 // Одна строка для списка уведомлений: первый текст ответа.
 const botPreview = widget => { const b = (widget.blocks || []).find(x => x.text || x.name || x.title); return b ? (b.text || b.name || b.title).replace(/\*\*/g, "") : "Ответ"; };
 
@@ -79,6 +92,7 @@ function errandHTML(e) {
   let h = `<div class="bt-ord-h"><span class="bt-pill ${e.kind === "task" ? "ok" : "info"}">${esc(ERRAND_TITLE[e.kind] || "Сообщение")} · ${esc(e.from)}</span>${meta ? `<span class="bt-hint">${esc(meta)}</span>` : ""}</div><p class="bt-big">${esc(e.text)}</p>`;
   const err = S.err["er" + e.id], off = S.sending["er" + e.id] ? " disabled" : "";
   const input = ph => `<label class="bt-field"><span class="sr">Ответ</span><input data-k="er:${e.id}" value="${esc(S.draft["er:" + e.id] || "")}" placeholder="${ph}" autocomplete="off"></label>`;
+  if (e.file) h += `<p class="bt-hint">📎 <a href="/api/bot/file/${e.id}?agent=${encodeURIComponent(S.agent)}" target="_blank" rel="noopener">${esc(e.file)}</a></p>`;
   if (e.open && (e.kind === "ask" || e.kind === "where")) h += input("Напишите ответ") + `<div class="btns"><button type="button" class="btn pri" data-reply="${e.id}"${off}>Ответить</button></div>`;
   else if (e.open && e.kind === "task") h += input("Комментарий, если нужен") + `<div class="btns"><button type="button" class="btn pri" data-reply="${e.id}"${off}>Готово</button></div>`;
   else if (e.open && e.kind === "mention") h += `<div class="btns"><button type="button" class="btn sm" data-reply="${e.id}"${off}>Понятно</button></div>`;
@@ -100,6 +114,17 @@ async function btPost(key, url, body, after) {
   await loadMe(); renderPhone();
 }
 const sendErrandReply = id => btPost("er" + id, "/api/bot/reply", {id, text: S.draft["er:" + id] || ""}, () => { delete S.draft["er:" + id]; });
+function toggleTaskPerson(id, role) {
+  const card = S.tdcards[id] || {}, key = `td:${id}:roles`, now = S.draft[key] ?? card.roles ?? [];
+  S.draft[key] = now.includes(role) ? now.filter(r => r !== role) : [...now, role];
+  delete S.err["td" + id]; renderPhone();
+}
+async function saveTask(id) {
+  const card = S.tdcards[id] || {}, k = x => `td:${id}:${x}`;
+  const file = S.tdfile[id] ? await readB64(S.tdfile[id]) : null;
+  btPost("td" + id, "/api/bot/task", {text: S.draft[k("text")] ?? card.text ?? "", due: S.draft[k("due")] ?? card.due ?? "",
+    roles: S.draft[k("roles")] ?? card.roles ?? [], deal_id: card.deal_id || "", file}, () => { S.draft[k("done")] = true; });
+}
 function sendLetter(id) {
   const field = k => { const el = document.querySelector(`[data-k="lt:${id}:${k}"]`); return el ? el.value : ""; };
   const email = field("email"), body = field("body");

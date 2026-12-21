@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 from datetime import date, datetime, timedelta, timezone
 
 import appdata
@@ -35,7 +36,7 @@ ON_THE_WAY = {"POGRUZKA", "V_PUTI", "GRANICA"}
 RISK = {"stop": ("Стоит", "bad"), "late": ("Просрочено", "warn"), "lag": ("Отстаёт", "amber"), "ok": ("По плану", "ok")}
 RISK_ORDER = {"stop": 0, "late": 1, "lag": 2, "ok": 3}
 SUGGEST = ["Где груз?", "Чей сейчас шаг?", "Что от меня нужно?", "Какие документы есть?", "Что горит?"]
-ERRANDS = {"ask", "mention", "task", "letter", "tell"}
+ERRANDS = {"ask", "mention", "task", "taskdraft", "letter", "tell"}
 ROWS = 6
 
 
@@ -238,6 +239,11 @@ class Bot:
                 create table if not exists bot_chat(id integer primary key autoincrement, agent text not null,
                     login text not null, scope text not null, at text not null, query text not null, answer text not null);
             """)
+            for column in ("file_name", "file_path"):  # вложение к поручению
+                try:
+                    store.db.execute(f"alter table bot_errand add column {column} text not null default ''")
+                except Exception:  # столбец уже есть
+                    pass
             store.db.commit()
 
     def _write(self, sql: str, args: tuple):
@@ -1048,6 +1054,52 @@ class Bot:
                       "due": day_words(ask.due)},
                      text(f"Поставил. У {person(ask.role, 'gen')} задача появится на «Сегодня» и в уведомлениях{when}."))
 
+    def do_taskdraft(self, ctx: Context, ask: Ask) -> dict:
+        """«Создай задачу…»: карточка с текстом, сроком, людьми и вложением. Задача уходит по кнопке «Сохранить»."""
+        mine = ctx.roles[0]
+        chosen = list(dict.fromkeys([*ask.extra.get("roles", []), *([mine] if ask.extra.get("self") else [])]))
+        people = [{"role": r, "name": person(r) if r != mine else f"Себе · {person(r)}"} for r in DATIVE if r in PROCESS["roles"]]
+        deal_id = ask.deals[0] if ask.deals else ""
+        return reply(text("Создаю задачу. Проверьте карточку: можно поправить текст и срок, выбрать людей, "
+                          "приложить файл и сохранить."),
+                     {"t": "taskdraft", "id": secrets.token_hex(4), "text": sentence(ask.text, ""),
+                      "due": ask.due.isoformat() if ask.due else "", "roles": chosen, "people": people,
+                      "deal_id": deal_id, "deal": self.about(ctx, deal_id)})
+
+    def create_tasks(self, agent: str, login: str, value: str, due: str, roles: list, deal_id: str = "",
+                     file: tuple[str, str] | None = None) -> dict:
+        """Сохранение карточки: по одному поручению каждому выбранному человеку (себе — тоже)."""
+        ctx = Context(self, agent, login, "")
+        if not ctx.roles:
+            raise LookupError("Нет доступа.")
+        value = sentence(" ".join(str(value or "").split())[:1000], "")
+        if not value:
+            raise ValueError("Напишите, что нужно сделать.")
+        chosen = [r for r in dict.fromkeys(str(x) for x in roles) if r in DATIVE and r in PROCESS["roles"]]
+        if not chosen:
+            raise ValueError("Выберите хотя бы одного человека.")
+        day = parse_day(due) if due else None
+        if due and not day:
+            raise ValueError("Срок указан неверно.")
+        if deal_id and deal_id not in ctx.deals:
+            deal_id = ""
+        ids = []
+        for role in chosen:
+            errand_id = self.errand(ctx, "task", role, deal_id, value, due=day)
+            if file:
+                self._write("update bot_errand set file_name=?, file_path=? where id=?", (file[0], file[1], errand_id))
+            ids.append(errand_id)
+        return {"ids": ids, "count": len(ids), "people": [DATIVE[r] for r in chosen]}
+
+    def errand_file(self, agent: str, login: str, errand_id: int) -> tuple[str, str]:
+        found = self._rows("select * from bot_errand where id=?", (errand_id,))
+        if not found or not found[0]["file_path"]:
+            raise LookupError("Файл не найден.")
+        e = found[0]
+        if e["to_role"] not in self.views.roles(agent) and e["from_login"] != login:
+            raise LookupError("Файл не найден.")
+        return e["file_path"], e["file_name"]
+
     # --- письмо наружу ------------------------------------------------------------
     def do_letter(self, ctx: Context, ask: Ask) -> dict:
         to_factory = ask.extra["to"] == "factory"
@@ -1117,7 +1169,8 @@ class Bot:
             due = parse_day(e["due"])
             out.append({"id": e["id"], "kind": e["kind"], "mine": False, "from": person(e["from_role"]),
                         "text": e["text"], "deal": deal_name(e["deal_id"]), "due": day_words(due),
-                        "open": e["status"] == "open", "reply": e["reply"], "at": e["replied_at"] or e["at"]})
+                        "open": e["status"] == "open", "reply": e["reply"], "at": e["replied_at"] or e["at"],
+                        "file": e["file_name"] if e.get("file_path") else ""})
         for e in self._rows(f"select * from bot_errand where from_role in ({marks}) and from_login=?"
                             " and replied_at!='' and replied_at>=?", (*roles, login, since)):
             out.append({"id": e["id"], "kind": e["kind"], "mine": True, "from": person(e["to_role"]),
