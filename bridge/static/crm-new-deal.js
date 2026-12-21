@@ -21,7 +21,7 @@ window.crmNewDeal = (() => {
 <div class="nd-handle"></div>
 <div class="nd-head"><div><h2 id="nd-title">Новая сделка</h2><span>Воронка «Продажа» · этап П1</span></div><button type="button" class="nd-close">Закрыть</button></div>
 <button type="button" class="nd-upload">${icon}<span><b>Загрузить ТЗ или спецификацию</b><small id="nd-file">Ассистент сам заполнит поля ниже</small></span></button>
-<input type="file" id="nd-source" accept=".pdf,.xlsx" hidden>
+<input type="file" id="nd-source" accept=".pdf,.docx,.doc,.xlsx,.xls" hidden>
 <label>ЖК / объект<input name="name" required maxlength="200" placeholder="Например, ЖК Highvill" list="nd-objects" autocomplete="off"></label>
 <datalist id="nd-objects"></datalist>
 <label>Заказчик<input name="customerCompany" required maxlength="200" placeholder="Компания" list="nd-companies" autocomplete="off"></label>

@@ -186,6 +186,31 @@ class OtherRolesAreClosed(Base):
 
 
 class NewDealFromChat(Base):
+    def test_word_and_legacy_office_sources(self):
+        import io
+        import docx
+        import sales_intake
+        manager = self.client(MANAGER)
+        word = docx.Document()
+        word.add_paragraph("Объект: ЖК Нур")
+        word.add_paragraph("Заказчик: ТОО Строй")
+        word.add_paragraph("40 входных дверей")
+        buf = io.BytesIO()
+        word.save(buf)
+        with patch.object(sales_intake, "converted_count", return_value=None):
+            response = manager.post("/api/sales/preview", files={"file": ("тз.docx", buf.getvalue())})
+        self.assertEqual(response.status_code, 200, response.text)
+        fields = response.json()["fields"]
+        self.assertEqual((fields["name"], fields["customerCompany"], fields["doorsCount"], fields["doorType"]),
+                         ("ЖК Нур", "ТОО Строй", "40", "Входные"))
+        legacy = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 64
+        for name in ("тз.doc", "смета.xls"):
+            response = manager.post("/api/sales/preview", files={"file": (name, legacy)})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["fields"], {})
+        for name, body in (("фото.jpg", b"\xff\xd8\xff"), ("тз.docx", b"not a zip"), ("тз.doc", b"plain text")):
+            self.assertEqual(manager.post("/api/sales/preview", files={"file": (name, body)}).status_code, 422)
+
     def test_intake_source_and_preview(self):
         import io
         import json

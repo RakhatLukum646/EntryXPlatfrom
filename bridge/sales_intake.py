@@ -12,28 +12,42 @@ import httpx
 import openpyxl
 
 
+OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # старые .doc и .xls
+
+
+def _zip_has(data, member):
+    try:
+        with ZipFile(BytesIO(data)) as z:
+            return member in z.namelist() and sum(x.file_size for x in z.infolist()) < 150_000_000
+    except Exception:
+        return False
+
+
 def source_file(upload):
     name = Path(upload.filename.replace("\\", "/")).name[:180]
     data = upload.file.read(50 * 1024**2 + 1)
     if len(data) > 50 * 1024**2:
         raise HTTPException(413, "Файл больше 50 МБ")
-    if name.lower().endswith(".pdf") and data.startswith(b"%PDF"):
+    low = name.lower()
+    if (low.endswith(".pdf") and data.startswith(b"%PDF")
+            or low.endswith(".xlsx") and _zip_has(data, "xl/workbook.xml")
+            or low.endswith(".docx") and _zip_has(data, "word/document.xml")
+            or low.endswith((".doc", ".xls")) and data.startswith(OLE)):
         return name, data
-    if name.lower().endswith(".xlsx"):
-        try:
-            with ZipFile(BytesIO(data)) as z:
-                if "xl/workbook.xml" in z.namelist() and sum(x.file_size for x in z.infolist()) < 150_000_000:
-                    return name, data
-        except Exception:
-            pass
-    raise HTTPException(422, "Нужен документ PDF или XLSX")
-
+    raise HTTPException(422, "Нужен документ Word, Excel или PDF (.docx, .doc, .xlsx, .xls, .pdf)")
 
 def read_text(name, data):
     if name.lower().endswith(".pdf"):
         import pymupdf
         with pymupdf.open(stream=data, filetype="pdf") as pdf:
             return "\n".join(pdf[i].get_text() for i in range(min(20, len(pdf))))
+    if name.lower().endswith(".docx"):
+        import docx
+        doc = docx.Document(BytesIO(data))
+        cells = (c.text for table in doc.tables for row in table.rows for c in row.cells)
+        return "\n".join([p.text for p in doc.paragraphs[:2000]] + list(cells)[:5000])
+    if not name.lower().endswith(".xlsx"):
+        return ""  # старые .doc и .xls сохраняем как есть, без разбора
     wb = openpyxl.load_workbook(BytesIO(data), read_only=True, data_only=True)
     try:
         return "\n".join(" ".join(str(v) for v in row if v is not None)
@@ -94,7 +108,7 @@ def preview(name, data):
     except Exception:
         logging.warning("Cannot extract specification text")
     try:
-        count = converted_count(name, data)
+        count = converted_count(name, data) if name.lower().endswith((".pdf", ".xlsx")) else None
     except Exception:
         logging.warning("SpecFlow conversion unavailable")
         count = None
