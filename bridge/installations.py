@@ -40,6 +40,10 @@ KINDS = {
 for key in 'safety project handover daily door defect label'.split():
     title, agents = KINDS[key]
     KINDS[key] = title, agents+' foreman'
+for key in ('photo1','photo2','last'):
+    KINDS[key] = {'photo1':'Фото упакованных дверей 1','photo2':'Фото упакованных дверей 2','last':'Итоговый акт'}[key], 'foreman'
+for key in ('hidden','avr','scheme','ks2'):
+    KINDS[key] = KINDS[key][0], KINDS[key][1]+' montazh'
 AGENTS = set(' '.join(x[1] for x in KINDS.values()).split()) | {'zakupka'}
 LIMIT = 25 * 1024 * 1024
 HEADERS = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
@@ -66,7 +70,7 @@ def valid_file(kind, name, data):
     else:
         valid = (ext in ('.jpg', '.jpeg') and data.startswith(b'\xff\xd8\xff')
                  or ext == '.png' and data.startswith(b'\x89PNG\r\n\x1a\n')
-                 or kind not in ('door', 'defect') and ext == '.pdf' and data.startswith(b'%PDF-'))
+                 or kind not in ('door', 'defect','photo1','photo2') and ext == '.pdf' and data.startswith(b'%PDF-'))
     if not valid:
         raise HTTPException(422, 'Проверьте формат и содержимое файла')
 

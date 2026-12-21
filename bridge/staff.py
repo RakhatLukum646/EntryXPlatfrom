@@ -19,8 +19,21 @@ class StaffChange(BaseModel):
     issue_password: bool = False
     email: str | None = Field(default=None, max_length=160)
 
+class Invite(BaseModel):
+    login: str = Field(min_length=1, max_length=160)
+
+
 class Assignment(BaseModel):
     login: str
+
+
+def temporary_password():
+    """Временный пароль сразу по правилам сброса: заглавная, строчная, цифра, спецсимвол, 16 знаков."""
+    import string
+    pools = (string.ascii_uppercase, string.ascii_lowercase, string.digits, "!#%+-=?@")
+    chars = [secrets.choice(pool) for pool in pools] + [secrets.choice("".join(pools)) for _ in range(12)]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
 
 def configure_staff(app, auth, engine, crm, process):
     def admin(request):
@@ -28,6 +41,10 @@ def configure_staff(app, auth, engine, crm, process):
         if not login or auth.users.get(login,{}).get('agents',[]) is not None or auth.users[login].get('service_role'):
             raise HTTPException(403,'Управление сотрудниками доступно администратору')
         return login
+
+    import os
+    from site_map import configure_site_map
+    configure_site_map(app, admin, os.getenv('BRIDGE_PUBLIC_URL', ''))
 
     def ensure_assignments():
         for task_id in engine.store.open_task_ids():
@@ -37,6 +54,19 @@ def configure_staff(app, auth, engine, crm, process):
                     auth.accounts.assign(task_id,row[1],row[4],person['login'],'system')
                     if person['twenty_member_id']:
                         crm.update('tasks',task_id,{'assigneeId':person['twenty_member_id']})
+
+    @app.get('/api/admin/counters')
+    def counters(request: Request):
+        if admin(request) != 'admin':
+            raise HTTPException(403)
+        from tracker import all_tasks
+        tasks = all_tasks(crm, engine)['tasks']
+        with engine.store.lock:
+            db = engine.store.db
+            new = db.execute("SELECT count(*) FROM step_feedback f LEFT JOIN step_feedback_note n "
+                             "ON n.feedback_id=f.id WHERE coalesce(n.status,'new')='new'").fetchone()[0]
+        blocked = sum(bool(engine.store.deal(d['id'])[2]) for d in crm.list('opportunities'))
+        return {'/tasks': sum(t['late'] for t in tasks), '/crm': blocked, '/step-feedback': new}
 
     @app.get('/admin',include_in_schema=False)
     def owner_home(request:Request):
@@ -75,7 +105,7 @@ def configure_staff(app, auth, engine, crm, process):
         login = change.login.strip().lower()
         if login in auth.users and login not in auth._core_logins:
             raise HTTPException(409,'Этот логин используется другим аккаунтом')
-        password = secrets.token_urlsafe(18) if change.issue_password else None
+        password = temporary_password() if change.issue_password else None
         if change.twenty_member_id and str(change.twenty_member_id) not in {m['id'] for m in crm.list('workspaceMembers')}:
             raise HTTPException(422,'Участник CRM не найден')
         scope = [str(d) for d in change.deal_scope] if change.deal_scope is not None else None
@@ -89,6 +119,47 @@ def configure_staff(app, auth, engine, crm, process):
         auth.refresh()
         ensure_assignments()
         return {'item':person, **({'temporary_password':password} if password else {})}
+
+    def invite_link(request, token):
+        from invites import link
+        return link(os.getenv('BRIDGE_PUBLIC_URL') or str(request.base_url), token)
+
+    @app.post('/api/admin/staff/archive')
+    def archive(value:Invite,request:Request):
+        actor = admin(request)
+        login = value.login.strip().lower()
+        if login == actor:
+            raise HTTPException(422,'Нельзя убрать в архив свою учётную запись')
+        try:
+            name = auth.accounts.archive(login, actor, engine.store.open_task_ids())
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        auth.refresh()
+        return {'login':login,'name':name}
+
+    @app.post('/api/admin/staff/restore')
+    def restore(value:Invite,request:Request):
+        actor = admin(request)
+        try:
+            name = auth.accounts.restore(value.login.strip().lower(), actor)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        return {'login':value.login,'name':name}
+
+    @app.post('/api/admin/staff/invite')
+    def invite(value:Invite,request:Request):
+        actor = admin(request)
+        try:
+            token = auth.accounts.invite(value.login.strip().lower(), actor)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        return {'link':invite_link(request,token)}
+
+    @app.post('/api/admin/staff/invite-all')
+    def invite_all(request:Request):
+        actor = admin(request)
+        return {'items':[{'login':i['login'],'name':i['name'],'link':invite_link(request,i['token'])}
+                         for i in auth.accounts.invite_everyone(actor)]}
 
     @app.get('/api/admin/staff/history')
     def history(login:str,request:Request):

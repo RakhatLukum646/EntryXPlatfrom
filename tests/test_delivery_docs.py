@@ -167,6 +167,22 @@ class DeliveryIntegrationTests(unittest.TestCase):
         self.assertEqual(self.case.store.docs("project1"), [])
         self.assertEqual(self.case.crm.get("tasks", row[0])["status"], "TODO")
 
+    def test_failed_document_check_is_advice_the_person_can_confirm(self):
+        from core_context import Advisory, advisory_ok
+        row = self.case.start("4/3", stage="PODGOTOVKA", wave=1)
+        files = [("menu.docx", docx_bytes("Меню кафе"))]
+        ticks = checks_of(step_of(row), self.case.deal)
+        with self.assertRaises(Advisory):  # без подтверждения: вопрос человеку, ничего не записано
+            self.case.engine.answer(row[0], 0, checks=ticks, files=files, files_dir=self.reviewer.files_dir)
+        self.assertEqual(self.case.crm.get("tasks", row[0])["status"], "TODO")
+        advisory_ok.set(True)
+        try:  # человек подтвердил: шаг идёт дальше, а в журнале остаётся, где проверка не справилась
+            self.case.engine.answer(row[0], 0, checks=ticks, files=files, files_dir=self.reviewer.files_dir)
+        finally:
+            advisory_ok.set(False)
+        kinds = [r[0] for r in self.case.store.db.execute("select kind from event where deal_id='project1'")]
+        self.assertIn("doc_check_skipped", kinds)
+
     def test_unreadable_file_needs_explicit_manual_check_and_records_it(self):
         row = self.case.start("4/3", stage="PODGOTOVKA", wave=1)
         with self.assertRaisesRegex(ValueError, "вручную"):

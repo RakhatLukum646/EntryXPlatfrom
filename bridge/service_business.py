@@ -26,7 +26,15 @@ def add_days(start,days,kind):
     from business_calendar import add_bank_days
     return add_bank_days(start,days)
 
+class WarrantyProduct(BaseModel):
+    model: str = Field(min_length=1, max_length=160)
+    type: str = Field(default='', max_length=120)
+    quantity: int = Field(gt=0, le=1000000)
+
+
 class ServiceObject(BaseModel):
+    doors: list[WarrantyProduct] = Field(default_factory=list, max_length=200)
+    locks: list[WarrantyProduct] = Field(default_factory=list, max_length=200)
     id:UUID=Field(default_factory=uuid4)
     version:int=Field(default=0,ge=0)
     name:str=Field(min_length=1,max_length=180)
@@ -124,6 +132,10 @@ class ServiceBusiness:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             previous=db.execute('SELECT * FROM service_objects WHERE id=?',(data['id'],)).fetchone()
+            if previous:
+                for key in ('doors','locks'):
+                    if key not in value.model_fields_set:
+                        data[key]=json.loads(previous['body']).get(key,[])
             if (previous['version'] if previous else 0)!=value.version:raise HTTPException(409,'Карточка ЖК изменилась. Обновите её.')
             if data.get('core_deal_id') and db.execute("SELECT 1 FROM service_objects WHERE id<>? AND json_extract(body,'$.core_deal_id')=?",(data['id'],data['core_deal_id'])).fetchone():
                 raise HTTPException(409,'Эта сделка уже связана с сервисным объектом')
@@ -291,7 +303,7 @@ def configure_service_business(router,client,workflow,access,writable,path,crm=N
         saved=business.save_object(value,person['login'])
         if getattr(client,'is_local',False):
             have=client.call('GET','complexes',params={'id':'eq.'+saved['id']})
-            client.call('PATCH' if have else 'POST','complexes',params={'id':'eq.'+saved['id']},body={'id':saved['id'],'name':saved['name'],'address':saved['address']})
+            client.call('PATCH' if have else 'POST','complexes',params={'id':'eq.'+saved['id']},body={'id':saved['id'],'name':saved['name'],'address':saved['address'],'product':(have[0].get('product') if have else None) or ('lock' if saved['locks'] and not saved['doors'] else 'door')})
         return {'item':saved}
     @router.post('/api/service/business/objects/{object_id}/receipts')
     def receipt(object_id:UUID,value:Receipt,request:Request):

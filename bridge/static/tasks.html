@@ -91,7 +91,7 @@ function row(t){
   return `<div class="row${t.late ? ' late' : ''}${t.planned ? ' planned' : ''}">
     <div><b>${esc(t.person)}</b><small>${esc(t.role_name)}</small></div>
     <div class="t">${esc(t.title)}<small>${t.holds ? 'держит этап' : 'параллельно'} · карточка ${esc(t.card)}${age}</small>${t.held && t.holds ? `<small>Сделка стоит: ${esc(t.held)}</small>` : ''}</div>
-    <div><a href="/#${esc(t.deal_id)}">${esc(t.deal)}</a><small>${esc(t.stage_label)} · <a href="${esc(t.crm_url)}" target="_blank" rel="noopener">CRM</a></small></div>
+    <div><a href="/#${esc(t.deal_id)}">${esc(t.deal)}</a><small>${esc(t.stage_label)} · <a href="/crm#deal/${encodeURIComponent(t.deal_id)}" target="_blank" rel="noopener">CRM</a></small></div>
     <div>${due}</div></div>`;
 }
 
@@ -121,7 +121,7 @@ async function load(){
     if (r.status === 401) { location.href = '/login?next=/tasks'; return; }
     if (!r.ok) throw new Error(r.status);
     DATA = await r.json();
-    $('crm').href = DATA.crm_url + '/objects/tasks';
+    $('crm').href = '/crm';
     $('upd').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
     render();
   } catch (e) { $('upd').textContent = 'мост недоступен, повтор через 5 с'; }

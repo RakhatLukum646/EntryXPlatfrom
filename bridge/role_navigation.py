@@ -34,8 +34,11 @@ class RoleNavigation:
             for row in rows:
                 row['people'] = [user['name']]
         if allowed is None or user.get('service_role') == 'lead':
+            # Администратор — не руководитель сервиса: на карточке роли показываем настоящего руководителя.
+            lead = next((u['name'] for u in self.auth.users.values() if u.get('service_role') == 'lead'), None)
+            name = lead if allowed is None else user.get('name')
             rows.append({'key':SERVICE_LEAD, 'title':'Сервис', 'section':'service',
-                         'people':[user.get('name') or 'Руководитель'], 'roles':['Руководитель сервиса']})
+                         'people':[name or 'Руководитель'], 'roles':['Руководитель сервиса']})
         if allowed is None:
             try:
                 people = self.profiles()

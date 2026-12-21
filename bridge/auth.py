@@ -31,7 +31,8 @@ COOKIE = "entryx_session"
 SESSION_DAYS = 30
 PUBLIC = {"/demo", "/demo/report.css", "/demo/inter-3.woff2", "/demo/inter-4.woff2", "/demo/inter-5.woff2",
           "/health", "/login", "/api/login", "/app.css",
-          "/forgot", "/reset", "/api/password/forgot", "/api/password/reset"}
+          "/forgot", "/reset", "/api/password/forgot", "/api/password/reset",
+          "/invite", "/api/invite/check", "/api/invite"}
 INTERNAL = {"/context", "/chat", "/twenty/webhook", "/sync"}  # зовут Dify и Twenty изнутри сервера
 PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
 MAX_FAILS, LOCK_SECONDS = 5, 300
@@ -65,7 +66,7 @@ class Auth:
         # Пользователь → роли, которые ему видны (None — все). Потом сюда добавятся люди со своими ролями.
         self.users: dict[str, dict] = {}
         if password:
-            self.users[login] = {"hash": _hash(password), "agents": None, "name": "Админ",
+            self.users[login] = {"hash": _hash(password), "agents": None, "name": "MCPG Digital",
                                  "session_version": hmac.new(self.key,password.encode(),hashlib.sha256).hexdigest()}
         else:
             log.warning("APP_ADMIN_PASSWORD не задан в bridge/.env: войти в приложение нельзя")

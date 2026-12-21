@@ -214,6 +214,52 @@ class SalesWorkspaceTests(unittest.TestCase):
         reminders=[r for r in self.flow.store.open_task_ids() if (self.flow.store.task_row(r)[5] == 'П3/напоминание')]
         self.assertEqual(len(reminders),1)
 
+    def test_registry_reference_and_transit(self):
+        import json
+        from p7 import reference,transit,report
+        from test_p7 import CONTRACT,SPEC
+        f=self.flow
+        url='/api/sales/requisites'
+        values=dict(company='Entryx',bin='123456789012',bank='Банк А',iban='KZ123456789012345678',bic='ABCDEFGH',verified=True)
+        self.assertEqual(self.client.post(url,json=values,headers={'x-manager':'1'}).status_code,403)
+        self.assertEqual(self.client.post(url,json={**values,'verified':False}).status_code,422)
+        self.assertEqual(self.client.post(url,json=values).status_code,200)
+        ref,source=reference(f.book,'ТОО «ENTRYX»')
+        self.assertEqual(self.client.get(url).json()['Entryx'][0],ref)
+        self.assertIn('CRM',source)
+        deal=dict(id='sale',ourCompany='Entryx',p7Reference={'Entryx':ref},factory='A',transportRoute='X')
+        text=CONTRACT.replace('Банк А','Банк: Банк А, БИК ABCDEFGH')
+        def status(c):
+            return report(c,SPEC,deal,{},{},'П7/1',{})['rows'][8]['state']
+        self.assertEqual(status(text),'green')
+        self.assertEqual(status(text.replace('123456789012','987654321012')),'red')
+        self.assertEqual(status(text.replace('Банк А','Банк Б')),'red')
+        self.assertEqual(status(text.replace('БИК ABCDEFGH','')),'yellow')
+        self.assertEqual(transit(f.book,deal)[0],7)
+        db=f.store.db
+        history=[]
+        for i,days in enumerate([4,7,20,24]):
+            history.append(dict(deal,id=str(i),name='Тест' if i==3 else 'Дом',deliveredDate=f'2026-01-{days+1:02}',transportRoute='Y' if i==2 else 'X'))
+            db.execute('INSERT INTO truck(id,load_date,data,composed,home,no,capacity) VALUES (?,?,?,1,1,1,1)',(str(i),'2026-01-01',json.dumps(dict(stops=[dict(deal=str(i))]))))
+        with patch.object(f.book.crm,'list',return_value=history):
+            self.assertEqual(transit(f.book,deal)[0],6)
+
+    def test_legal_revision_requires_current_record_and_confirmation(self):
+        from test_delivery_docs import docx_bytes
+        f=self.flow
+        f.book.add('sale','contract_register',dict(number='Т-1/2026',state='signed',days='45',documents=[]))
+        url='/api/sales/register/sale/'
+        last=f.book.latest('sale','contract_register')
+        token={'at':last['at']}
+        self.assertEqual(self.client.post(url+'confirm',json=token,headers={'x-manager':'1'}).status_code,403)
+        self.assertEqual(self.client.post(url+'confirm',json=token).status_code,200)
+        text='Дополнительное соглашение к договору № Т-1/2026. Срок поставки 60 дней.'
+        data=dict(**token,verified=True,name='ТЕСТ.docx',data=base64.b64encode(docx_bytes(text)).decode())
+        res=self.client.post(url+'revision',json=data)
+        self.assertEqual(res.status_code,200,res.text)
+        self.assertEqual(self.client.post(url+'revision',json=data).status_code,409)
+        self.assertEqual([r['days'] for r in f.book.records('sale','contract_register')],['45','60'])
+
     def test_paper_originals_are_a_separate_legal_task_and_update_register(self):
         self.ready();self.flow.finish('П4/1');self.flow.finish('П5/1');self.flow.finish('П6/1')
         for step in ('П7/1','П7/2','П7/3','П7/4','П7/5'):self.flow.finish(step)

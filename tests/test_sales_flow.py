@@ -279,7 +279,8 @@ class SalesFlowTests(unittest.TestCase):
         self.assertTrue(all(self.crm.get('tasks', t)['status'] == 'DONE' for t in old_ids))
         self.assertIsNone(self.row('П7/5'))
         self.finish('П7/1')
-        self.assertTrue(all(self.row(s) is not None for s in ('П7/2', 'П7/3', 'П7/4')))
+        self.assertIsNone(self.row('П7/2'))
+        self.assertTrue(all(self.row(s) is not None for s in ('П7/3', 'П7/4')))
         self.assertTrue(all(self.row(s)[0] not in old_ids for s in ('П7/3', 'П7/4')))
 
     def test_offer_date_and_contract_number_are_checked_against_files(self):

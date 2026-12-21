@@ -1,4 +1,6 @@
-"""Данные для вкладки «Трекер»: где каждая сделка, на ком она, что дальше, что горит, история."""
+"""Данные для вкладки «Трекер» — ТРЕКЕР ДЛЯ АДМИНА (решение Юсупа 18.12).
+
+Где каждая сделка, на ком она, что дальше, что горит, история. Дальше развивается под администратора."""
 
 from __future__ import annotations
 
@@ -24,6 +26,25 @@ def _parse(ts: str | None) -> datetime | None:
 def _person(role: str) -> dict:
     r = PROCESS["roles"][role]
     return {"person": r["person"], "role_name": r["name"], "role": role}
+
+
+def history(events):
+    """Collapse workflow echoes of one answer, keeping actor, role and reason."""
+    rows = []
+    answer = None
+    for at, kind, text in reversed(events):
+        if answer and (_parse(at) - _parse(answer['at'])).total_seconds() <= 30:
+            if kind == 'actor' and '«'+text.partition(': ')[2]+'»' in answer['text']:
+                answer['text'] += ' · ' + text.partition(': ')[0]
+                answer = None
+                continue
+            if kind == 'done' and text.partition(' подтвердил')[0] == answer['text'].partition(':')[0]:
+                continue
+        row = dict(at=at, kind=kind, text=text)
+        if kind in ('answer', 'problem'):
+            answer = row
+        rows.append(row)
+    return rows[::-1]
 
 
 def tracker(crm: Twenty, engine: Engine) -> dict:
@@ -72,12 +93,14 @@ def tracker(crm: Twenty, engine: Engine) -> dict:
             status = "late"
         else:
             status = "ok"
-        since = _parse(store.stage_since(deal["id"]))
+        since = _parse(store.stage_since(deal["id"])) if store.deal(deal["id"])[0] == key else None
+        if since and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
         amount = deal.get("amount") or {}
         deals_out.append({
             "id": deal["id"], "name": deal.get("name"), "stage": key, "stage_label": stage["label"],
             "phase": PHASE_OF.get(key), "status": status, "held": held,
-            "days_on_stage": (now - since).days if since else None,
+            "days_on_stage": (now - since).days if since and now >= since else None,
             "since": since.isoformat() if since else None,
             "amount": round(amount["amountMicros"] / 1_000_000) if amount.get("amountMicros") else None,
             "currency": amount.get("currencyCode"),
@@ -85,7 +108,7 @@ def tracker(crm: Twenty, engine: Engine) -> dict:
             "flags": [PROCESS["flags"][f] for f in PROCESS["flags"] if deal.get(f)],
             "now": now_items, "side": side_items, "next": nxt,
             "next_stage": STAGES[stage["next"]]["label"] if stage.get("next") else None,
-            "events": [{"at": a, "kind": k, "text": t} for a, k, t in store.events(deal["id"])],
+            "events": history(store.events(deal["id"])),
             "crm_url": f"{CRM_URL}/object/opportunity/{deal['id']}",
         })
     active = [d for d in deals_out if d["status"] not in ("closed", "service")]

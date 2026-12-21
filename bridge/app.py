@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import uuid
 import logging
 import os
 import sys
@@ -112,7 +113,7 @@ sync_pass = threading.Lock()  # обходы CRM идут по одному; з�
 app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
-from core_context import identity as core_identity, can_see_task, can_see_deal
+from core_context import identity as core_identity, can_see_task, can_see_deal, advisory_ok, Advisory
 import installation_switch
 from staff import configure_staff
 assign_staff_tasks = configure_staff(app,auth,engine,crm,PROCESS)
@@ -265,7 +266,8 @@ def logout_api(request: Request) -> JSONResponse:
 @app.get("/api/whoami")
 def whoami(request: Request) -> dict:
     login = request.state.user
-    return {"login": login, "name": auth.users[login]["name"], 'admin':request.state.agents is None,
+    return {"installation": "/installation" if installation_switch.ENABLED and (request.state.agents is None or bool(set(request.state.agents) & {'montazh','foreman','pto','priemka','manager','rukovoditel','zakupka','biot'})) else None,
+            "login": login, "name": auth.users[login]["name"], 'admin':request.state.agents is None,
             'roles':auth.users[login].get('roles',[])}
 
 from push import DEVICE_COOKIE, configure_push
@@ -279,7 +281,8 @@ service_desk = configure_service(app, auth=auth, crm=crm)
 navigation = RoleNavigation(auth, webchat.agents, service_desk)
 
 from sales import configure_sales
-configure_sales(app, crm, engine, lock)
+FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+configure_sales(app, crm, engine, lock, FILES_DIR)
 
 from flow_console import configure_flow_console
 flow_console = configure_flow_console(app, crm, DB_PATH.with_name('flow-console.db'), engine=engine, lock=lock)
@@ -559,7 +562,8 @@ def context(agent: str = "") -> str:
 
 @app.get("/", include_in_schema=False)
 def tracker_page() -> FileResponse:
-    """Вкладка «Трекер проектов»: доска по 7 фазам, на ком сделка, что дальше, история."""
+    """ТРЕКЕР ДЛЯ АДМИНА (решение Юсупа 18.12): доска по 7 фазам, на ком сделка, что дальше, история.
+    Дальше страница развивается под администратора; сотрудники работают в /app."""
     return FileResponse(Path(__file__).with_name("static") / "tracker.html")
 
 
@@ -567,7 +571,9 @@ configure_reports(app, engine, crm, own_task, service_desk)
 
 
 @app.get("/api/tracker")
-def tracker_api() -> dict:
+def tracker_api(request: Request) -> dict:
+    if request.state.agents is not None:
+        raise HTTPException(403)
     return tracker(crm, engine)
 
 
@@ -621,6 +627,12 @@ def chat_page(request: Request):
 
 
 
+@app.get("/file-viewer.js", include_in_schema=False)
+def file_viewer_js() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("static") / "file-viewer.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/bot.js", include_in_schema=False)
 def bot_js() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "bot.js", media_type="text/javascript")
@@ -636,6 +648,7 @@ def app_css() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "app.css", media_type="text/css")
 
 
+@app.get('/sales-intake.js', include_in_schema=False)
 @app.get('/mobile-shell.js', include_in_schema=False)
 @app.get('/mobile-shell.css', include_in_schema=False)
 def mobile_shell_asset(request: Request) -> FileResponse:
@@ -795,6 +808,47 @@ async def bot_reply(request: Request) -> dict:
         raise HTTPException(409, str(exc)) from exc
 
 
+@app.post("/api/bot/task")
+async def bot_task(request: Request) -> dict:
+    """Карточка «Создаю задачу»: сохранить поручение себе и/или нескольким людям, с вложением."""
+    body = await request.json()
+    check_agent(request, body.get("agent", ""))
+    saved = None
+    upload = body.get("file")
+    if isinstance(upload, dict) and upload.get("data"):
+        data = base64.b64decode(upload["data"])
+        if len(data) > MAX_FILE:
+            raise HTTPException(413, "Файл больше 25 МБ.")
+        name = re.sub(r"[^\w.\- ()]", "_", Path(str(upload.get("name") or "file")).name)[:120] or "file"
+        folder = FILES_DIR / "errands"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{uuid.uuid4().hex}_{name}"
+        path.write_bytes(data)
+        saved = (name, str(path))
+
+    def run() -> dict:
+        with lock:
+            return assistant.create_tasks(body.get("agent", ""), request.state.user,
+                                          str(body.get("text") or ""), str(body.get("due") or ""),
+                                          body.get("roles") or [], str(body.get("deal_id") or ""), saved)
+    try:
+        return await run_in_threadpool(run)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/bot/file/{errand_id}")
+async def bot_file(request: Request, errand_id: int, agent: str = ""):
+    check_agent(request, agent)
+    try:
+        path, name = assistant.errand_file(agent, request.state.user, errand_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return FileResponse(path, filename=name)
+
+
 @app.post("/api/bot/letter")
 async def bot_letter(request: Request) -> dict:
     """Письмо уходит только по кнопке «Отправить» под черновиком."""
@@ -813,7 +867,9 @@ async def bot_letter(request: Request) -> dict:
         raise HTTPException(409, str(exc)) from exc
 
 
-FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+
+import p7
+p7.configure(app,engine,FILES_DIR,own_task)
 from installations import configure_installations, access as installation_access
 if installation_switch.ENABLED:
     configure_installations(app, crm, engine, FILES_DIR, service_desk)
@@ -861,15 +917,30 @@ async def answer_api(request: Request) -> dict:
         files.append((f.get("name") or "file", data, f.get("kind") or ""))  # kind: какой документ из карточки
 
     def run() -> dict:
-        verify_files(row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
-        verify_seal(row, int(body.get("opt") or 0), files, body.get("checks") or [])
+        advisory_ok.set(bool(body.get("confirm_checks")))
+        who = f"{auth.users[request.state.user]['name']} ({request.state.user})"
+
+        def advise(fn, *args):
+            """Проверка документа рекомендательная: без подтверждения — вопрос человеку, с ним — идём дальше и пишем в журнал,
+            где проверка не справилась (копим документы и смотрим, где ИИ ошибается)."""
+            try:
+                return fn(*args)
+            except Advisory:
+                raise
+            except ValueError as exc:
+                if not advisory_ok.get():
+                    raise Advisory(str(exc)) from exc
+                engine.store.log(row[1], "doc_check_skipped", f"{who}: проверка не пройдена, продолжил сам. {exc}"[:900])
+
+        advise(verify_files, row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
+        advise(verify_seal, row, int(body.get("opt") or 0), files, body.get("checks") or [])
         step = step_of(row) or {}
         opts = options_of(step)
         idx = int(body.get("opt") or 0)
         if 0 <= idx < len(opts):
             # Медленное распознавание до замка; engine.answer повторно сверяет факты с актуальной сделкой.
-            reviewer.validate(step, opts[idx], {**card_deal(row), **(body.get("fields") or {})},
-                              files, body.get("checks") or [], task_id)
+            advise(reviewer.validate, step, opts[idx], {**card_deal(row), **(body.get("fields") or {})},
+                   files, body.get("checks") or [], task_id)
             if step.get('sales_workspace'):
                 from sales_book import book_of
                 for name, data, kind in files:
@@ -893,18 +964,35 @@ async def answer_api(request: Request) -> dict:
         with lock:
             if engine.requests.uses_form(task_id):
                 raise ValueError(USE_FORM)
+            if 0 <= idx < len(opts) and opts[idx].get("pto_approve"):
+                from crm_ui import check_review
+                check_review(engine.store,task_id)
+            if 0 <= idx < len(opts) and opts[idx].get("sign"):
+                from crm_signature import save_verified
+                if request.headers.get('x-entryx')=='crm' or os.getenv('CRM_SIGNATURE_TRUST'):
+                    if task_id not in engine.store.open_task_ids():
+                        raise ValueError('Задача уже закрыта')
+                    save_verified(engine,row,step,body,FILES_DIR,PUBLIC_URL,request.state.user)
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
                                 files, body.get("reason"), FILES_DIR, PUBLIC_URL)
             engine.store.log(row[1],'actor',f"{auth.users[request.state.user]['name']} ({request.state.user}): {res['option']['label']}")
             if not res.get("kept"):  # «keep»: задача остаётся у человека, дальше ничего не открываем
                 engine.on_task_done(task_id)
+            if os.getenv('CRM_LOCAL_COMPARE')=='1' and pto.compare and step.get('id') in ('1/6','1/7') and files:
+                for (pending_id,) in engine.store.db.execute("SELECT id FROM task WHERE deal_id=? AND stage='SVERKA' AND done=0",(row[1],)).fetchall():
+                    pending=engine.store.task_row(pending_id)
+                    if pending and (step_of(pending) or {}).get('id')=='1/7':
+                        pto.compare.queue(pending)
+                        pto.compare.watch_manual(pending_id)
             return res
 
     try:
         res = await run_in_threadpool(run)
     except Pending as exc:  # ответ принят, задачу закроет бот (ПТО готовит файл)
         return {"ok": True, "pending": True, "reply": str(exc), "files": [], "fields": {}}
+    except Advisory as exc:
+        return JSONResponse({"detail": str(exc), "advisory": True}, status_code=409)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
@@ -1249,51 +1337,18 @@ def file_api(doc_id: str, request: Request) -> FileResponse:
     return FileResponse(path, filename=doc["name"], content_disposition_type="inline")
 
 
-@app.get("/status", response_class=PlainTextResponse)
-def status() -> str:
-    """Где каждая сделка и на ком она сейчас: для ручной проверки процесса."""
-    out = []
-    for deal in crm.list("opportunities"):
-        key = deal.get("stage")
-        if key not in STAGES:
-            continue
-        stage = STAGES[key]
-        _, wave, held = engine.store.deal(deal["id"])
-        waves = stage.get("waves", [])
-        out.append(f"■ {deal.get('name')}\n  Этап: {stage['label']} · волна {min(wave + 1, len(waves))} из {len(waves)}")
-        if held:
-            out.append(f"  СТОИТ: {held}")
-        rows = engine.store.db.execute(
-            "select id, role, card, blocking, stage from task where deal_id=? and done=0", (deal["id"],)
-        ).fetchall()
-        current = [r for r in rows if r[4] == key and r[3]]
-        side = [r for r in rows if not (r[4] == key and r[3])]
-        out.append("  Сейчас на ком (держат переход):" if current else "  Блокирующих задач нет.")
-        for _, role, card, _, _ in current:
-            out.append(f"    - {PROCESS['roles'][role]['person']} ({PROCESS['roles'][role]['name']}), карточка {card}")
-        for _, role, card, blocking, st in side:
-            who = f"{PROCESS['roles'][role]['person']}, карточка {card}"
-            if st == key:
-                out.append(f"  Параллельно: {who}, переход не держит")
-            elif blocking:
-                out.append(f"  Хвост с этапа «{STAGES[st]['label']}»: {who} — сделку перевели дальше, задача осталась открытой")
-            else:
-                out.append(f"  Параллельно с этапа «{STAGES[st]['label']}»: {who}, переход не держит")
-        nxt = [
-            f"{PROCESS['roles'][s['role']]['person']} ({s['card']})"
-            for w in waves[wave + 1:] for s in w if engine.needed(deal, s)
-        ]
-        if nxt:
-            out.append("  Дальше на этом этапе: " + " → ".join(nxt))
-        if stage.get("next"):
-            out.append(f"  После этапа: {STAGES[stage['next']]['label']}")
-        out.append("")
-    return "\n".join(out) or "Сделок в процессе нет."
+@app.get("/status", include_in_schema=False)
+def status(request: Request):
+    if request.state.agents is not None:
+        raise HTTPException(403)
+    return RedirectResponse("/#check", status_code=303)
 
 
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))
 assistant = Bot(crm, engine, views)
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
+from crm_ui import configure_crm
+configure_crm(app,engine,crm,auth,lock,pto)
 reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())
 checker = doc_check.Checker(engine.store, doc_reader.Client.from_env(), doc_check.SealClient.from_env(),
                             doc_check.TruckClient.from_env())
@@ -1332,6 +1387,8 @@ engine.mailer, engine.registry = Mailer.from_env(), Registry.from_env()
 CONTRACT_IN_CONTEXT = 6000
 from password_reset import configure_password_reset
 configure_password_reset(app, auth, lambda: engine.mailer, PUBLIC_URL)
+from invites import configure_invites  # noqa: E402
+configure_invites(app, auth, COOKIE, SESSION_DAYS, _secure)
 
 
 def auto_answer(task_id: str, idx: int) -> None:

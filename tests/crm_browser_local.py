@@ -1,0 +1,371 @@
+"""Local browser regression. Run from repository root, separate disposable data only."""
+
+import os, sys, tempfile, secrets, threading, time, logging
+from uuid import uuid4
+from types import SimpleNamespace
+
+if __name__ != "__main__":
+    raise SystemExit("Run as a script")
+
+from pathlib import Path
+
+sys.path.insert(0, "bridge")
+if Path("bridge/.env").exists() or Path(".env").exists():
+    raise SystemExit("Use a clean checkout without .env files")
+for key in list(os.environ):
+    if key.startswith(
+        (
+            "SERVICE_",
+            "BRIDGE_",
+            "SPECFLOW_",
+            "TWENTY_",
+            "DIFY_",
+            "SMTP_",
+            "PTO_",
+            "APP_",
+            "CORE_",
+            "FILES_DIR",
+            "FIREBASE_",
+        )
+    ):
+        del os.environ[key]
+root = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ.update(
+    SERVICE_SOURCE="local",
+    BRIDGE_DB=root.name + "/test.db",
+    APP_ADMIN_PASSWORD=secrets.token_hex(18),
+    TWENTY_DEFAULT_MEMBER_ID="test",
+    TWENTY_API_KEY="test",
+)
+import app as a, uvicorn
+from playwright.sync_api import sync_playwright
+
+logging.disable(logging.WARNING)
+sys.path.insert(0, "tests")
+from test_target_flow import TargetFlowTests
+
+flow = TargetFlowTests()
+flow.setUp()
+c = flow.crm
+for method in ["list", "get", "create", "update", "open_tasks", "attach", "delete"]:
+    setattr(a.crm, method, getattr(c, method))
+a.crm.refresh = lambda *args: None
+e = a.engine
+e.agents = None
+e.mailer = flow.engine.mailer
+e.registry = flow.engine.registry
+flow.store.db.close()
+e.before_apply = None
+e.document_reviewer = None
+flow.engine = e
+flow.store = e.store
+did = str(uuid4())
+d = c.data["opportunities"].pop("project1")
+d["id"] = did
+c.data["opportunities"][did] = d
+e.on_deal(d)
+for stage in ["SVERKA", "SALES_NEW"]:
+    item = dict(d, id=str(uuid4()), name=stage, stage=stage)
+    c.data["opportunities"][item["id"]] = item
+    e.on_deal(item)
+e.store.db.execute("UPDATE task SET due='2025-01-01' WHERE stage='SVERKA'")
+e.store.db.commit()
+
+sv = uvicorn.Server(
+    uvicorn.Config(
+        a.app, host="127.0.0.1", port=19792, log_level="error", lifespan="off"
+    )
+)
+threading.Thread(target=sv.run, daemon=True).start()
+for attempt in range(100):
+    if sv.started:
+        break
+    time.sleep(0.1)
+else:
+    raise RuntimeError("Local browser test server did not start")
+with sync_playwright() as w:
+    b = w.chromium.launch(channel="chrome")
+    p = b.new_page(
+        base_url="http://127.0.0.1:19792", viewport={"width": 1440, "height": 844}
+    )
+    p.set_default_timeout(5500)
+    errors = []
+    p.on("pageerror", lambda x: errors.append(str(x)))
+    p.on(
+        "response", lambda x: print("bad", x.url, x.status) if x.status >= 400 else None
+    )
+    assert p.request.post(
+        "/api/login",
+        data=dict(login="admin", password=os.environ["APP_ADMIN_PASSWORD"]),
+    ).ok
+    p.goto("/admin")
+    p.locator("nav strong").first.wait_for()
+    assert p.locator("nav strong").count() == 3
+    assert not p.locator('a[href="/status"]').count()
+    p.goto("/status")
+    p.locator("#check article").first.wait_for()
+    p.locator("#check-link").click()
+    p.locator(".board .card").first.wait_for()
+    for width in (390, 1440):
+        p.set_viewport_size(dict(width=width,height=844))
+        assert p.locator(".board").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    p.goto("/analytics-mcp")
+    p.locator("select").select_option("7")
+    p.locator("form input").fill("Test")
+    p.locator("form button").click()
+    p.locator("li small").first.wait_for()
+    p.goto("/step-feedback")
+    p.locator('[data-sort="assignee"]').wait_for()
+    p.goto("/flow-console")
+    p.locator("#stage-select").select_option("SVERKA")
+    dialogs = []
+    def cancel_plan(dialog):
+        dialogs.append(dialog.message)
+        dialog.dismiss()
+    p.once("dialog",cancel_plan)
+    p.locator("#jump-stage").click()
+    p.wait_for_function("document.querySelector('#console').getAttribute('aria-busy')==='false'")
+    assert dialogs and "Закроются" in dialogs[0], p.locator("#message").inner_text()
+    assert not errors, errors
+    p.goto("/crm")
+    p.locator(".card").first.wait_for()
+    from crm_layout_check import compare_layout
+
+    issues = compare_layout(p, "funnel")
+    assert p.locator(".card").count() == 2
+    p.locator("#search").fill("SVERKA")
+    assert p.locator(".card").count() == 1
+    p.locator("#search").fill("")
+    p.locator("[data-action=view]").click()
+    assert p.locator("tr[data-go]").count() == 2
+    amount = p.locator('tr[data-go^="#deal/"] td:nth-child(3)').first
+    original = amount.inner_text()
+    for width in (320, 390, 430):
+        p.set_viewport_size({"width": width, "height": 844})
+        assert amount.evaluate("""cell => {
+            cell.textContent = "20,38 млн ₸";
+            const range = document.createRange();
+            range.selectNodeContents(cell);
+            return range.getClientRects().length === 1 &&
+                cell.scrollWidth <= cell.clientWidth + 1 &&
+                document.documentElement.scrollWidth <= window.innerWidth + 1;
+        }"""), width
+    amount.evaluate("(cell, value) => cell.textContent = value", original)
+    p.set_viewport_size({"width": 1440, "height": 844})
+    p.locator("[data-action=view]").click()
+    p.locator(".narrow").first.click()
+    assert p.locator(".column:not(.narrow)").count() == 3
+    print("board, table and search OK")
+    p.locator(".late.card").first.click()
+    p.locator(".alert").wait_for()
+    issues += compare_layout(p, "late")
+    p.locator("[data-action=remind]").click()
+    p.wait_for_selector('#feed:has-text("Просрочен шаг")', state="attached")
+    p.locator("[data-action=stages]").click()
+    assert p.locator("#stages span").count() == 13
+    p.locator("[data-action=edit]").click()
+    p.locator("[name=factory]").fill("QA factory")
+    p.locator("#edit button").click()
+    p.wait_for_selector('#fields:has-text("QA factory")')
+    print("edited", c.list("opportunities")[-2]["factory"])
+    p.locator("#feed summary").click()
+    p.locator("#message textarea").fill("QA feed")
+    p.locator("#message button").click()
+    p.wait_for_selector('#feed:has-text("QA feed")')
+    print("message OK")
+    from unittest.mock import patch
+    import httpx
+    from auth import COOKIE
+
+    with patch.object(a.auth, "refresh", lambda: None):
+        a.auth.users["qa-purchase"] = {"name": "Юлия", "agents": ["zakupka"]}
+        a.auth.users["qa-manager"] = {"name": "Данил", "agents": ["manager"]}
+        key = c.list("opportunities")[1]["id"]
+        with httpx.Client(base_url="http://127.0.0.1:19792") as client:
+            for login, expected in [("qa-purchase", True), ("qa-manager", False)]:
+                client.cookies.set(COOKIE, a.auth.issue(login))
+                result = client.get("/api/crm").json()
+                item = next((it for it in result["items"] if it["id"] == key), {})
+                assert (
+                    any(
+                        "Просрочен шаг" in n["text"]
+                        for n in item.get("notifications", [])
+                    )
+                    == expected
+                ), (login, item.get("unread"))
+    print("targeted reminder OK")
+    p.goto("/crm#sales")
+    p.wait_for_selector('.card:has-text("SALES_NEW")')
+    print("sales OK")
+    obj = dict(
+        name="QA ЖК",
+        doors=[dict(model="TD-60", type="Сталь", quantity=60)],
+        locks=[dict(model="M3", quantity=60)],
+        warranty_start="2026-01-01",
+        warranty_end="2032-01-01",
+    )
+    response = p.request.post("/api/service/business/objects", data=obj)
+    assert response.ok, response.text()
+    p.goto("/service/crm")
+    p.locator("button[data-action=newRequest]").wait_for()
+    issues += compare_layout(p, "service")
+    p.locator("button[data-action=newRequest]").click()
+    p.locator("[name=complex_id]").select_option(label="QA ЖК")
+    p.locator("[name=apartment_number]").fill("27")
+    p.locator("[name=problem]").fill("QA дверь")
+    p.locator("#newRequest button").click()
+    p.wait_for_url("**/service*#*", timeout=4500)
+    p.goto("/service/crm")
+    p.wait_for_selector('.card:has-text("QA дверь")')
+    p.wait_for_selector(".service .column")
+    p.locator('a[href="#objects"]').click()
+    p.wait_for_selector("table")
+    p.wait_for_selector('td:has-text("TD-60")')
+    issues += compare_layout(p, "objects")
+    p.locator('td:has-text("M3")').click()
+    p.wait_for_selector('.card:has-text("QA дверь")')
+    print("service OK")
+    p.goto("/crm")
+    p.locator('.card:has-text("SVERKA")').first.click()
+    p.locator("[data-action=answer]").filter(has_text="Нет").first.click()
+    p.locator("[data-kind=factory_bill]").wait_for()
+    issues += compare_layout(p, "deal")
+    print("task step OK")
+    p.locator("[data-field=factoryReadyDate]").fill("2031-01-10")
+    for k in ["factory_bill", "spec_final"]:
+        p.locator("[data-kind=" + k + "]").set_input_files(
+            dict(name=k + ".txt", mimeType="text/plain", buffer=k.encode())
+        )
+    with p.expect_response("**/api/answer") as ans:
+        p.locator("[data-action=answer]").first.click()
+    print("upload result", ans.value.status, ans.value.text()[:210])
+    assert ans.value.ok
+    p.wait_for_selector("#comparison")
+    assert len(e.store.docs(c.list("opportunities")[1]["id"])) >= 2
+    print("files + next OK")
+    deal_id = c.list("opportunities")[1]["id"]
+    task = e.store.db.execute(
+        "SELECT id FROM task WHERE deal_id=? AND done=0 AND stage='SVERKA'", (deal_id,)
+    ).fetchone()[0]
+    if "--live" in sys.argv:
+        from local_specflow import live
+
+        live(a, task, deal_id, p)
+    else:
+        e.store.db.execute(
+            "INSERT INTO pto_run(id,task_id,deal_id,status,kind,remote_id) VALUES(?,?,?,'done','compare',?)",
+            (str(uuid4()), task, deal_id, str(uuid4())),
+        )
+        e.store.db.commit()
+        payload = dict(
+            comparison_established=True,
+            results=[
+                dict(compliance_status="match"),
+                dict(
+                    spec_mark="Д-2",
+                    spec_group_qty=4,
+                    kp_group_qty=5,
+                    compliance_status="mismatch",
+                    field_diffs=[dict(field="qty", match=False)],
+                ),
+            ],
+        )
+        a.pto.compare = SimpleNamespace(
+            http=SimpleNamespace(
+                get=lambda *args, **kw: SimpleNamespace(
+                    raise_for_status=lambda: SimpleNamespace(json=lambda: payload)
+                )
+            )
+        )
+    p.reload()
+    p.wait_for_selector('#comparison:has-text("Совпало 1 из 2")')
+    assert p.locator("#comparison td").all_inner_texts()[1:3] == ["4", "5"]
+    p.locator("[data-action=returnDiff]").click()
+    assert "Д-2" in p.locator("#steps textarea").input_value()
+    from crm_ui import check_review
+
+    try:
+        check_review(e.store, task)
+        raise AssertionError("unreviewed comparison allowed")
+    except ValueError:
+        pass
+    p.locator("[data-action=accept]").click()
+    p.wait_for_selector('#comparison:has-text("✓ Принято")')
+    p.reload()
+    p.wait_for_selector('#comparison:has-text("✓ Принято")')
+    check_review(e.store, task)
+    assert not issues, issues
+    assert not errors, errors
+    print("comparison fixture and review persistence OK")
+    item = dict(d, id=str(uuid4()), stage="IZGOTOVLENIE", productionDue="2032-01-01")
+    c.data["opportunities"][item["id"]] = item
+    e.on_deal(item)
+    url = "/api/crm/" + item["id"]
+    state = p.request.get(url).json()
+    assert any(
+        t["role"] == "manager" and not t["blocking"] and "монтаж" in t["title"]
+        for t in state["steps"]
+    )
+    assert p.request.get("/installation").status == 404
+    assert (
+        p.request.post(
+            url,
+            data={"action": "advance", "target": "OPLACHENO", "stage": item["stage"]},
+            headers={"X-Entryx": "crm"},
+        ).status
+        == 409
+    )
+    assert (
+        p.request.post(
+            url,
+            data={
+                "action": "edit",
+                "fields": {"stage": "OPLACHENO"},
+                "stage": item["stage"],
+            },
+            headers={"X-Entryx": "crm"},
+        ).status
+        == 403
+    )
+    assert c.get("opportunities", item["id"])["stage"] == "IZGOTOVLENIE"
+    print("2.1 and transition guards OK")
+    # Point 14. Use a paid deal without typed values and an already read acceptance act.
+    from crm_ui import paid_summary
+    def read_act(kind):
+        return "Итого 200 000 ₸" if kind == "acceptance_act" else ""
+    assert paid_summary({}, None, read_act)[1:] == ("200000", "По акту")
+    assert paid_summary({"doorsCount":"3"}, 0, read_act) == ("3", 0, "")
+    assert paid_summary({}, None, lambda k: "Итого 200 ₸\nИтого 300 ₸" if k=="acceptance_act" else "")[1] is None
+    paid_id = str(uuid4())
+    c.data["opportunities"][paid_id] = {"id": paid_id, "name": "QA Маяк", "stage": "OPLACHENO"}
+    previous_text = e.doc_text
+    e.doc_text = lambda key, kind: (
+        "D-1, D-2 / 2 doors / 200000 KZT" if key == paid_id and kind == "acceptance_act"
+        else "" if key == paid_id else previous_text(key, kind)
+    )
+    p.goto("/crm")
+    paid = p.locator('.card:has-text("QA Маяк")')
+    paid.wait_for()
+    assert p.evaluate("[1,2,5,11,21,22].map(dealCount)") == [
+        "1 сделка","2 сделки","5 сделок","11 сделок","21 сделка","22 сделки"
+    ]
+    assert p.get_by_text("Новая сделка", exact=True).count() == 0
+    for width in (320,390,430,1440):
+        p.set_viewport_size({"width":width,"height":844})
+        paid.scroll_into_view_if_needed()
+        assert p.locator(".board > div:first-child").evaluate("""row => [...row.children].every(
+          (el,i,all) => el.scrollWidth <= el.clientWidth + 1 &&
+            (!i || all[i-1].getBoundingClientRect().right <= el.getBoundingClientRect().left + 1)
+        )""")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        assert "2 двери" in paid.inner_text() and "200 000 ₸" in paid.inner_text().replace(chr(160)," ")
+        assert "По акту" in paid.inner_text()
+        if os.getenv("CRM_SCREEN_DIR"):
+            p.screenshot(path=str(Path(os.environ["CRM_SCREEN_DIR"])/f"CRM-{width}.png"))
+    paid.click()
+    p.get_by_text("Сумма по акту",exact=True).first.wait_for()
+    assert not c.get("opportunities",paid_id).get("customerContractSum")
+    assert not errors, errors
+    print("Paid card, plural forms and mobile headers OK")
+    b.close()
+sv.should_exit = True

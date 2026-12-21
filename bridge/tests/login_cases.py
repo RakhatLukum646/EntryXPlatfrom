@@ -45,6 +45,8 @@ class Base(unittest.TestCase):
         with accounts.connect() as db:
             db.execute("DELETE FROM core_password_resets")
             db.execute("DELETE FROM core_assignments")
+            db.execute("DELETE FROM core_invites")
+            db.execute("UPDATE core_accounts SET archived=0")
         for login, name, roles in ((MANAGER, "Данил", ["manager"]), (OTHER, "Гульбану", ["manager"]),
                                    (ACCOUNTANT, "Анара", ["anara"]), (ADMIN, "Администратор", ["admin"])):
             accounts.save(login, name, roles, "test", active=True, password=PASSWORD,
@@ -173,6 +175,255 @@ class OtherRolesAreClosed(Base):
                      "/api/admin/staff", "/api/seal?agent=manager&task_id=task-other&sha=x"):
             self.assertEqual(client.get(path).status_code, 200, path)
 
+    def test_admin_sees_every_page_of_the_platform(self):
+        pages = {i["path"]: i for i in self.client(ADMIN).get("/api/admin/pages").json()["items"]}
+        for path in ("/admin", "/staff", "/sales/register", "/app", "/crm", "/analytics/deals", "/forgot"):
+            self.assertIn(path, pages)
+        self.assertEqual(pages["/sales/register"]["url"], "https://entryx.test/sales/register")
+        self.assertFalse([p for p in pages if p.startswith("/api") or "{" in p or p.endswith((".js", ".css"))])
+        self.assertFalse([p for p, i in pages.items() if i["group"] == "Прочее"], "у новой страницы нет описания в site_map.PAGES")
+        self.assertEqual(self.client(MANAGER).get("/api/admin/pages").status_code, 403)
+
+
+class NewDealFromChat(Base):
+    def test_word_and_legacy_office_sources(self):
+        import io
+        import docx
+        import sales_intake
+        manager = self.client(MANAGER)
+        word = docx.Document()
+        word.add_paragraph("Объект: ЖК Нур")
+        word.add_paragraph("Заказчик: ТОО Строй")
+        word.add_paragraph("40 входных дверей")
+        buf = io.BytesIO()
+        word.save(buf)
+        with patch.object(sales_intake, "converted_count", return_value=None):
+            response = manager.post("/api/sales/preview", files={"file": ("тз.docx", buf.getvalue())})
+        self.assertEqual(response.status_code, 200, response.text)
+        fields = response.json()["fields"]
+        self.assertEqual((fields["name"], fields["customerCompany"], fields["doorsCount"], fields["doorType"]),
+                         ("ЖК Нур", "ТОО Строй", "40", "Входные"))
+        legacy = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 64
+        for name in ("тз.doc", "смета.xls"):
+            response = manager.post("/api/sales/preview", files={"file": (name, legacy)})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["fields"], {})
+        for name, body in (("фото.jpg", b"\xff\xd8\xff"), ("тз.docx", b"not a zip"), ("тз.doc", b"plain text")):
+            self.assertEqual(manager.post("/api/sales/preview", files={"file": (name, body)}).status_code, 422)
+
+    def test_intake_source_and_preview(self):
+        import io
+        import json
+        import openpyxl
+        import pymupdf
+        import sales_intake
+        manager = self.client(MANAGER)
+        self.assertEqual(manager.get('/sales-intake.js').status_code, 200)
+        self.assertEqual(manager.get('/api/sales/suggestions').status_code, 200)
+        self.assertEqual(self.client(ACCOUNTANT).get('/api/sales/suggestions').status_code, 403)
+        self.assertEqual(manager.post('/api/sales/deals',json={'name':'Новый'}).status_code,422)
+        self.assertEqual(manager.post('/api/sales/preview',files={'file':('fake.xlsx', b'fake')}).status_code,422)
+        wb = openpyxl.Workbook()
+        for x in ['ЖК Тест', 'Заказчик: Компания', '15 технических дверей']:
+            wb.active.append([x])
+        buf = io.BytesIO()
+        wb.save(buf)
+        files = {'file': ('spec.xlsx', buf.getvalue())}
+        with patch.object(sales_intake,'converted_count',return_value=16):
+            response = manager.post('/api/sales/preview',files=files)
+            self.assertEqual(response.json()['fields'],dict(name='ЖК Тест',customerCompany='Компания',
+                                                           doorsCount=16,doorType='Технические'))
+        pdf = pymupdf.open()
+        pdf.new_page().insert_text((70,70),'Test')
+        with patch.object(sales_intake,'converted_count',side_effect=TimeoutError):
+            response = manager.post('/api/sales/preview',files={'file':('source.pdf',pdf.tobytes())})
+            self.assertFalse(response.json()['converted'])
+        with patch.object(app.crm,'create',return_value={'id':'draft-test'}) as create, patch.object(app.engine,'on_deal') as start:
+            response = manager.post('/api/sales/with-source',files=files,data={'draft':json.dumps(
+                dict(name='ЖК Новый',customerCompany='ТОО',doorsCount=16,channel='Тендер',doorType='Входные'))})
+            self.assertEqual(response.status_code,200,response.text)
+            fields = create.call_args.args[1]
+            self.assertEqual(fields['managerLogin'],MANAGER)
+            self.assertEqual(fields['doorsCount'],'16')
+            self.assertIn('Тендер',fields['salesRequirements'])
+            self.assertEqual(fields['salesTzSource'],'От заказчика')
+            start.assert_called_once()
+            self.assertEqual(next((app.FILES_DIR/'draft-test').glob('*')).read_bytes(),buf.getvalue())
+
+
+    def test_review_pages(self):
+        admin = self.client(ADMIN)
+        self.assertEqual(admin.get('/api/admin/counters').status_code,403)
+        self.assertEqual(admin.get('/status',follow_redirects=False).headers['location'],'/#check')
+        self.assertNotIn('/status',[i['path'] for i in admin.get('/api/admin/pages').json()['items']])
+        for role in [MANAGER,ACCOUNTANT]:
+            client = self.client(role)
+            for path in ['/api/admin/counters','/api/step-feedback/all','/api/tracker','/status','/api/flow-console/live','/api/analytics-mcp/keys']:
+                self.assertEqual(client.get(path).status_code,403,path)
+        client = self.client(MANAGER)
+        self.assertEqual(client.post('/api/sales/deals',json={'name':'жк  ОБЪЕКТ deal-a'}).status_code,409)
+
+    def test_old_new_deal_link_opens_the_form_in_chat(self):
+        response = self.client(MANAGER).get("/sales/new", follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        from urllib.parse import unquote
+        self.assertEqual(unquote(response.headers["location"]), "/app?agent=manager&question=/создать#achat")
+
+    def test_manager_creates_deal_with_first_card_fields(self):
+        made, updated = [], []
+        with patch.object(app.crm, "create", lambda plural, data: made.append(data) or {"id": "deal-new", **data}), \
+             patch.object(app.crm, "update", lambda plural, key, data: updated.append((key, data))), \
+             patch.object(app.engine, "on_deal", lambda deal: None):
+            client = self.client(MANAGER)
+            bad = client.post("/api/sales/deals", json={"name": "ЖК Юсуп", "doorType": "Деревянные"})
+            self.assertEqual(bad.status_code, 422)
+            self.assertEqual(client.post("/api/sales/deals", json={"name": "ЖК Юсуп", "gisLink": "2gis"}).status_code, 422)
+            response = client.post("/api/sales/deals", json={
+                "name": " жк   Юсуп ", "customerCompany": "ТОО Тест", "doorType": "Технические", "objectAddress": "Алматы, Абая 1",
+                "gisLink": "https://2gis.kz/almaty/geo/1", "contactName": "Асхат", "contactPhone": "+7 701 123 45 67"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(updated, [])
+        self.assertEqual(made, [{"name":"ЖК Юсуп","stage":"SALES_NEW","managerLogin":MANAGER,"customerCompany":"ТОО Тест","techDoors": True, "objectAddress": "Алматы, Абая 1",
+                                                 "gisLink": "https://2gis.kz/almaty/geo/1",
+                                                 "salesContactName": "Асхат",
+                                                 "salesContactPhone": "+7 701 123 45 67"}])
+
+
+class CrmDeleteDeal(Base):
+    DEAL = "11111111-1111-4111-8111-111111111111"
+
+    def post(self, client, deal):
+        with patch.object(app.crm, "get", return_value=deal), patch.object(app.crm, "delete") as delete:
+            response = client.post(f"/api/crm/{self.DEAL}", headers={"x-entryx": "crm"},
+                                   json={"action": "delete", "stage": deal["stage"], "updated": deal["updatedAt"]})
+        return response, delete
+
+    def test_only_admin_deletes_deal(self):
+        deal = {"id": self.DEAL, "name": "ЖК Удаляемый", "stage": "SALES_NEW", "updatedAt": "2026-12-21T00:00:00Z"}
+        app.engine.store.add_task("task-del", self.DEAL, "SALES_NEW", 0, {"role": "manager", "card": "C"})
+        response, delete = self.post(self.client(MANAGER), deal)
+        self.assertIn(response.status_code, (403, 404), response.text)
+        delete.assert_not_called()
+        response, delete = self.post(self.client(ADMIN), deal)
+        self.assertEqual(response.status_code, 200, response.text)
+        delete.assert_called_once_with("opportunities", self.DEAL)
+        left = app.engine.store.db.execute("SELECT count(*) FROM task WHERE deal_id=?", (self.DEAL,)).fetchone()[0]
+        self.assertEqual(left, 0)
+
+
+class CrmNewDealButton(Base):
+    def test_form_asset_and_who_may_create(self):
+        admin = self.client(ADMIN)
+        asset = admin.get("/crm-assets/crm-new-deal.js")
+        self.assertEqual(asset.status_code, 200)
+        self.assertIn("crmNewDeal", asset.text)
+        with patch.object(app.crm, "list", return_value=[]):
+            self.assertTrue(admin.get("/api/crm").json()["create"])
+            self.assertTrue(self.client(MANAGER).get("/api/crm").json()["create"])
+            self.assertFalse(self.client(ACCOUNTANT).get("/api/crm").json()["create"])
+
+
+class AdminCreatesDealForManager(Base):
+    def test_admin_must_pick_a_manager_and_the_deal_belongs_to_them(self):
+        admin, manager = self.client(ADMIN), self.client(MANAGER)
+        listed = admin.get("/api/sales/managers").json()
+        self.assertIn(MANAGER, [m["login"] for m in listed])
+        self.assertEqual(manager.get("/api/sales/managers").json(), [])  # менеджеру выбирать не из кого: сделка своя
+        draft = {"name": "ЖК Выбор", "customerCompany": "ТОО Тест"}
+        created = []
+        with patch.object(app.crm, "list", return_value=[]), patch.object(app.crm, "create", side_effect=lambda kind, data: created.append(data) or {"id": "d1", **data}):
+            self.assertEqual(admin.post("/api/sales/deals", json=draft).status_code, 422)  # без выбора
+            self.assertEqual(admin.post("/api/sales/deals", json={**draft, "managerLogin": "nobody"}).status_code, 422)
+            self.assertEqual(admin.post("/api/sales/deals", json={**draft, "managerLogin": MANAGER}).status_code, 200)
+            self.assertEqual(manager.post("/api/sales/deals", json={**draft, "name": "ЖК Свой", "managerLogin": OTHER}).status_code, 200)
+        self.assertEqual([d["managerLogin"] for d in created if d.get("name", "").startswith("ЖК")], [MANAGER, MANAGER])  # менеджер не может подменить владельца
+
+
+class Invites(Base):
+    def invite(self, login=MANAGER):
+        result = self.client(ADMIN).post("/api/admin/staff/invite", json={"login": login})
+        self.assertEqual(result.status_code, 200, result.text)
+        link = result.json()["link"]
+        self.assertIn("/invite#token=", link)
+        return link.split("#token=")[1]
+
+    def test_only_admin_invites_and_not_admins(self):
+        self.assertEqual(self.client(MANAGER).post("/api/admin/staff/invite", json={"login": OTHER}).status_code, 403)
+        self.assertEqual(self.client(ADMIN).post("/api/admin/staff/invite", json={"login": ADMIN}).status_code, 422)
+
+    def test_invite_sets_email_and_password_and_logs_in(self):
+        old = self.client(MANAGER)
+        token = self.invite()
+        self.assertEqual(old.get("/api/whoami").status_code, 200)  # до принятия всё работает по-старому
+        anon = TestClient(app.app, headers=self.ip)
+        self.assertEqual(anon.get("/invite").status_code, 200)
+        info = anon.post("/api/invite/check", json={"token": token}).json()
+        self.assertEqual((info["name"], info["login"]), ("Данил", MANAGER))
+        self.assertEqual(anon.post("/api/invite", json={"token": token, "email": "d@mail.test", "password": "weak"}).status_code, 400)
+        self.assertEqual(anon.post("/api/invite", json={"token": token, "email": "manager2@mail.test",
+                                                         "password": "Danil-2026!"}).status_code, 400)
+        done = anon.post("/api/invite", json={"token": token, "email": "Danil@Mail.test", "password": "Danil-2026!"})
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(anon.get("/api/whoami").json()["login"], MANAGER)  # сразу вошёл
+        self.assertEqual(old.get("/api/whoami").status_code, 401)  # прежние сессии завершены
+        self.assertEqual(anon.post("/api/invite/check", json={"token": token}).status_code, 404)  # одноразовая
+        self.client("danil@mail.test", "Danil-2026!")
+        fresh = TestClient(app.app, headers={"x-forwarded-for": "198.51.100.251"})
+        self.assertEqual(fresh.post("/api/login", json={"login": MANAGER, "password": PASSWORD}).status_code, 401)
+
+    def test_new_invite_cancels_old_and_link_expires(self):
+        first, second = self.invite(), self.invite()
+        anon = TestClient(app.app, headers=self.ip)
+        self.assertEqual(anon.post("/api/invite/check", json={"token": first}).status_code, 404)
+        with app.auth.accounts.connect() as db:
+            db.execute("UPDATE core_invites SET expires=?", (time.time() - 1,))
+        self.assertEqual(anon.post("/api/invite/check", json={"token": second}).status_code, 404)
+
+    def test_invite_everyone_skips_admins_and_disabled(self):
+        app.auth.accounts.save(OTHER, "Гульбану", ["manager"], "test", active=False)
+        items = self.client(ADMIN).post("/api/admin/staff/invite-all").json()["items"]
+        logins = {i["login"] for i in items}
+        self.assertIn(MANAGER, logins)
+        self.assertIn("coo@entryx.kz", logins)  # у кого пароля ещё не было — тоже
+        self.assertNotIn(ADMIN, logins)
+        self.assertNotIn(OTHER, logins)
+        token = next(i for i in items if i["login"] == "coo@entryx.kz")["link"].split("#token=")[1]
+        anon = TestClient(app.app, headers=self.ip)
+        self.assertEqual(anon.post("/api/invite", json={"token": token, "email": "zhenya@mail.test",
+                                                         "password": "Zhenya-2026!"}).status_code, 200)
+        self.assertEqual(anon.get("/api/whoami").json()["login"], "coo@entryx.kz")  # доступ включился
+
+
+class ArchiveStaff(Base):
+    def test_archive_closes_access_keeps_history_and_can_be_undone(self):
+        user = self.client(MANAGER)
+        admin = self.client(ADMIN)
+        self.assertEqual(self.client(OTHER).post("/api/admin/staff/archive", json={"login": MANAGER}).status_code, 403)
+        done = admin.post("/api/admin/staff/archive", json={"login": MANAGER})
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(user.get("/api/whoami").status_code, 401)  # сессия закрыта
+        fresh = TestClient(app.app, headers={"x-forwarded-for": "198.51.100.252"})
+        self.assertEqual(fresh.post("/api/login", json={"login": MANAGER, "password": PASSWORD}).status_code, 401)
+        person = next(p for p in admin.get("/api/admin/staff").json()["items"] if p["login"] == MANAGER)
+        self.assertTrue(person["archived"])
+        self.assertFalse(person["active"])
+        self.assertTrue(any("archived" in h["body"] for h in app.auth.accounts.history(MANAGER)))
+        self.assertEqual(admin.post("/api/admin/staff/invite", json={"login": MANAGER}).status_code, 422)
+        logins = {i["login"] for i in admin.post("/api/admin/staff/invite-all").json()["items"]}
+        self.assertNotIn(MANAGER, logins)
+        with self.assertRaises(ValueError):  # включить доступ, не вернув из архива, нельзя
+            app.auth.accounts.save(MANAGER, "Данил", ["manager"], "test", active=True)
+        self.assertEqual(admin.post("/api/admin/staff/restore", json={"login": MANAGER}).status_code, 200)
+        app.auth.accounts.save(MANAGER, "Данил", ["manager"], "test", active=True)
+        self.client(MANAGER)
+
+    def test_cannot_archive_with_open_tasks(self):
+        app.auth.accounts.assign("task-open", "deal-a", "manager", MANAGER, "test")
+        with patch.object(app.engine.store, "open_task_ids", return_value=["task-open"]):
+            refused = self.client(ADMIN).post("/api/admin/staff/archive", json={"login": MANAGER})
+        self.assertEqual(refused.status_code, 422)
+        self.assertIn("переназначьте", refused.json()["detail"])
+
 
 class Passwords(Base):
     def test_only_hashes_are_stored(self):
@@ -196,9 +447,10 @@ class Passwords(Base):
         self.assertEqual(codes[-1], 429)
 
     def ask(self, login):
-        return self.client().post("/api/password/forgot", json={"login": login})
+        email = login.replace("@entryx.kz", "@mail.test") if login.endswith("@entryx.kz") else login
+        return self.client().post("/api/password/forgot", json={"email": email})
 
-    def reset(self, token, password="brand-new-password"):
+    def reset(self, token, password="Brand-new-1"):
         return self.client().post("/api/password/reset", json={"token": token, "password": password})
 
     def test_reset_link_works_once_and_ends_old_sessions(self):
@@ -208,11 +460,13 @@ class Passwords(Base):
         token = self.mail.token()
         with app.auth.accounts.connect() as db:
             self.assertNotIn(token, "\n".join(db.iterdump()))
-        self.assertEqual(self.reset(token, "short").status_code, 400)  # короткий пароль ссылку не тратит
+        for weak in ("Sh0rt!", "no-capital-1", "No-digits-here", "NoSpecial123"):  # слабый пароль ссылку не тратит
+            self.assertEqual(self.reset(token, weak).status_code, 400, weak)
+        self.assertIn("спецсимвол", self.reset(token, "NoSpecial123").json()["detail"])
         self.assertEqual(self.reset(token).status_code, 200)
-        self.assertEqual(self.reset(token, "yet-another-password").status_code, 400)
+        self.assertEqual(self.reset(token, "Yet-another-2").status_code, 400)
         self.assertEqual(old_session.get("/api/whoami").status_code, 401)
-        self.client(MANAGER, "brand-new-password")
+        self.client(MANAGER, "Brand-new-1")
         self.assertEqual(self.client().post("/api/login", json={"login": MANAGER, "password": PASSWORD}).status_code, 401)
 
     def test_reset_link_expires(self):
@@ -231,8 +485,10 @@ class Passwords(Base):
         self.assertEqual(self.reset(first).status_code, 400)
 
     def test_repeated_requests_send_one_letter(self):
-        self.ask(MANAGER)
-        self.ask(MANAGER)
+        self.assertEqual(self.ask(MANAGER).json()["message"], "Ссылка отправлена на manager1@mail.test. Она действует 30 минут.")
+        again = self.ask(MANAGER)
+        self.assertEqual(again.status_code, 429)
+        self.assertIn("через минуту", again.json()["detail"])
         self.assertEqual(len(self.mail.sent), 1)
 
     def test_account_change_by_admin_cancels_the_link(self):
@@ -240,15 +496,17 @@ class Passwords(Base):
         app.auth.accounts.save(MANAGER, "Новый человек", ["manager"], "test", active=False)
         self.assertEqual(self.reset(self.mail.token()).status_code, 400)
 
-    def test_answer_does_not_reveal_whether_the_account_exists(self):
-        app.auth.accounts.save(OTHER, "Гульбану", ["manager"], "test", active=True, email="")
-        known, unknown, no_email = self.ask(MANAGER), self.ask("nobody@mail.test"), self.ask(OTHER)
-        self.assertEqual(known.json(), unknown.json())
-        self.assertEqual(known.json(), no_email.json())
-        self.assertEqual(len(self.mail.sent), 1)
+    def test_unknown_email_is_reported_and_login_is_not_accepted(self):
+        # Правка Юсупа 18.12: форма спрашивает только почту и прямо говорит, что такого пользователя нет.
+        unknown = self.ask("nobody@mail.test")
+        self.assertEqual((unknown.status_code, unknown.json()["detail"]), (404, "Такого пользователя нет"))
+        self.assertEqual(self.client().post("/api/password/forgot", json={"login": MANAGER}).status_code, 422)
+        app.auth.accounts.save(OTHER, "Гульбану", ["manager"], "test", active=False, email="manager2@mail.test")
+        self.assertIn("выключен", self.ask(OTHER).json()["detail"])
+        self.assertEqual(self.mail.sent, [])
 
     def test_requests_are_limited_and_mail_must_be_configured(self):
-        self.assertEqual([self.ask("nobody").status_code for _ in range(6)][-1], 429)
+        self.assertEqual([self.ask("nobody@mail.test").status_code for _ in range(6)][-1], 429)
         app.engine.mailer = None
         self.ip = {"x-forwarded-for": "192.0.2.200"}
         self.assertEqual(self.ask(MANAGER).status_code, 503)

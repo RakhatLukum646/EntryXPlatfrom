@@ -1,6 +1,12 @@
 """Request identity also propagates into synchronous view helpers and worker threads."""
 from contextvars import ContextVar
 identity = ContextVar('entryx_core_identity', default=None)
+# Проверки документов рекомендательные: человек видит замечание и может продолжить сам («Всё равно продолжить»).
+advisory_ok = ContextVar('entryx_advisory_ok', default=False)
+
+
+class Advisory(ValueError):
+    """Замечание проверки документа: не запрещает шаг, но требует подтверждения человека."""
 
 def task_person(engine,task_id,role):
     from engine import PROCESS

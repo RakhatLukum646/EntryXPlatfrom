@@ -51,6 +51,7 @@ const target = destination.origin === location.origin
   ? destination.pathname + destination.search + (destination.hash || location.hash)
   : "/app";
 document.getElementById("login").focus();
+if (new URLSearchParams(location.search).get("changed")) { err.textContent = "Пароль изменён. Войдите с новым паролем."; err.style.color = "#174a38"; }
 f.addEventListener("submit", async e => {
   e.preventDefault();
   err.textContent = ""; go.disabled = true; go.textContent = "Вхожу…";

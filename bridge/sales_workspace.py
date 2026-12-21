@@ -278,16 +278,54 @@ def configure_workspace(app, crm, engine, lock):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
+    def registry_access(request):
+        agents=request.state.agents
+        if not request.state.user or (agents is not None and 'lawyer' not in agents):
+            raise HTTPException(403,'Реестр доступен юристу и администратору')
+
     @app.get('/sales/register', include_in_schema=False)
     def register_page(request: Request):
-        if not getattr(request.state, 'user', None) or getattr(request.state, 'agents', []) is not None:
-            raise HTTPException(403, 'Реестр доступен администратору')
+        registry_access(request)
         return FileResponse(Path(__file__).with_name('static') / 'sales-register.html')
+
+    @app.get('/api/sales/requisites')
+    def company_cards(request:Request):
+        from p7 import reference
+        registry_access(request)
+        from p7 import org
+        from core_context import can_see_deal
+        cards={name:reference(book,name) for name in PROCESS.get('requisites',{})}
+        # Only propose data from independently confirmed contracts, never from a current draft.
+        for deal_id, in engine.store.db.execute("SELECT DISTINCT deal_id FROM sales_record WHERE kind='p7_confirmation'"):
+            if not can_see_deal(engine,deal_id):continue
+            rec=book.latest(deal_id,'contract_register') or {}
+            if rec.get('state')!='signed' or rec.get('at')!=book.latest(deal_id,'p7_confirmation')['record']:continue
+            if re.search(r'тест|учеб|test',rec.get('deal_name') or '',re.I):continue
+            for name,(values,source) in cards.items():
+                if values or org(rec.get('supplier'))!=org(name):continue
+                candidate=rec.get('supplierDetails') or {}
+                if all(candidate.get(k) for k in ('bin','bank','iban','bic')):
+                    cards[name]=(candidate,'Из договора № '+str(rec.get('number'))+' · проверьте и подтвердите')
+        return cards
+
+    @app.post('/api/sales/requisites')
+    def save_company_card(request:Request,body:dict):
+        from p7 import org
+        registry_access(request)
+        name=body.get('company')
+        if name not in PROCESS.get('requisites',{}) or body.get('verified') is not True:
+            raise HTTPException(422,'Выберите ТОО и подтвердите сверку')
+        values={k:str(body.get(k) or '').strip() for k in ('bin','bank','iban','bic')}
+        if not (re.fullmatch('[0-9]{12}',values['bin']) and 2<=len(values['bank'])<=160
+                and re.fullmatch('KZ[A-Z0-9]{18}',values['iban']) and re.fullmatch('[A-Z0-9]{8}([A-Z0-9]{3})?',values['bic'])):
+            raise HTTPException(422,'Проверьте БИН, банк, ИИК и БИК')
+        with lock:
+            book.add("org:"+org(name),"p7_reference",dict(values=values),request.state.user)
+        return {'ok':True}
 
     @app.get('/api/sales/register')
     def register(request: Request):
-        if not getattr(request.state, 'user', None) or getattr(request.state, 'agents', []) is not None:
-            raise HTTPException(403, 'Реестр доступен администратору')
+        registry_access(request)
         def records(kind):
             # У разделённой сделки («200 из 500» и остаток) записи скопированы в обе части: в реестре заказ один раз.
             return [dict(json.loads(body), at=at, deal_id=deal_id) for deal_id, body, at in engine.store.db.execute(
@@ -295,4 +333,76 @@ def configure_workspace(app, crm, engine, lock):
                 " (SELECT MIN(rowid) FROM sales_record WHERE kind=? GROUP BY body,at) ORDER BY rowid DESC LIMIT 200",
                 (kind,))]
 
-        return {'contracts': records('contract_register'), 'confirmed': records('confirmed')}
+        from core_context import can_see_deal
+        def visible(kind):
+            return [r for r in records(kind) if can_see_deal(engine,r['deal_id'])]
+        contracts=visible('contract_register')
+        current={}
+        for r in contracts:
+            r['previous']=r['deal_id'] in current
+            current[r['deal_id']]=True
+            check=book.latest(r['deal_id'],'p7_confirmation') or {}
+            r['verifiedBy']=check.get('actor') if check.get('record')==r['at'] else None
+            balance=book.latest(r['deal_id'],'p7_balance') or {}
+            r['restDue']=balance.get('due')
+            r['advanceDue']=r.get('advanceDue') or balance.get('dates',{}).get('аванс')
+            r['status']='Оригинал получен' if r.get('originals')=='Оригиналы сданы юристу' else 'Подписан ЭЦП' if r.get('originals')=='Подписано через ЭДО' else 'Оригинал ожидается' if r.get('state')=='signed' else 'Согласован'
+        return {'contracts': contracts, 'confirmed': visible('confirmed')}
+
+    @app.post('/api/sales/register/{deal_id}/confirm')
+    def confirm_record(request:Request,deal_id:str,body:dict):
+        from core_context import can_see_deal
+        registry_access(request)
+        if not can_see_deal(engine,deal_id):raise HTTPException(403,'Нет доступа к сделке')
+        with lock:
+            last=book.latest(deal_id,'contract_register')
+            if not last or last['at']!=body.get('at'):raise HTTPException(409,'Обновите реестр')
+            book.add(deal_id,'p7_confirmation',dict(record=last['at']),request.state.user)
+            return {'ok':True}
+
+    @app.post('/api/sales/register/{deal_id}/revision')
+    def revision(request:Request,deal_id:str,body:dict):
+        from core_context import can_see_deal
+        from p7 import facts
+        registry_access(request)
+        if not can_see_deal(engine,deal_id):raise HTTPException(403,'Нет доступа к сделке')
+        name=Path(str(body.get('name',''))).name
+        if not body.get('verified') or not name.lower().endswith(('.pdf','.docx')):
+            raise HTTPException(422,'Подтвердите проверку подписанного PDF или DOCX')
+        try:
+            data=raw(body.get('data',''))
+            text=book.read(name,data)['text']
+            parsed=facts(text)
+        except ValueError as exc:raise HTTPException(422,str(exc)) from None
+        with lock:
+            last=book.latest(deal_id,'contract_register')
+            if not last or last.get('state')!='signed' or last['at']!=body.get('at'):
+                raise HTTPException(409,'Обновите реестр и выберите последнюю версию')
+            import re
+            if not last.get('number') or re.sub(r'\s','',''+last['number']).lower() not in re.sub(r'\s','',text).lower():
+                raise HTTPException(422,'Нет ссылки на номер договора')
+            updates={k:parsed[k] for k in ('days','expires','advance','paymentDays') if parsed.get(k)}
+            if parsed.get('customerContractSum'):updates['amount']=parsed['customerContractSum']
+            if not updates:raise HTTPException(422,'Не удалось извлечь изменения договора')
+            saved=engine.save_files(deal_id,last['id'],'contract_revision',[(name,data)],'lawyer',*paths())
+            fields={k:v for k,v in last.items() if k not in ('id','actor','at')}
+            fields.update(updates,documents=[saved[0]['id']]+last.get('documents',[]))
+            book.add(deal_id,'contract_register',fields,request.state.user)
+            return {'ok':True}
+
+    @app.get('/api/sales/register.xlsx')
+    def export_register(request:Request):
+        from openpyxl import Workbook
+        w=Workbook();ws=w.active;ws.title='Договоры'
+        ws.append(['Номер','Дата','Вид','Заказчик','Объект','Сумма','Аванс, %','Поставка, дней','Менеджер','Статус','Файл','БИН','Срок действия','Дата аванса','Срок остатка','Проверил','Версия','Аванс, ₸'])
+        for r in register(request)['contracts']:
+            vals=[r.get(k) for k in ['number','date','type','customer','deal_name','amount','advance','days','manager','status']]
+            vals.append(str(request.base_url)+'files/'+r['documents'][0] if r.get('documents') else '')
+            vals.extend(r.get(k) for k in ('buyerBin','expires','advanceDue','restDue','verifiedBy','at'))
+            from decimal import Decimal,InvalidOperation
+            try:vals.append((Decimal(str(r.get('amount')))*Decimal(str(r.get('advance')).replace(',','.'))/100).quantize(Decimal('.01')))
+            except InvalidOperation:vals.append(None)
+            ws.append(["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v for v in vals])
+        ws.freeze_panes='A2';ws.auto_filter.ref=ws.dimensions
+        stream=io.BytesIO();w.save(stream)
+        return Response(stream.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="contracts.xlsx"'})

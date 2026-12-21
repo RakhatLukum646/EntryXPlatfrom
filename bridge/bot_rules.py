@@ -221,6 +221,22 @@ def errand(raw: str, tx: str, me: set[str], today: date) -> Ask | None:
         return Ask("ask", role=other[0], text=_tail(raw, other[2]))
     if (re.match(r"(?:тегни|отметь|позови|напомни) ", tx) or tx.startswith("@")) and other:
         return Ask("mention", role=other[0], text=re.sub(r"^(?:что|чтобы)\s+", "", _tail(raw, other[2]), flags=re.I))
+    if re.match(r"(?:пожалуйста )?(?:создай|поставь|добавь|запиши|сделай|поручи|дай) ", tx) and "задач" in tx:
+        people = [role for role, pattern in PEOPLE.items()
+                  if re.search(rf"(?<![a-zа-я])(?:{pattern})(?![a-zа-я])", tx)]
+        yourself = bool(re.search(r"(?<![a-zа-я])(?:себе|мне|себя)(?![a-zа-я])", tx)) or any(r in me for r in people)
+        others = [r for r in people if r not in me]
+        if not (len(others) == 1 and not yourself):  # одному коллеге — прямое поручение ниже, иначе — карточка с правкой
+            body = re.sub(r"\s+", " ", re.sub(r"[«»\"“”]", " ", raw)).strip()
+            body = re.sub(r"^\s*(?:пожалуйста\s+)?(?:создай|поставь|добавь|запиши|сделай|поручи|дай)\b", "", body, flags=re.I)
+            body = re.sub(r"\bновую\s+|\bзадач[уиае]?\b", "", body, flags=re.I)
+            for pattern in PEOPLE.values():
+                body = re.sub(rf"(?<![a-zA-Zа-яА-ЯёЁ])(?:{pattern})(?![a-zA-Zа-яА-ЯёЁ])", " ", body, flags=re.I)
+            body = re.sub(r"(?<![a-zA-Zа-яА-ЯёЁ])(?:себе|мне|себя|нам|всем)(?![a-zA-Zа-яА-ЯёЁ])", " ", body, flags=re.I)
+            body = re.sub(r"\s+", " ", body).strip(" ,:;—–-.")
+            body = re.sub(r"^(?:(?:для|и|а также|ещё|еще|на)\s+)+", "", body, flags=re.I).strip(" ,:;—–-.")
+            due, body = parse_due(body, today) if body else (None, "")
+            return Ask("taskdraft", text=body, due=due, extra={"roles": others, "self": yourself or not others})
     if re.match(r"(?:пожалуйста )?(?:поставь|поручи|дай|создай) ", tx) and other and (
             "задач" in tx or tx.startswith("поручи")):
         clean = re.sub(r"\s+", " ", re.sub(r"[«»\"“”]", " ", raw)).strip()

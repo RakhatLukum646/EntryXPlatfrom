@@ -14,7 +14,7 @@ function message(value = '', error = false) {
 }
 function button() {
   $('jump-stage').disabled = busy || !project || !$('stage-select').value;
-  $('jump-stage').textContent = project && project.stage === $('stage-select').value ? 'Обновить задачи' : 'Начать с этапа';
+  $('jump-stage').textContent = project && project.stage === $('stage-select').value ? 'Сверить задачи этапа' : 'Просмотреть переход';
 }
 function loading(value) {
   busy = value;
@@ -91,9 +91,16 @@ $('jump-stage').addEventListener('click', async () => {
   const id = project.id, stage = $('stage-select').value, expected_stage = project.stage;
   loading(true); message();
   try {
-    const result = await api('/' + encodeURIComponent(id) + '/stage', {stage, expected_stage});
+    const base = '/' + encodeURIComponent(id);
+    const p = await api(base + '/preview', {stage, expected_stage});
+    const list = items => items.length ? '\n• '+items.join('\n• ') : ' нет';
+    const reason = prompt(project.name+' → '+p.stage+'\nЗакроются:'+list(p.close)+'\nСоздадутся:'+list(p.create)+'\n\nПричина изменения (обязательно, до 500 символов)');
+    if (reason === null) return;
+    if (!reason.trim() || reason.length > 500) return message('Укажите причину длиной до 500 символов.', true);
+    if (!confirm('Применить изменения в рабочей CRM для «'+project.name+'»?\n'+reason)) return;
+    const result = await api(base + '/stage', {stage, expected_stage, reason, confirmed:true, revision:p.revision});
     try { await read(); }
-    catch (_) { project = null; message('Команда выполнена, но состояние не удалось загрузить. Нажмите «Обновить состояние».', true); return; }
+    catch (_) { project = null; message('Команда выполнена, но состояние не удалось загрузить. Нажмите «Перечитать данные CRM».', true); return; }
     if (!result.tasks_synced) message(result.warning, true);
     else message((result.changed ? 'Этап изменён в Twenty. ' : '') + 'Задачи обновлены. Текущий этап: ' + project.stage_label + '.');
   } catch (error) {

@@ -179,7 +179,8 @@ class SalesBook:
                 if not (sig.get('supplier_signature') == 'yes' or state.get('ok')):
                     raise ValueError('Не подтверждена подпись нашей стороны в договоре.')
             elif not all(sig.get(k) == 'yes' for k in ('customer_signature', 'supplier_signature')):
-                raise ValueError('Подписи обеих сторон не подтверждены. Загрузите подписанный документ.')
+                missing = ', '.join(label for k,label in [('supplier_signature','поставщика'),('customer_signature','заказчика')] if sig.get(k)!='yes')
+                raise ValueError(f'В файле «{name}» не подтверждены подписи: {missing}. Загрузите подписанный документ.')
         return read, amount
 
     def verify_factory_spec(self, deal, read, amount):
@@ -321,9 +322,49 @@ class SalesBook:
                 'options': [{'label': 'Расчёт обновлён'}]}
         self.engine.create_tasks(deal, STAGES[deal['stage']], self.store.deal(deal['id'])[1], [step])
 
+    def close_revision_notices(self, deal_id, signed_at):
+        if not signed_at:
+            return
+        rows = self.store.db.execute(
+            "SELECT id FROM task WHERE deal_id=? AND card='П7/изменения' AND done=0 AND blocking=0 "
+            "AND julianday(at)<=julianday(?)", (deal_id, signed_at)).fetchall()
+        for (tid,) in rows:
+            self.engine.crm.update("tasks", tid, {"status": "DONE"})
+            self.store.mark_done(tid)
+            self.store.log(deal_id, "info", "Уведомление об изменении договора закрыто после подписания")
+
     def poll(self, deal):
         from engine import STAGES, BUSINESS_TZ
         today = datetime.now(BUSINESS_TZ).date().isoformat()
+        contract=self.latest(deal['id'],'contract_register')
+        if contract and contract.get('state')=='signed' and deal.get('stage') in STAGES:
+            self.close_revision_notices(deal['id'], contract.get('signedAt'))
+            from datetime import timedelta
+            from engine import add_bank_days
+            now=datetime.now(BUSINESS_TZ).date()
+            dates={'окончание договора':contract.get('expires'),
+                   'аванс':None if deal.get('customerAdvancePaid') else deal.get('customerAdvanceDue'),
+                   'остаток':deal.get('paymentDue') or deal.get('contractPaymentDue')}
+            if (dates['остаток'] or dates['аванс']) and (self.latest(deal['id'],'p7_balance') or {}).get('dates')!=dates:
+                self.add(deal['id'],'p7_balance',dict(due=dates['остаток'],dates=dict(dates)))
+            if deal.get('salesPaperOriginals'):
+                start=contract.get('signedAt') or contract['at']
+                dates['оригинал']=add_bank_days(datetime.fromisoformat(start).astimezone(BUSINESS_TZ).date(),5).isoformat()
+            sent={r['tag'] for r in self.records(deal['id'],'p7_notice')}
+            for label,raw in dates.items():
+                if not raw:continue
+                try:due=datetime.strptime(str(raw)[:10],'%d.%m.%Y' if '.' in str(raw)[:10] else '%Y-%m-%d').date()
+                except ValueError:continue
+                paper=label=='оригинал'
+                if not (due<now if paper else now<=due<=now+timedelta(days=5)):continue
+                for role in (['manager','lawyer'] if paper else ['manager']):
+                    tag=f'{label}:{due}:{role}'
+                    if tag in sent:continue
+                    title=f"Договор № {contract.get('number') or '—'} · {label} · {due:%d.%m.%Y}"
+                    step=dict(id='П7/контроль/'+tag,role=role,card='П7/контроль',blocking=False,
+                              title=title,head='Контроль договора',task=title,options=[{'label':'Ознакомился'}])
+                    self.engine.create_tasks(deal,STAGES[deal['stage']],self.store.deal(deal['id'])[1],[step])
+                    self.add(deal['id'],'p7_notice',dict(tag=tag))
         if deal.get('needCustomerAdvance'):
             late = not deal.get('customerAdvancePaid') and bool(deal.get('customerAdvanceDue')) and str(deal['customerAdvanceDue'])[:10] < today
             if bool(deal.get('salesAdvanceOverdue')) != late:
@@ -398,7 +439,7 @@ class SalesBook:
                 raise ValueError('Укажите начальника участка или выберите контакт заказчика.')
             if (values.get('salesSignMethod') == 'Внешняя ЭДО') != (values.get('salesOriginals') == 'Подписано через ЭДО'):
                 raise ValueError('Для ЭДО выберите «Подписано через ЭДО»; для бумажного договора укажите состояние оригиналов.')
-            values['salesPaperOriginals'] = values.get('salesSignMethod') == 'Бумажное подписание'
+            values['salesPaperOriginals'] = values.get('salesSignMethod') == 'Бумажное подписание' and values.get('salesOriginals') != 'Оригиналы сданы юристу'
         if key == 'П6/скидка':
             since = self.store.db.execute('SELECT at FROM task WHERE id=?', (task_id,)).fetchone()[0]
             if not any(q['status'] == 'received' and q['at'] >= since for q in self.quotes(deal_id)):
@@ -436,7 +477,7 @@ class SalesBook:
                 if not saved:
                     from engine import DOC_TYPES
                     raise ValueError('Загрузите документ: ' + DOC_TYPES.get(kind, kind) + '.')
-                for doc in saved:
+                for doc in saved[-1:]:
                     path = next((files_dir / deal_id).glob(doc['id'] + '_*'), None) if files_dir else None
                     if not path:
                         raise ValueError('Не удалось прочитать ранее загруженный файл. Выберите его заново.')
@@ -511,20 +552,44 @@ class SalesBook:
                     spec_kind = door_kind(self.read(specification[0], specification[1])['text'])
                     if spec_kind:
                         values['techDoors'] = spec_kind == 'Технические'
-        if key == 'П7/5' and option.get('save'):
-            from delivery_docs import contract_values
-            contract_docs = self.store.docs(deal_id, 'sales_contract_draft')
-            if contract_docs and files_dir:
-                path = next((files_dir / deal_id).glob(contract_docs[-1]['id'] + '_*'), None)
-                if path:
-                    found_number = contract_values(self.read(contract_docs[-1]['name'], path.read_bytes())['text']).get('customerContractNumber')
-                    entered = str(values.get('salesContractRegistry') or '').strip().removeprefix('№').strip()
-                    if found_number and found_number.casefold() != entered.casefold():
-                        raise ValueError(f'В файле номер договора {found_number}, вы ввели {entered}. Исправьте поле.')
+        if key in ('П7/1','П7/5','П7/6') and option.get('save'):
+            from p7 import evaluate,digest_rows
+            result=evaluate(self,deal,key,values,verify_files,files_dir,submitted=True)
+            if result['blocked']:
+                raise ValueError('Нельзя отправить: '+', '.join(result['blocked'])+'. Исправьте документ или согласуйте допустимый риск.')
+            if key=='П7/1':
+                previous=self.latest(deal_id,'p7_package') or {}
+                sections={role:digest_rows(result,indices) for role,indices in [('П7/2',[4,7]),('П7/3',[1,2,3]),('П7/4',[9])]}
+                retained={}
+                for h in reversed(self.records(deal_id,'p7_history')):
+                    if h['step']=='П7/1':break
+                    if h['step'] in sections and h.get('approved') and previous.get('sections',{}).get(h['step'])==sections[h['step']]:
+                        retained[h['step']]=h['actor']
+                for k,v in previous.get('retained',{}).items():
+                    if previous['sections'][k]==sections[k]:retained[k]=v
+                self.add(deal_id,'p7_package',dict(sections=sections,retained=retained,version=result['version']))
+            self.add(deal_id,'p7_checked',result)
         return values
 
     def after(self, step, option, deal, task_id, saved, files_dir=None, public_url=''):
         key, deal_id = step.get('id'), deal['id']
+        if key=='П7/1' and option.get('save'):
+            from engine import STAGES
+            pkg=self.latest(deal_id,'p7_package') or {}
+            checks=self.records(deal_id,'p7_checked')
+            prior=next((c for c in reversed(checks[:-1]) if c['step']=='П7/1'),None)
+            if prior:
+                changes=[a['title'] for a,b in zip(checks[-1]['rows'],prior['rows']) if (a['reason'],a['quotes'])!=(b['reason'],b['quotes'])]
+                for screen in pkg.get('retained',{}):
+                    role={'П7/2':'madina','П7/3':'zhenya','П7/4':'samal'}[screen]
+                    title='Договор изменён после вашего согласования — посмотрите изменения'
+                    note=dict(id='П7/изменения/'+task_id+'/'+role,role=role,card='П7/изменения',blocking=False,
+                              title=title,head='Договор · изменения',task=title,
+                              ask=', '.join(changes) or 'В вашем разделе изменений не найдено. Согласование сохранено.',
+                              docs=['sales_contract_draft','sales_spec_draft'],options=[{'label':'Ознакомился'}])
+                    self.engine.create_tasks(deal,STAGES['SALES_SIGN'],self.store.deal(deal_id)[1],[note])
+        if key.startswith('П7/'):
+            self.add(deal_id,'p7_history',dict(step=key,role=step.get('role'),label=option.get('label'),task=task_id,approved=not option.get('stage') and not option.get('reason')))
         if option.get('reason'):
             return
         if key in ('П4/2', 'П6/маржа') and not option.get('stage'):
@@ -537,8 +602,9 @@ class SalesBook:
             self.add(deal_id, 'confirmed', {'version': self.version(deal_id)['id'], 'offer': offer,
                                            'deal_name': deal.get('name'), 'factory': deal.get('factory'),
                                            'total': self.version(deal_id)['contract'], 'margin': deal.get('salesMargin')})
-        if key in ('П7/5', 'П7/6') and not option.get('stage'):
-            self.add(deal_id, 'contract_register', {'number': deal.get('salesContractRegistry'), 'deal_name': deal.get('name'),
+        if key == 'П7/6' and not option.get('stage'):
+            info=(self.latest(deal_id,'p7_checked') or {}).get('facts',{})
+            self.add(deal_id, 'contract_register', {**info,'advanceDue':deal.get('customerAdvanceDue'),'signedAt':datetime.now(timezone.utc).isoformat(),'customer':deal.get('customerCompany') or info.get('buyer'),'manager':deal.get('salesManager') or (self.latest(deal_id,'p7_checked') or {}).get('actor'),'amount':(self.version(deal_id) or {}).get('contract'),'method':deal.get('salesSignMethod'),'number': deal.get('salesContractRegistry'), 'deal_name': deal.get('name'),
                       'state': 'signed' if key == 'П7/6' else 'approved', 'originals': deal.get('salesOriginals'),
                       'documents': [d['id'] for d in saved], 'version': (self.version(deal_id) or {}).get('id')})
         if key == 'П7/6' and deal.get('needCustomerAdvance') and deal.get('customerAdvanceSum') and files_dir:
@@ -552,7 +618,7 @@ class SalesBook:
                 sheet.append(['К оплате, тенге', float(number(deal['customerAdvanceSum']))])
                 sheet.append(['Оплатить до', deal.get('customerAdvanceDue')])
                 sheet.append(['Перед отправкой', 'Проверьте банковские реквизиты и номер счёта. Они приведены в приложенном подписанном договоре.'])
-                sheet.append(['Подписанный договор', public_url + '/files/' + next((d['id'] for d in saved if d['kind'] == 'contract'), '')])
+                sheet.append(['Подписанный договор', public_url + '/files/' + next((d['id'] for d in reversed(self.store.docs(deal_id,'contract')) if d['task_id']==task_id), '')])
                 output = io.BytesIO(); workbook.save(output)
                 self.engine.save_files(deal_id, task_id, 'customer_invoice', [('Счёт на аванс — проверить реквизиты.xlsx', output.getvalue())], 'manager', files_dir, public_url)
         if key == 'П7/оригиналы' and not option.get('keep'):

@@ -53,7 +53,7 @@
   .feedback-sheet h2 { font-size: 22px; margin: 0; }
   .feedback-sheet p { margin: 0; font-size: 13px; color: var(--mut); line-height: 1.5; }
   .feedback-sheet label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; }
-  .feedback-sheet textarea, .feedback-sheet select { font: inherit; font-size: 16px; font-weight: 400; border: 1px solid var(--line); border-radius: 14px; padding: 12px; width: 100%; min-width: 0; background: #fff; color: var(--ink); }
+  .feedback-sheet textarea, .feedback-sheet select, .feedback-sheet input { font: inherit; font-size: 16px; font-weight: 400; border: 1px solid var(--line); border-radius: 14px; padding: 12px; width: 100%; min-width: 0; background: #fff; color: var(--ink); }
   .feedback-sheet textarea { resize: vertical; min-height: 100px; }
   .feedback-sheet .feedback-actions { display: flex; gap: 10px; margin-top: 4px; }
   .feedback-sheet .feedback-actions button { flex: 1; justify-content: center; }
@@ -67,9 +67,9 @@
 </style>
 <link rel="manifest" href="/entryx.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="/mobile-shell.css?v=3">
+<link rel="stylesheet" href="/mobile-shell.css?v=6">
 <script>window.entryxInitialHash=location.hash;</script>
-<script src="/mobile-shell.js?v=11" defer></script>
+<script src="/mobile-shell.js?v=13" defer></script>
 </head>
 <body>
 <entryx-app-header></entryx-app-header>
@@ -92,8 +92,71 @@
     <div class="feedback-actions"><button type="button" class="btn" id="feedback-cancel">Отмена</button><button type="submit" class="btn pri" id="feedback-send">Отправить</button></div>
   </form>
 </dialog>
+<style>
+body.today-view:not(.mobile-shell-open){--entryx-header-height:env(safe-area-inset-top,0px)}
+body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
+.td-row h1 a{color:inherit;text-decoration:none}
+.deal-add{border:none;border-radius:50%;width:44px;height:44px;display:grid;place-items:center;background:#16181d;color:white}
+.chips .deal-chip{color:#2457ed;background:#eef3ff;border:1px solid #2457ed}
+#new-deal-dialog{position:fixed;inset:auto 0 0;margin:0 auto;border-radius:24px 24px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.18);width:min(100%,500px);max-width:100%;max-height:94dvh;overflow:auto}
+.sale-submit,.sale-edit,.sale-note{text-align:center}
+#deal-upload .sale-note,.sale-row>div>.sale-note{text-align:left}
+#new-deal-form label{font-weight:400}
+#new-deal-form input[type=radio]:focus-visible+span{outline:2px solid #2457ed}
+#new-deal-form datalist{display:none}
+#new-deal-form .handle{width:40px;height:5px;border-radius:3px;background:#d5d7db;justify-self:center}
+#new-deal-form{gap:14px;grid-template-columns:minmax(0,1fr);padding:10px 20px calc(20px + env(safe-area-inset-bottom))}
+.sale-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+#new-deal-form h2{font-size:20px;font-weight:700;margin:0}
+#new-deal-form label,.sale-note{display:block;color:#5f6368;font-size:13px;min-width:0}
+#new-deal-form label{display:flex;flex-direction:column;gap:6px}
+#new-deal-form fieldset label{display:block}
+#new-deal-form .sale-row label{flex:1}
+#new-deal-form select{width:100%;box-sizing:border-box;background:white;color:#16181d;border:1px solid #dadce0;border-radius:12px;font-size:16px;height:46px;padding:0 10px;margin:0}
+#new-deal-form input:not([type=radio]){width:100%;box-sizing:border-box;display:block;background:white;color:#16181d;border:1px solid #dadce0;border-radius:12px;font-size:16px;height:46px;padding:0 14px;margin:0}
+#new-deal-form fieldset{border:none;display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;min-width:0}
+#new-deal-form legend{color:#5f6368;font-size:13px;margin-bottom:6px}
+#new-deal-form fieldset label{position:relative}
+#new-deal-form fieldset input{position:absolute;opacity:0}
+#new-deal-form fieldset span{display:flex;align-items:center;height:34px;box-sizing:border-box;border:1px solid #dadce0;border-radius:17px;padding:0 12px;font-size:14px;color:#16181d}
+#new-deal-form input:checked+span{background:#16181d;border-color:#16181d;color:white;font-weight:600}
+#new-deal-form input:focus-visible+span{outline:2px solid #2457ed}
+#new-deal-cancel,#deal-upload{color:#2457ed;background:white;border:none;font-size:15px;font-weight:500}
+#deal-upload{display:flex;align-items:center;gap:12px;padding:15px;text-align:left;background:#eaf0fd;border:1.5px dashed #b9c7ee;border-radius:14px;font-weight:600;overflow-wrap:anywhere}
+#deal-upload .sale-note{font-weight:400;font-size:12.5px;margin-top:2px}
+.sale-submit,.sale-edit{background:#2457d6;color:white;font-size:16px;font-weight:600;min-height:50px;padding:0 14px;border:none;border-radius:14px;flex:1}
+.sale-edit{flex:0 0 auto;background:white;color:#16181d;border:1px solid #d7dae1}
+.sale-submit:disabled{color:#8a8f98;background:#e6e6e2}
+.sale-card{display:grid;gap:10px;border:1px solid #dddfe5;border-radius:18px;padding:16px;overflow-wrap:anywhere;font-size:14px}
+.sale-card .sale-row b{text-align:right}
+.sale-card .sale-row{border-top:1px solid #eee;padding-top:8px}
+.sale-card mark{background:#edf2ff;color:#2457ed;padding:4px 8px;border-radius:6px}
+.sale-user{margin:10px 0 10px auto;background:#16181d;color:white;padding:12px 16px;border-radius:18px;max-width:88%;overflow-wrap:anywhere}
+.sale-preview{margin:12px 0;overflow-wrap:anywhere}
+#new-deal-error{color:#b4381b}
+</style>
+<input type="file" hidden id="deal-source" accept=".pdf,.docx,.doc,.xlsx,.xls">
+<dialog class="feedback-sheet" id="new-deal-dialog" aria-labelledby="new-deal-title">
+<form id="new-deal-form">
+<div class="handle"></div>
+<div class="sale-row"><div><h2 id="new-deal-title">Новая сделка</h2><span class="sale-note">Воронка «Продажа» · этап П1</span></div><button type="button" id="new-deal-cancel">Закрыть</button></div>
+<button type="button" id="deal-upload"><span id="sale-icon"></span><span>Загрузить ТЗ или спецификацию<span class="sale-note" id="sale-file">Ассистент сам заполнит поля ниже</span></span></button>
+<label>ЖК / объект<input name="name" required maxlength="200" placeholder="Например, ЖК Highvill" list="sale-objects" autocomplete="off"></label>
+<datalist id="sale-objects"></datalist>
+<label>Заказчик<input name="customerCompany" required maxlength="200" placeholder="Компания" list="sale-companies" autocomplete="off"></label>
+<datalist id="sale-companies"></datalist>
+<label id="deal-manager-row" hidden>Менеджер<select name="managerLogin"></select></label>
+<div class="sale-row"><label>Контакт<input name="contactName" maxlength="120" placeholder="Имя"></label><label>Телефон<input name="contactPhone" type="tel" maxlength="40" placeholder="+7"></label></div>
+<fieldset id="deal-types"><legend>Какие двери</legend></fieldset>
+<label>Количество, шт<input name="doorsCount" type="number" min="1" max="999999" placeholder="—"></label>
+<fieldset id="deal-channels"><legend>Откуда пришёл</legend></fieldset>
+<div id="sale-warning"></div><div id="new-deal-error" role="alert" hidden></div>
+<button type="submit" class="sale-submit" id="new-deal-send" disabled>Создать сделку</button>
+<small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
+</form></dialog>
 <script src="/logistics.js?v=2"></script>
-<script src="/bot.js?v=2"></script>
+<script src="/sales-intake.js?v=2"></script>
+<script src="/bot.js?v=3"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -157,6 +220,7 @@ function toast(html) {
 
 /* ---------- состояние ---------- */
 const S = {
+  tdfile: {}, tdcards: {},  // карточки «Создаю задачу»: выбранные файлы и сами карточки
   agents: [], agent: "", me: null, inbox: null, allDue: false, slots: {},
   scr: "today", pid: null, focus: null, pop: false,
   chats: {},          // ключ: "a" (ассистент) или id сделки → {conv, list, loaded}
@@ -303,7 +367,7 @@ function tabbarHTML() {
 }
 function todayHTML() {
   const now = Date.now(), me = S.me;
-  if (!me) return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1></div></div><div class="td-list"><div class="td-empty"><b>Загружаю дела…</b></div></div></div>${tabbarHTML()}`;
+  if (!me) return `<div class="body"><div class="td-head"><div class="td-row"><h1>Сегодня</h1></div></div><div class="td-list"><div class="td-empty"><b>Загружаю дела…</b></div></div></div>${tabbarHTML()}`;
   const tasks = me.tasks, errands = openErrands(), n = tasks.length + errands.length, hotN = tasks.filter(t => t.hot).length;
   const erow = e => `<button class="td-item" data-errand="${e.id}"><span class="dot"></span><span class="td-t"><span class="td-o"><span class="td-pj">${esc(ERRAND_TITLE[e.kind])} · ${esc(e.from)}</span><span class="td-u">${esc(e.due ? "до " + e.due : e.deal)}</span></span><span class="td-a">${esc(e.text)}</span></span>${ic("chev", 20)}</button>`;
   const row = t => `<button class="td-item" data-task="${t.id}"><span class="dot${t.hot ? " red" : ""}"></span><span class="td-t"><span class="td-o"><span class="td-pj"><i style="background:${t.color}"></i>${esc(t.deal)}</span><span class="td-u${t.hot ? " hot" : ""}">${esc(t.in_request && !t.hot ? "В заявке " + t.in_request : t.due)}</span></span><span class="td-a">${t.branch ? "⚠️ " : ""}${esc(t.title)}</span></span>${ic("chev", 20)}</button>`;
@@ -314,10 +378,10 @@ function todayHTML() {
   for (const p of active) if (p.turn) empty += `<span><b style="font-weight:600">${esc(p.name)}.</b> ${esc(p.turn)}</span>`;
   empty += "</div>";
   const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}${p.turn && !p.closed ? " · " + esc(p.turn.replace(/^Сейчас шаг[^:]*:\s*/, "")) : ""}</span></span>${badge(tasksOf(p.id).length)}</button>`;
-  return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1><span class="td-n">${n ? n + " " + plural(n, "дело", "дела", "дел") + (hotN ? ` · ${hotN} срочно` : "") : "дел нет"}</span></div></div>
+  return `<div class="body"><div class="td-head"><div class="td-row"><h1><a href="#home">Сегодня</a></h1>${S.agent==='manager'?'<button class="deal-add" data-sale-open aria-label="Новая сделка">'+ic("plus",22)+'</button>':''}</div></div>
   <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${errands.map(erow).join("") + tasks.map(row).join("") || empty}</div>${autoClosedHTML(me.auto_closed)}<div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
-  <div class="td-ask"><div class="chips">${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
-  <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="Спросите про любой проект" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
+  <div class="td-ask"><div class="chips">${S.agent==='manager'?'<button class="chip deal-chip" data-sale-open>＋ Сделка</button>':''}${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
+  <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="${S.agent==='manager'?'Спросите или «новая сделка…»':'Спросите про любой проект'}" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
   ${tabbarHTML()}`;
 }
 const mark = {done: ic("check", 12, 3), now: "", next: "", skip: ""};
@@ -626,6 +690,7 @@ function v5HTML(t) {
   const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
   let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
+  if (/^П7\/(?:[1-6]|риск)$/.test(t.step_id)) h += window.p7Block?.(t.id,S.agent,t.step_id)||'';
   if ((t.head||"").startsWith("Шаг 10")) h += `<a class="btn" href="/unloading?deal_id=${encodeURIComponent(t.deal_id||S.pid)}">Вся подготовка разгрузки</a>`;
   if (t.shift) h += metricInput(t, "shiftReason", "Причина переноса срока заводом");
   if (t.metric_fields?.length) h += '<div class="fld">' + t.metric_fields.map(f => metricInput(t, f.key, f.label, f.type)).join("") + '</div>';
@@ -732,8 +797,19 @@ async function answer(t, i, files) {
   S.picked[t.id] = o.label; delete S.err[t.id]; renderPhone();
   try {
     if (files) body.files = await Promise.all([...files].map(f => readB64(f).then(x => ({...x, kind: f.kind || ""}))));
-    const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-    const d = await r.json().catch(() => ({}));
+    const sendAnswer = () => fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    let r;
+    try { r = await sendAnswer(); } catch(e) { if (t.step_id !== "П7/5") throw e; }
+    if (t.step_id === "П7/5" && (!r || [502,503,504].includes(r.status))) {
+      await new Promise(resolve=>setTimeout(resolve,1200));
+      r = await sendAnswer();
+    }
+    let d = await r.json().catch(() => ({}));
+    if (r.status === 409 && d.advisory && !body.confirm_checks && confirm(d.detail + "\n\nПроверка рекомендательная. Всё равно продолжить?")) {
+      body.confirm_checks = true;  // менеджер подтвердил: идём дальше, сервер пишет в журнал, где проверка не справилась
+      r = await sendAnswer();
+      d = await r.json().catch(() => ({}));
+    }
     if (!r.ok) throw new Error(d.detail || (r.status >= 500
       ? "Не удалось завершить действие. Обновите экран и проверьте статус задачи перед повторной попыткой."
       : "Не удалось выполнить действие (" + r.status + ")."));
@@ -809,16 +885,23 @@ function clickAnswer(t, i) {
   if (!o.reason && gone.length) { S.err[t.id] = `Вы отметили позиции, которых нет: снимите отметки или нажмите «${(t.opts.find(x => x.reason) || o).label}».`; renderPhone(); return; }
   // Пункты проверки необязательные (замечание босса), кроме кнопок, которым нужны все: говорим до выбора файла.
   if (o.all && checked(t).length < t.checks.length) { S.err[t.id] = `Отметьте все пункты: без этого «${o.label}» не принять.`; renderPhone(); return; }
-  const extra = (t.attach || []).flatMap(s => { const f = (S.slots[t.id] || {})[s.kind]; return f ? [Object.assign(f, {kind: s.kind})] : []; });
+  const got = S.slots[t.id] || {};
+  const filesFor = ({kind}) => {
+    const selected = got[kind];
+    if (!selected) return [];
+    return (Array.isArray(selected) ? selected : [selected]).map(file => Object.assign(file, {kind}));
+  };
+  const extra = (t.attach || []).filter(s => !o.slots.some(slot => slot.kind === s.kind)).flatMap(filesFor);
   if (o.slots.length) {
     const readyField = t.fields.find(f => f.key === "factoryReadyDate");
     if (readyField && !isoOf(fieldVal(t, readyField))) {
       S.err[t.id] = "Укажите дату готовности по счёту завода."; renderPhone(); return;
     }
-    const got = S.slots[t.id] || {}, miss = o.slots.filter(s => !got[s.kind]);
+    const miss = o.slots.filter(s => !got[s.kind]);
     if (miss.length) { S.err[t.id] = "Выберите файл: " + miss.map(s => "«" + s.label + "»").join(", "); renderPhone(); return; }
     if (o.slots.some(s => ((S.chk[t.id] || {})[s.kind] || {}).busy)) { S.err[t.id] = "Подождите: проверяю файл."; renderPhone(); return; }
-    answer(t, i, o.slots.flatMap(s => (Array.isArray(got[s.kind]) ? got[s.kind] : [got[s.kind]]).map(f => Object.assign(f, {kind: s.kind}))).concat(extra)); return;
+    answer(t, i, [...o.slots.flatMap(filesFor), ...extra]);
+    return;
   }
   if (o.save && extra.length) { answer(t, i, extra); return; }
   if (o.upload) { docTarget = {deal: t.deal_id, task: t.id, opt: i}; const f = $("file"); f.value = ""; f.click(); return; }
@@ -925,7 +1008,7 @@ function messageHTML(m, key) {
     return `<div class="m${a}">${inner}</div>`;
 }
 function composerHTML(key, placeholder) {
-  return `<div class="comp"><form class="comp-row" data-form="${esc(key)}"><button type="button" class="ib round" data-attach="1" aria-label="Прикрепить документ">${ic("plus", 20)}</button><button type="button" class="ib round" data-voice="${esc(key)}" aria-label="Записать голосовое сообщение" title="Голосовой ввод"${S.busy ? " disabled" : ""}>${ic("mic", 20)}</button><div class="cin"><label class="sr" for="in-${esc(key)}">Сообщение</label><input id="in-${esc(key)}" data-k="${esc(key)}" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(S.draft[key] || "")}"><button class="send" aria-label="Отправить"${S.busy ? " disabled" : ""}>${ic("send", 16, 2.2)}</button></div></form></div>`;
+  return `<div class="comp"><form class="comp-row" data-form="${esc(key)}"><button type="button" class="ib round" data-attach="1" aria-label="Прикрепить документ">${key==='a' && S.agent==='manager'?salesIntake.clip:ic("plus",20)}</button><button type="button" class="ib round" data-voice="${esc(key)}" aria-label="Записать голосовое сообщение" title="Голосовой ввод"${S.busy ? " disabled" : ""}>${ic("mic", 20)}</button><div class="cin"><label class="sr" for="in-${esc(key)}">Сообщение</label><input id="in-${esc(key)}" data-k="${esc(key)}" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(S.draft[key] || "")}"><button class="send" aria-label="Отправить"${S.busy ? " disabled" : ""}>${ic("send", 16, 2.2)}</button></div></form></div>`;
 }
 /* Step feedback lives outside #screen so refreshes preserve form text and focus. */
 const feedback = {tasks: [], agent: '', drafts: {}, pending: false};
@@ -982,6 +1065,9 @@ $('step-feedback-form').addEventListener('submit', async e => {
     $('feedback-send').textContent = 'Отправить';
   }
 });
+// «создать», «/создать», «создать сделку», «новая сделка» — форма новой сделки (правка Юсупа 18.12).
+const NEW_DEAL = /^\/?(создать( сделку)?|новая сделка|create|new)[.!]?$/i;
+function openNewDeal(){salesIntake.open()}
 function pchatHTML() {
   const p = projectOf(S.pid), now = Date.now();
   const name = p ? p.name : "Сделка";
@@ -1032,7 +1118,7 @@ function pchatHTML() {
 function achatHTML() {
   const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>Ассистент</b><span>Все ваши проекты, задачи и люди</span></div><button class="ib" data-fresh="1" aria-label="Новый разговор" title="Новый разговор">${ic("plus", 22, 1.8)}</button></div>`;
   const ph = /причин/i.test(lastBot("a")) && /Отмена/.test(lastBot("a")) ? "Напишите причину — запишу в сделку" : "Спросите про любой проект";
-  return `${head}<div class="body"><div class="chat">${messagesHTML("a")}</div></div>${composerHTML("a", ph)}`;
+  return `${head}<div class="body"><div class="chat">${messagesHTML("a")}${salesIntake.html()}</div></div>${composerHTML("a", ph)}`;
 }
 // Экран перерисовывается целиком, поэтому анимируем только то, чего до перерисовки не было.
 const LIVE = ".body .m, .body .task > *, .body .doc-list > *";
@@ -1047,6 +1133,7 @@ function renderPhone() {
   if (ae && host.contains(ae) && ae.dataset && ae.dataset.k) foc = {k: ae.dataset.k, s: ae.selectionStart, e: ae.selectionEnd};
   markRead();
   const inner = S.scr === "notif" ? notifHTML() : S.scr === "grp" ? groupHTML() : S.scr === "pchat" ? pchatHTML() : S.scr === "achat" ? achatHTML() : todayHTML();
+  document.body.classList.toggle('today-view',S.scr==='today');
   host.innerHTML = inner;
   const nb = host.querySelector(".body"), sc = S.scroll[key], isChat = S.scr === "pchat" || S.scr === "achat" || S.scr === "grp";
   // Вглубь (в сделку) экран выезжает справа, назад к списку — слева.
@@ -1150,6 +1237,8 @@ const waitsReason = key => /причин/i.test(lastBot(key)) && /Отмена/.
 async function send(key, query, label, opt) {
   query = String(query || "").trim();
   if (!query || S.busy) return;
+  // «/создать» — форма новой сделки (правка Юсупа), а не вопрос модели.
+  if (!opt && NEW_DEAL.test(query)) { openNewDeal(); return; }
   if (!S.chats[key] || !S.chats[key].loaded) await loadChat(key);
   const c = S.chats[key];
   last = [key, query, label, opt];
@@ -1317,8 +1406,10 @@ document.addEventListener("click", e => {
   if (ds.errand) { go("achat"); setTimeout(() => { const el = $("er-" + ds.errand); if (el) el.scrollIntoView({block: "center"}); }, 300); return; }
   if (ds.reply) { sendErrandReply(+ds.reply); return; }
   if (ds.letter) { sendLetter(+ds.letter); return; }
+  if (ds.tdpick) { toggleTaskPerson(ds.tdpick, ds.role); return; }
+  if (ds.tdsave) { saveTask(ds.tdsave); return; }
   if (ds.more) { S.draft["open:" + ds.more] = !S.draft["open:" + ds.more]; renderPhone(); return; }
-  if (ds.fresh) { store.set(convKey("a"), ""); loadChat("a", "new"); return; }
+  if (ds.fresh) { salesIntake.reset(); store.set(convKey("a"), ""); loadChat("a", "new"); return; }
   if (ds.upload) { pickFiles(ds.deal, ds.upload); return; }
   if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
   if (ds.slot) {
@@ -1332,6 +1423,7 @@ document.addEventListener("click", e => {
   if (ds.rsnx) { delete S.draft["rsn:" + ds.rsnx]; renderPhone(); return; }
   if (ds.truck) { truckAct(ds.truck, ds.do, ds.deal); return; }
   if (ds.attach) {
+    if(S.scr==="achat" && S.agent==="manager"){ $("deal-source").click(); return; }
     if (S.scr !== "pchat") { toast("Документ прикладывается в чате сделки: откройте проект и нажмите «+»."); return; }
     const ups = uploadTask(S.pid);
     if (ups.length === 1) { const t = ups[0]; clickAnswer(t, t.opts.find(o => o.upload).i); return; }
@@ -1345,6 +1437,12 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.k; if (k) { S.draft[k] = e.target.value; if (k.startsWith('fld:')) scheduleTaskDraft(k.split(':')[1]); } });
 document.addEventListener("change", e => {
   const ck = e.target.dataset && e.target.dataset.ck;
+  if (e.target.dataset && e.target.dataset.tdfile) {
+    const f = e.target.files[0];
+    if (f && f.size > 25 * 1024 * 1024) { S.err["td" + e.target.dataset.tdfile] = "Файл больше 25 МБ"; renderPhone(); return; }
+    if (f) S.tdfile[e.target.dataset.tdfile] = f; else delete S.tdfile[e.target.dataset.tdfile];
+    renderPhone(); return;
+  }
   if (e.target.dataset && e.target.dataset.pos) { S.draft["pos:" + e.target.dataset.pos] = e.target.checked; return; }
   if (!ck) {
     const ds = e.target.dataset || {};
@@ -1401,6 +1499,8 @@ document.addEventListener("submit", e => {
   const key = f.dataset.form, inp = f.querySelector("input"), v = inp.value.trim();
   if (!v || S.busy) return;
   inp.value = ""; S.draft[key === "today" ? "today" : key] = "";
+  if (salesIntake.message(key,v)) return;
+  if (NEW_DEAL.test(v)) { openNewDeal(); return; }  // из любого поля ввода, и на главном, и в чате сделки
   if (key === "today") { go("achat"); send("a", v); return; }
   if (key === "a") { send("a", v); return; }
   // Чат сделки: вопрос агенту — с названием сделки; ответ на «напишите причину» — как есть.
@@ -1415,10 +1515,10 @@ $("screen").addEventListener("touchstart", e => {
   swipe = e.touches.length === 1 && !e.target.closest("input, textarea, .chips, .lg-grip") ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
 }, {passive: true});
 $("screen").addEventListener("touchend", e => {
-  if (!swipe || S.scr === "today") { swipe = null; return; }
+  if (!swipe) { swipe = null; return; }
   const t = e.changedTouches[0], dx = t.clientX - swipe.x, dy = Math.abs(t.clientY - swipe.y), fast = Date.now() - swipe.at < 700;
   swipe = null;
-  if (dx > 80 && dy < dx / 2 && fast) back();
+  if (dx > 80 && dy < dx / 2 && fast) { if(S.scr==="today") location.hash="home"; else back(); }
 }, {passive: true});
 
 (async function boot() {
@@ -1437,9 +1537,32 @@ $("screen").addEventListener("touchend", e => {
   if (ask) { const u = new URL(location.href); u.searchParams.delete("ask"); history.replaceState(null, "", u); if (ask === "Мои проекты") go("notif"); else go("today"); }
   else if (h === "#inbox" || h === "#notif") go("notif");
   else if (h === "#achat") { go("achat"); if(qs.get("question")){const question=qs.get("question");const u=new URL(location.href);u.searchParams.delete("question");history.replaceState(null,"",u);send("a",question);} }
-  else if (h.startsWith("#deal=")) go("pchat", h.slice(6));
+  else if (h.startsWith("#deal=")) {
+    const did=h.slice(6), step=qs.get('step');
+    const target=S.me?.tasks?.find(t=>t.id===step && t.deal_id===did);
+    if(target){S.draft['active:'+did]=target.id;S.focus=target.id;}
+    go('pchat',did);
+    if(step && !target) toast("Шаг уже закрыт или недоступен. Открыта сделка.");
+  }
   else if (h.startsWith("#group=")) go("grp", h.slice(7));
   if(h === "#home" || h.startsWith("#request")){history.replaceState(null,"",h);window.EntryxMobile?.render();}
+  async function feedbackNotices(){
+    if(document.getElementById('fixed-note'))return;
+    try{
+      const response=await fetch('/api/step-feedback/notices',{cache:'no-store'});
+      if(!response.ok)return;
+      const [n]=await response.json();
+      if(!n||document.getElementById('fixed-note'))return;
+      const box=document.createElement('aside'), button=document.createElement('button');
+      box.id='fixed-note';box.setAttribute('role','status');
+      box.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);width:min(90%,420px);background:white;color:#15243c;padding:16px;box-shadow:0 4px 24px #0003;z-index:99999;border-radius:16px';
+      box.textContent='Проблема исправлена · '+n.deal+' · '+n.step+' ';
+      button.textContent='Прочитано';
+      button.onclick=async()=>{if((await fetch('/api/step-feedback/notices/'+encodeURIComponent(n.id),{method:'DELETE'})).ok){box.remove();feedbackNotices();}};
+      box.append(button);document.body.append(box);
+    }catch{}
+  }
+  feedbackNotices();setInterval(feedbackNotices,60000);
   setInterval(() => { loadMe(); loadInbox(); }, 15000);
   // В фоне браузер почти останавливает таймер: вернулись на вкладку — сразу берём свежие задачи.
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderPhone(); loadMe(); loadInbox(); } });
@@ -1455,5 +1578,5 @@ window.addEventListener('hashchange', syncDealFromAddress);
 window.addEventListener('popstate', syncDealFromAddress);
 </script>
 <script src="/push-client.js" defer></script>
-</body>
+<script src="/p7.js"></script><script src="/file-viewer.js?v=2"></script></body>
 </html>

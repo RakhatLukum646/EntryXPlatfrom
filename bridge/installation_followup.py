@@ -17,6 +17,7 @@ from service_business import ServiceBusiness
 TZ = timezone(timedelta(hours=5))
 TEAM = 'montazh manager pto zakupka priemka rukovoditel'
 ROUTES = {
+ 'override': ('montazh foreman',2,'Опердир согласовал старт без оплаты'),
  'shortage':('montazh',5,'Бригадир нашёл расхождение при приёмке'),
  'resolve':('foreman',5,'Повторите сверку поставки'),
  'transfer':('priemka',10,'Выдайте фурнитуру и ЗИП по акту'),
@@ -107,6 +108,13 @@ class Followup:
         if op in ROUTES:
             roles,screen,msg=ROUTES[op]
             data=event['data']
+            if s.get('manual'):
+                roles,msg={
+                    'transfer':('montazh foreman','Бригада приступила к монтажу'),
+                    'daily':('foreman montazh','Акт и фотографии приняты'),
+                    'request':('priemka','Выдайте фурнитуру по акту'),
+                    'lift':(TEAM,'Монтаж завершён. ПТО готовит документы сдачи'),
+                }.get(op,(roles,msg))
             if op=='claim':msg+=' · '+data['reply']
             if op=='day':msg+=' до '+s['days'][data['day']]['due']
             if data.get('door'):msg+=' · '+data['door']
@@ -223,6 +231,12 @@ class Followup:
             lead=request.url.path.startswith('/service-')
             if lead and getattr(request.state,'service_view',{}).get('role')!='lead':
                 raise HTTPException(403)
+            if os.getenv('INSTALL_ENABLED')=='1':
+                with self.store.lock,self.db:
+                    now=datetime.now(TZ)
+                    for deal,body in self.db.execute('SELECT deal,body FROM installation_state').fetchall():
+                        state=json.loads(body)
+                        if state.get('manual'): self.deadlines(deal,state,now)
             messages=list(self.notices(request,lead=lead))
             if messages:
                 names={d['id']:d.get('name') for d in crm.list('opportunities')}

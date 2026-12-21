@@ -14,7 +14,7 @@ TITLES = ['Главная','Объекты и стадии','Условия ст
           'Рекламация заводу','Запрос фурнитуры','Комиссия','Двери подняты','Сдача ЖК',
           'АВР и гарантия','Подписание','Проверка комплекта','Гарантия · С1','Лента проекта']
 STAGES = ['Договор','Подготовка','Готов к монтажу','Ожидает старта','Монтаж идёт',
-          'Двери подняты','Сдача','Сдан']
+          'Монтаж завершён','Сдача','Сдан']
 AGENT = {'montazh':'Александр','pto':'ПТО','foreman':'Бригадир','manager':'Менеджер',
          'rukovoditel':'Опердир','zakupka':'Юлия','priemka':'Ерканат','biot':'БиОТ'}
 PRE = {'mont_contract_signed':'Подписанный договор','mont_prepay':'Предоплата за монтаж',
@@ -50,13 +50,28 @@ OPS = {
  'training':(2,'','Подтвердить учебные условия старта','ready',''),
 }
 OPS.update(EXTRA)
+OPS['override']=(2,'rukovoditel','Запустить монтаж без оплаты','comment','')
+MANUAL = {
+ 'start':(2,'montazh','Начать приёмку','ready',''),
+ 'daily':(7,'foreman','Принять промежуточный акт и фото','day number itrSign visa reasons','daily photo1 photo2'),
+ 'lift':(12,'foreman','Монтаж завершён','day number itrSign visa reasons','last'),
+ 'defect':(8,'foreman','Передать Юлии в рекламации','door day','door defect label'),
+ 'request':(10,'foreman','Запросить фурнитуру','item qty need move',''),
+ 'sign':(15,'montazh','Передать подписанный комплект','signed','three hidden avr scheme'),
+}
+if os.getenv('INSTALL_PROJECT','1')=='0':
+    MANUAL['meet']=(4,'foreman','Познакомиться с ИТР','itr','')
+def operations(s):
+    if not s.get('manual'): return OPS
+    return {k:v for k,v in {**OPS,**MANUAL}.items() if k not in ('first','accept','day','pack','supply','route','training')}
+
 FIELD = {
- 'intact':'Упаковка не повреждена','sent_invoice':'АВР и счёт переданы заказчику',
+ 'intact':'Позиции по акту и ведомости проверены','sent_invoice':'АВР и счёт переданы заказчику',
  'builder':'Заказчик','address':'Адрес объекта','product':'Изделия',
  'doors':'Список дверей ПТО, по одной в строке','hardware':'Фурнитура по ведомости, шт.',
  'crew':'Бригада','checked':'Документы проверены','advance':'Подтверждена предоплата 30%',
  'register':'СМР в реестре','ready':'Стройготовность и условия выхода подтверждены',
- 'itr':'Представитель ИТР','safety':'Инструктаж по ТБ пройден','project':'Есть проверенный проект',
+ 'itr':'Представитель ИТР','safety':'Инструктаж по ТБ пройден','project':'Проект сверен со спецификацией и подписан начальником участка или ГИПом',
  'received':'Принято дверей','fittings':'Получено фурнитуры','reason':'Объяснение расхождения',
  'accepted':'Передача по акту подтверждена','day':'Дата','number':'Дверей за смену по акту',
  'itrSign':'Есть подпись ИТР','visa':'Есть виза начальника участка','reasons':'Причины отражены',
@@ -94,13 +109,18 @@ def eligible(d):
     return d.get('stage') == os.getenv('INSTALL_START_STAGE','OPLACHENO')
 
 def allowed(op, state, admin, agents, training):
+    if op=='override': return not admin and 'rukovoditel' in agents and not state.get('started')
     if op == 'training':
         return admin and training and not state.get('started')
-    return admin or any(a in agents for a in OPS[op][1].split())
+    return admin or any(a in agents for a in operations(state)[op][1].split())
 
 def stage(s, d, kinds):
     if s.get('stage'):
         return s['stage']
+    if s.get('manual'):
+        if set(PRE)-{'gpr','install_hardware','acceptance_act'} <= kinds:
+            return 4 if eligible(d) or s.get('override') else 3
+        return 2 if 'mont_contract_signed' in kinds else 1
     if eligible(d) or s.get('training'):
         return 4
     if set(PRE)-{'install_hardware','acceptance_act'} <= kinds:
@@ -108,7 +128,7 @@ def stage(s, d, kinds):
     return 2 if 'mont_contract_signed' in kinds else 1
 
 def change(s, op, raw, d, files, today, training):
-    _, _, _, fields, attachments = OPS[op]
+    _, _, _, fields, attachments = operations(s)[op]
     x = {k:raw.get(k) for k in fields.split()}
     for k,v in x.items():
         if k in ('builder','address','product') and not v and training:
@@ -126,7 +146,7 @@ def change(s, op, raw, d, files, today, training):
     for f in files:
         docs[f['kind']] = f
     st = stage(s,d,set(docs))
-    require(st<8 or op in ('service','message'),'Объект уже сдан')
+    require(st<8 or op in ('service','message','send_claim','claim'),'Объект уже сдан')
     if s.get('stop') and op not in ('resume','message'):
         raise HTTPException(409,'Монтаж приостановлен')
     if op in ('stop','resume'):
@@ -137,6 +157,10 @@ def change(s, op, raw, d, files, today, training):
         require(training,'Только для учебной сделки')
         s['training']=True
         return x
+    if op=='override':
+        require(not eligible(d) and not s.get('started'),'Проверьте условия старта')
+        s['override']=x
+        return x
     if op=='layout':
         require(not s.get('started'),'Раскладка уже принята')
         items=[n.strip() for n in x['doors'].splitlines() if n.strip()]
@@ -146,8 +170,8 @@ def change(s, op, raw, d, files, today, training):
     if op=='start':
         require(not s.get('started') and s.get('doors'),'Проверьте раскладку ПТО')
         if not (training and s.get('training')):
-            require(eligible(d),'Не достигнута настроенная стадия поставки')
-            require(set(PRE)<=set(docs),'Нужны документы подготовки и передачи')
+            require(eligible(d) or s.get('override'),'Не достигнута настроенная стадия поставки')
+            require((set(PRE)-({'gpr'} if s.get('manual') else set()))<=set(docs),'Нужны документы подготовки и передачи')
         s['started']=True
         s['stage']=4
         return x
@@ -155,7 +179,7 @@ def change(s, op, raw, d, files, today, training):
         raise HTTPException(422,'Сначала подтвердите передачу АВР и счёта')
     if op in ('first','accept') and (s.get('brief') or s.get('shortage') or s.get('verify')):
         raise HTTPException(409,'Завершите приёмку в чате монтажа')
-    if op in ('day','lift') and s.get('transfer') and not s.get('supply'):
+    if not s.get('manual') and op in ('day','lift') and s.get('transfer') and not s.get('supply'):
         raise HTTPException(422,'Дождитесь выдачи фурнитуры и ЗИП')
     if op in ('first','accept'):
         require(st==4 and s.get('started') and bool(s.get('first'))==(op=='accept'),'Проверьте условия первого дня')
@@ -172,22 +196,46 @@ def change(s, op, raw, d, files, today, training):
     if 'day' in x:
         require(op=='schedule' or calendar_day(x['day'])<=today,'Дата ещё не наступила')
     needs=attachments.split()
+    if s.get('manual'):
+        if op=='meet' and 'project' in x: require(x['project'],'Нужен сверенный подписанный проект')
+        if op=='sign' and s['ks2']: needs.append('ks2')
+        if op=='lift': require(st==5 and x['day']==s['pending'],'Закройте предыдущие дни')
     if x.get('project'): needs.append('project')
     if x.get('move'): needs.append('transfer')
     if op=='finish': needs=FINAL+(['ks2'] if s['ks2'] else [])
     x['files']={}
     for k in needs:
-        day=x.get('day') if op in ('daily','defect','issue','supply') else None
+        day=x.get('day') if op in ('daily','defect','issue','supply','lift') else None
         door=x.get('door') or (ticket or {}).get('door')
         if op=='commission': day=ticket['day']
         match=next((f for f in reversed(files) if f['kind']=='install_'+k and f.get('synced')
                     and (not day or f['day']==day) and (not door or f['door']==door)
+                    and (not s.get('manual') or op!='sign' or f['id'] not in s['used'])
                     and (op not in ('issue','commission','transfer','defect','request','supply') or f['id'] not in s['used'])),None)
         require(match,'Нужен подтверждённый файл соответствующего типа, даты и двери · '+k)
         x['files'][k]=match['id']
         s['used'].append(match['id'])
+    if s.get('manual') and op in ('daily','lift'):
+        require(x['day']==s['pending'],'Проверьте дату акта')
+        shift=s['days'][s['pending']]
+        total=sum(a.get('number',0) for a in s['days'].values())+x['number']
+        require(total<=len(s['doors']),'Превышено количество по ведомости')
+        if op=='daily':
+            require(str(today)>=shift['due'],'Акт сдаётся на следующий рабочий день')
+            require(total<len(s['doors']),'Используйте «Монтаж завершён» для последнего дня')
+            following=shift['due']
+            s['pending']=following
+            s['days'][following]={'due':str(add_bank_days(calendar_day(following),1))}
+        else:
+            require(total==len(s['doors']),'Не совпадает итоговое количество')
+            require(any(t.get('commission') for t in s['tickets'].values()),'Нужен акт комиссии')
+            s.update(stage=6,next='submit',pending=None,due=str(add_bank_days(today,int(os.getenv('INSTALL_STEP_DAYS','5')))))
+        shift.update(act=x,number=x['number'])
+        return x
     if op in EXTRA:
         extra_change(s,op,x,st,require)
+        if s.get('manual') and op=='transfer':
+            s.update(pending=str(today),days={str(today):{'due':str(add_bank_days(today,1))}})
         return x
     if op=='first':
         s['first']=x
@@ -221,11 +269,12 @@ def change(s, op, raw, d, files, today, training):
         if op=='schedule': require(calendar_day(x['day'])>=today,'Нельзя назначить прошедшую дату')
         key=str(s['version']+1)
         s['tickets'][key]=dict(x,next={'defect':'claim','request':'route','schedule':'commission'}[op],source='Монтаж',created=str(today))
+        if s.get('manual') and op=='request': s['tickets'][key]['next']='issue'
     elif ticket:
         if op=='claim' and s.get('transfer'):
             require(ticket.get('sent') or ticket.get('claim'),'Сначала подтвердите отправку рекламации')
         if op=='commission': require(calendar_day(ticket['day'])<=today,'Дата комиссии не наступила')
-        if op=='claim': require(x['reply'] in REPLIES,'Укажите решение завода')
+        if op=='claim': require(x['reply'] in (REPLIES[1:] if s.get('manual') else REPLIES),'Укажите решение завода')
         ticket[op]=x
         ticket['next']='issue' if op=='route' else 'claim' if x.get('reply')==REPLIES[0] else ''
     elif op=='lift':
@@ -240,7 +289,7 @@ def change(s, op, raw, d, files, today, training):
     elif op=='sign':
         s['next']='finish'
     elif op=='finish':
-        require(not any(t['next'] for t in s['tickets'].values()),'Есть незакрытые задачи')
+        require(not any(t['next'] and (not s.get('manual') or t['next']!='claim') for t in s['tickets'].values()),'Есть незакрытые задачи')
         require(isinstance(x['review'],dict),'Сверьте сканы')
         for k in needs:
             r=x['review'].get(k)
@@ -269,7 +318,7 @@ def configure_flow(app, engine, crm, project, service, root):
     def read(key):
         row=db.execute('SELECT body FROM installation_state WHERE deal=?',(key,)).fetchone()
         if row: return json.loads(row[0])
-        return dict(version=0,doors=[],done=[],days={},tickets={},used=[])
+        return dict(manual=os.getenv('INSTALL_ENABLED')=='1',version=0,doors=[],done=[],days={},tickets={},used=[])
 
     from installation_followup import Followup
     monitor=Followup(store,service,root)
@@ -299,11 +348,14 @@ def configure_flow(app, engine, crm, project, service, root):
             idx=stage(s,d,kinds)
             agents=request.state.agents
             pending=actions(s,idx)
-            if not eligible(d) and not s.get('training') and not s.get('started') and 'start' in pending:
+            if s.get('manual') and not eligible(d) and not s.get('override') and not s.get('started') and agents and 'rukovoditel' in agents:
+                pending.append('override')
+            if not eligible(d) and not s.get('override') and not s.get('training') and not s.get('started') and 'start' in pending:
                 pending.remove('start')
             mine=[k for k in pending if allowed(k,s,agents is None,agents,demo(d))]
-            return dict(index=idx,crew=s.get('crew'), involved=bool(s['version'] or idx>1 or kinds.intersection(PRE) or 'mont_contract' in kinds),
-                        tasks=[dict(key=k,label=OPS[k][2],step=STEPS.get(k,'')) for k in mine],
+            if s.get('manual') and idx<4: mine=[k for k in mine if k=='override']
+            return dict(claims=[dict(door=t['door'],status='Ответ получен' if not t['next'] else 'У завода' if t.get('sent') else 'Зафиксирован') for t in s['tickets'].values() if 'defect' in t.get('files',{})],index=idx,crew=s.get('crew'), involved=bool(idx>=4) if s.get('manual') else bool(s['version'] or idx>1 or kinds.intersection(PRE) or 'mont_contract' in kinds),
+                        tasks=[dict(key=k,label=operations(s)[k][2],step='14/0' if k=='layout' and s.get('manual') else STEPS.get(k,'')) for k in mine],
                         demo=demo(d),done=len(s['done']),count=len(s['doors']),
                         due=s.get('due') if s.get('next')!='closed' else None,paused=bool(s.get('stop')))
 
@@ -315,21 +367,22 @@ def configure_flow(app, engine, crm, project, service, root):
             feed=[json.loads(r[0]) for r in db.execute('SELECT body FROM installation_log WHERE deal=? ORDER BY version DESC',(deal_id,))]
             kinds={f['kind'] for f in files(deal_id)}
         admin=request.state.agents is None
-        forms={k:v for k,v in OPS.items() if allowed(k,s,admin,agents,demo(d))}
+        forms={k:v for k,v in operations(s).items() if allowed(k,s,admin,agents,demo(d))}
         if request.state.agents==['foreman']:
             s={k:v for k,v in s.items() if k not in ('invoice','terms','bundle','service')}
             feed=[f for f in feed if f['action'] not in ('invoice','terms','finish','service')]
         pending=actions(s,stage(s,d,kinds))
-        if not eligible(d) and not s.get('training') and not s.get('started') and 'start' in pending:
+        if not eligible(d) and not s.get('override') and not s.get('training') and not s.get('started') and 'start' in pending:
             pending.remove('start')
         steps=dict(STEPS)
+        if s.get('manual'): steps['layout']='14/0'
         if len(s['days']):steps.update(day='14/11')
         if len(s['days'])>1:steps.update(daily='14/12',pack='14/12')
         return dict(sequence=pending, steps=steps, login=request.state.user,
-                    owners={k:OPS[k][1].split() for k in pending},state=s,feed=feed,notices=list(monitor.notices(request,deal_id)),
+                    owners={k:operations(s)[k][1].split() for k in pending},state=s,feed=feed,notices=list(monitor.notices(request,deal_id)),
                     delivery=monitor.result(deal_id),titles=TITLES,stages=STAGES,ops=forms,fields=FIELD,roles=AGENT,
-                    checks=CHECKS,numbers=NUM,optional=BOOL_OPT,replies=REPLIES,prep=PRE,
-                    missing=list(set(PRE)-kinds),today=str(datetime.now(TZ).date()),final=FINAL,
+                    checks=CHECKS,numbers=NUM,optional=BOOL_OPT,replies=REPLIES[1:] if s.get('manual') else REPLIES,prep=PRE,
+                    missing=list(set(PRE)-kinds-{'gpr'}),today=str(datetime.now(TZ).date()),final=FINAL,
                     foreman=request.state.agents==['foreman'],admin=admin)
 
     @app.post('/api/installation/{deal_id}/flow')
@@ -342,6 +395,7 @@ def configure_flow(app, engine, crm, project, service, root):
             with store.lock:
                 s=read(deal_id)
                 docs=files(deal_id)
+            require(op in operations(s),'Действие недоступно')
             if body.version!=s['version']:raise HTTPException(409,'Карточка обновилась. Перезагрузите страницу')
             if not allowed(op,s,request.state.agents is None,agents,demo(d)):raise HTTPException(403,'Действие другой роли')
             if s.get('demo') and not demo(d):raise HTTPException(409,'Учебная сделка переименована')
@@ -360,7 +414,7 @@ def configure_flow(app, engine, crm, project, service, root):
                         require(isinstance(v,str) and len(v)<=(400 if field=='address' else 180),'Проверьте данные договора')
                         x[field]=v.strip()
                 require(all(len(x[k])<=180 for k in ('crew','contract','factory')),'Сократите название до 180 символов')
-            if op=='finish' and service is not None:
+            if op=='finish' and (service is not None or (s.get('manual') and demo(d))):
                 from installation_warranty import warranty_object
                 try:
                     warranty_object(d,s)
@@ -372,12 +426,12 @@ def configure_flow(app, engine, crm, project, service, root):
                 crm.update('opportunities',deal_id,{'serviceHandoverDate':s['handover']})
             s['version']+=1
             entry=dict(at=now.isoformat(timespec='seconds'),actor=request.state.user,action=op,
-                       title=OPS[op][2],screen=OPS[op][0],data=x,version=s['version'])
+                       title=operations(s)[op][2],screen=OPS[op][0],data=x,version=s['version'])
             with store.lock, db:
                 db.execute('INSERT INTO installation_state VALUES (?,?) ON CONFLICT(deal) DO UPDATE SET body=excluded.body',(deal_id,json.dumps(s)))
                 db.execute('INSERT INTO installation_log VALUES (?,?,?)',(deal_id,s['version'],json.dumps(entry)))
                 monitor.event(deal_id,s,entry)
-        if op=='finish' and service is not None:
+        if op=='finish' and (service is not None or (s.get('manual') and demo(d))):
             monitor.tick([d],force=True)
         return dict(version=s['version'],stage=s.get('stage'))
 
