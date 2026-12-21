@@ -3,6 +3,7 @@
  */
 (() => {
   'use strict';
+  const SHOW_INSTALLATION_TILE = false;
   const initialHash = window.entryxInitialHash ?? location.hash;
   const q = new URLSearchParams(location.search);
   const state = {roles: [], user: {}, key: q.get('agent') || '', core: null, service: null, advances: [],
@@ -117,7 +118,8 @@
     const count = Number(!!a.core) + Number(!!a.service) + 1, wide = count < 4;
     const serviceTile = a.service ? tile('service','Сервис',serviceLead?'Все заявки, назначения, гарантии':'Выезды к жильцам, ремонт, фотоотчёты',serviceLead?(summary?summary.active+' активных':'Заявки сервиса'):(state.visits?visits.length+' выездов':'Мои выезды'),serviceLead?(summary?summary.new+' новых заявок':'Открыть заявки'):(visits.length?'План выездов на сегодня':'На сегодня выездов нет'),url('/service',a.service.key,'today'),wide && (serviceLead || !a.core)) : null;
     if (serviceTile && serviceFirst) tiles.push(serviceTile);
-    if (state.user.installation) tiles.push(tile('funnel','Монтаж','Приёмка, акты, рекламации и сдача ЖК','Объекты','Мои дела в монтаже',state.user.installation,false));
+    // Плитка «Монтаж» скрыта по просьбе; чтобы вернуть, поставьте SHOW_INSTALLATION_TILE = true.
+    if (SHOW_INSTALLATION_TILE && state.user.installation) tiles.push(tile('funnel','Монтаж','Приёмка, акты, рекламации и сдача ЖК','Объекты','Мои дела в монтаже',state.user.installation,false));
     if (a.core) tiles.push(tile('funnel','Сделки','Сделки по ЖК: спецификация, договор, отгрузка, оплата',state.core?quantity(projects.length,['сделка','сделки','сделок']):'Сделки по ЖК',state.core?`${quantity(tasks.length,['дело','дела','дел'])} сегодня${hot?' · '+hot+' срочно':''}`:'Открыть свои задачи',url('/app',a.core.key,'today'),wide && !serviceLead));
     if (serviceTile && !serviceFirst) tiles.push(serviceTile);
     const mine = visible().filter(r => !terminal(r));
