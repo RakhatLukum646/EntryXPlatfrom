@@ -56,6 +56,7 @@ class Device(BaseModel):
     token: str = Field(min_length=20, max_length=4096)
     agent: str = Field(min_length=1, max_length=80)
 
+DEVICE_COOKIE = 'entryx_push_device'
 
 
 def configure_push(app, crm, engine, db_path: Path, auth=None):
@@ -81,6 +82,12 @@ def configure_push(app, crm, engine, db_path: Path, auth=None):
             log.warning('Firebase push configuration unavailable (%s)', type(exc).__name__)
     hub = RealtimeHub()
     service = PushService(PushStore(db_path.parent / 'push.db'), EventSource(engine.store, PROCESS), sender, realtime=hub)
+    if auth is not None:
+        def advance_eligible(login, agent):
+            auth.refresh()
+            allowed = auth.agents_of(login)
+            return login in auth.users and (allowed is None or agent in allowed)
+        service.advance_eligible = advance_eligible
     engine.store.on_event_created = service.wake
     router = APIRouter()
 
@@ -145,8 +152,12 @@ def configure_push(app, crm, engine, db_path: Path, auth=None):
             raise HTTPException(422, 'Неизвестная роль')
         if service.sender is None:
             raise HTTPException(503, 'Push пока не настроены')
-        service.store.register(str(device.installation_id), device.token, device.agent)
-        return {'registered': True, 'agent': device.agent}
+        installation_id = str(device.installation_id)
+        service.store.register(installation_id, device.token, device.agent, request.state.user)
+        response = JSONResponse({'registered': True, 'agent': device.agent})
+        response.set_cookie(DEVICE_COOKIE, installation_id, max_age=31536000,
+                            httponly=True, secure=True, samesite='lax', path='/')
+        return response
 
     @router.post('/api/push/devices/remove')
     def unregister(device: Device, request: Request):

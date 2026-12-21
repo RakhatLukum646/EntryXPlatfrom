@@ -239,18 +239,26 @@ async def login_api(request: Request) -> JSONResponse:
         raise HTTPException(429, str(exc)) from exc
     if not ok:
         raise HTTPException(401, "Неверный логин или пароль")
+    canonical_login = auth.find(login)
+    previous_login = auth.user(request.cookies.get(COOKIE))
+    if previous_login and previous_login != canonical_login:
+        if device_id := request.cookies.get(DEVICE_COOKIE):
+            push_service.store.disconnect(device_id, previous_login)
     res = JSONResponse({"ok": True, "next": "/app"})
     res.delete_cookie(ROLE_COOKIE, path="/")
-    res.set_cookie(COOKIE, auth.issue(auth.find(login)), max_age=SESSION_DAYS * 86400, httponly=True,
+    res.set_cookie(COOKIE, auth.issue(canonical_login), max_age=SESSION_DAYS * 86400, httponly=True,
                    samesite="lax", secure=_secure(request), path="/")
     return res
 
 
 @app.post("/api/logout")
-def logout_api() -> JSONResponse:
+def logout_api(request: Request) -> JSONResponse:
+    if device_id := request.cookies.get(DEVICE_COOKIE):
+        push_service.store.disconnect(device_id, request.state.user)
     res = JSONResponse({"ok": True})
     res.delete_cookie(COOKIE, path="/")
     res.delete_cookie(ROLE_COOKIE, path="/")
+    res.delete_cookie(DEVICE_COOKIE, path="/")
     return res
 
 
@@ -260,11 +268,11 @@ def whoami(request: Request) -> dict:
     return {"login": login, "name": auth.users[login]["name"], 'admin':request.state.agents is None,
             'roles':auth.users[login].get('roles',[])}
 
-from push import configure_push
+from push import DEVICE_COOKIE, configure_push
 push_service = configure_push(app, crm, engine, DB_PATH, auth=auth)
 
 from advances import configure_advances
-advance_store = configure_advances(app, auth, DB_PATH.with_name('advances.db'))
+advance_store = configure_advances(app, auth, DB_PATH.with_name('advances.db'), push_service)
 
 from service import configure_service
 service_desk = configure_service(app, auth=auth, crm=crm)
@@ -583,7 +591,9 @@ def inbox_page() -> FileResponse:
 @app.get("/api/inbox")
 def inbox_api(request: Request, agent: str = "manager") -> dict:
     check_agent(request, agent)
-    return inbox(crm, engine, agent)
+    data = inbox(crm, engine, agent)
+    data['advance_notices'] = advance_store.notices(request.state.user, agent)
+    return data
 
 
 @app.get("/app", include_in_schema=False)

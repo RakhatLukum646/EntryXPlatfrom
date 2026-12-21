@@ -19,6 +19,8 @@ class PushService:
         self.stop_event = threading.Event()
         self.wake_event = threading.Event()
         self.thread = None
+        self.advances = None
+        self.advance_eligible = lambda login, agent: False
 
     def wake(self):
         self.wake_event.set()
@@ -26,6 +28,14 @@ class PushService:
     def tick(self):
         if self.sender is None and self.realtime is None:
             return
+        if self.advances is not None and self.sender is not None:
+            while not self.stop_event.is_set():
+                notices = self.advances.pending_notices()
+                if not notices:
+                    break
+                for notice in notices:
+                    self.store.queue_advance(notice, self.advance_eligible)
+                    self.advances.acknowledge_notice(notice['id'])
         while not self.stop_event.is_set():
             events = self.source.pending()
             if not events:
@@ -41,6 +51,10 @@ class PushService:
             job = self.store.claim()
             if job is None:
                 break
+            payload = json.loads(job['payload'])
+            if payload['kind'] == 'advance' and not self.advance_eligible(job['login'], job['agent']):
+                self.store.delivered(job)
+                continue
             if self.realtime and self.realtime.offer(job):
                 self.store.delivered(job)
                 log.info('Notification acknowledged via WebSocket event=%s agent=%s', job['event_key'], job['agent'])
@@ -48,7 +62,7 @@ class PushService:
             try:
                 if self.sender is None:
                     raise RuntimeError('Firebase sender unavailable')
-                self.sender.send(job['token'], json.loads(job['payload']))
+                self.sender.send(job['token'], payload)
             except ExpiredToken:
                 self.store.remove(job['device_id'], job['token'])
             except Exception as exc:

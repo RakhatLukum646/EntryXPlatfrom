@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from advances import configure_advances
+from push_store import PushStore
 
 
 class FakeAuth:
@@ -36,7 +37,7 @@ class AdvancesTest(unittest.TestCase):
                 'service': [],
             }[login]
             return await call_next(request)
-        configure_advances(app, FakeAuth(), Path(self.tmp.name) / 'advances.db')
+        self.store = configure_advances(app, FakeAuth(), Path(self.tmp.name) / 'advances.db')
         self.client = TestClient(app)
 
     def tearDown(self):
@@ -102,6 +103,49 @@ class AdvancesTest(unittest.TestCase):
     def test_service_identity_cannot_claim_finance_role(self):
         self.assertEqual(self.create('service', 'finance').status_code, 403)
         self.assertEqual(self.create('service', 'service-technician-ba64ecbe-8a12-4812-981d-6ad9811b99a7').status_code, 201)
+
+    def test_notices_follow_the_approval_and_only_the_author_gets_the_result(self):
+        devices = PushStore(Path(self.tmp.name) / 'push.db')
+        people = [('worker', 'manager'), ('other', 'manager'),
+                  ('leader', 'rukovoditel'), ('finance', 'finance')]
+        for login, role in people:
+            devices.register(login, 'token-' + login, role, login)
+
+        def notifications(login, role):
+            response = self.client.get('/api/advances/notifications', headers=self.user(login, role))
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()['items']
+
+        def deliver_to(login):
+            for notice in self.store.pending_notices():
+                devices.queue_advance(notice, lambda login, agent: (login, agent) in people)
+                devices.queue_advance(notice, lambda login, agent: (login, agent) in people)
+                self.store.acknowledge_notice(notice['id'])
+            job = devices.claim()
+            self.assertIsNotNone(job)
+            self.assertEqual(job['device_id'], login)
+            devices.delivered(job)
+            self.assertIsNone(devices.claim())
+
+        item = self.create().json()
+        self.create(request_id=item['id'])
+        self.assertEqual(len(notifications('leader', 'rukovoditel')), 1)
+        deliver_to('leader')
+        item = self.action(item, 'leader', 'rukovoditel', 'approve').json()
+        deliver_to('finance')
+        item = self.action(item, 'finance', 'finance', 'approve').json()
+        deliver_to('finance')
+        self.action(item, 'finance', 'finance', 'pay')
+        deliver_to('worker')
+        self.assertIn('Выплата отмечена', notifications('worker', 'manager')[0]['text'])
+        self.assertEqual(notifications('other', 'manager'), [])
+
+        item = self.create().json()
+        deliver_to('leader')
+        self.action(item, 'leader', 'rukovoditel', 'reject', 'Нужны документы')
+        deliver_to('worker')
+        self.assertIn('Заявка отклонена', notifications('worker', 'manager')[0]['text'])
+        self.assertEqual(notifications('other', 'manager'), [])
 
 
 if __name__ == '__main__':

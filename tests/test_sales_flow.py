@@ -40,7 +40,7 @@ class SalesFlowTests(unittest.TestCase):
         return next((self.store.task_row(t) for t in self.store.open_task_ids()
                      if (step_of(self.store.task_row(t)) or {}).get("id") == screen), None)
 
-    def finish(self, screen, fields=None, option=0, reason=None, files=True):
+    def finish(self, screen, fields=None, option=0, reason=None, files=True, file_texts=None):
         row = self.row(screen)
         self.assertIsNotNone(row, screen)
         step = step_of(row)
@@ -69,11 +69,15 @@ class SalesFlowTests(unittest.TestCase):
         upload = options_of(step)[option].get("upload") or []
         upload = [upload] if isinstance(upload, str) else upload
         total=(self.book.version('sale') or {}).get('contract','116000')
+        selected = self.book.selection('sale') if screen == 'П4/1' else None
+        factory_spec = (f"Спецификация завода {selected['factory']}. Двери {values.get('doorsCount') or self.crm.get('opportunities', 'sale').get('doorsCount') or 10} шт. "
+                        f"Итого {selected['price']}") if selected else ''
         content={'sales_tz':'Техническое задание заказчика. Двери квартирные. Количество 10 шт.',
-                 'sales_factory_spec':'Спецификация № 1. Двери 10 шт. Итого '+total,
+                 'sales_factory_spec':factory_spec,
                  'sales_offer':'Коммерческое предложение. Двери 10 шт. Итого '+total,
                  'sales_spec_draft':'Спецификация № 1. Двери 10 шт. Итого '+total,
                  'spec':'Спецификация № 1. Двери 10 шт. Итого '+total}
+        content.update(file_texts or {})
         contract='Договор поставки № 1\nПоставщик ТОО ENTRYX и Покупатель ТОО Тест. Предмет договора: поставка дверей.\nСумма договора: '+total+' тенге.\nИтого '+total
         attachments = [(kind + '.txt',content.get(kind,contract).encode('utf-8'),kind) for kind in upload] if files else []
         result = self.engine.answer(row[0], option, checks=step.get('checks',[]) if option==0 else [], fields=values, files=attachments, reason=reason,
@@ -191,6 +195,14 @@ class SalesFlowTests(unittest.TestCase):
 
     def test_customer_tz_comment_is_optional_but_apartment_render_is_required(self):
         self.finish('П1/1', fields={'techDoors': 'Квартирные'})
+        row = self.row('П2/1')
+        legacy = json.loads(row[7])
+        legacy.pop('optional_docs')
+        legacy['options'][0].pop('slot')
+        self.store.db.execute('update task set spec=? where id=?', (json.dumps(legacy), row[0]))
+        step = step_of(self.row('П2/1'))
+        self.assertIn('sales_render', step['optional_docs'])
+        self.assertTrue(options_of(step)[0]['slot'])
         with self.assertRaisesRegex(ValueError, 'рендер'):
             self.finish('П2/1')
         row = self.row('П2/1')
@@ -201,6 +213,41 @@ class SalesFlowTests(unittest.TestCase):
             files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
         self.engine.on_task_done(row[0])
         self.assertIsNotNone(self.row('П3/1'))
+        self.assertEqual({d['kind'] for d in self.store.docs('sale') if d['task_id'] == row[0]}, {'sales_tz', 'sales_render'})
+
+    def test_optional_render_for_technical_doors_is_saved_with_tz(self):
+        self.finish('П1/1', fields={'techDoors': 'Технические'})
+        row = self.row('П2/1')
+        self.engine.answer(row[0], 0, fields={
+            'salesTzSource': 'От заказчика', 'doorsCount': '10', 'salesRequestedProductionDays': '10'},
+            files=[('tz.txt', 'Техническое задание заказчика'.encode(), 'sales_tz'),
+                   ('render.png', b'fixture', 'sales_render')],
+            files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
+        self.assertEqual({d['kind'] for d in self.store.docs('sale') if d['task_id'] == row[0]}, {'sales_tz', 'sales_render'})
+
+    def test_factory_spec_must_match_selected_factory_and_quote_amount(self):
+        self.to_compare()
+        with self.assertRaisesRegex(ValueError, 'Метпром.*выбран Завод А'):
+            self.finish('П4/1', file_texts={'sales_factory_spec':
+                'Спецификация завода Метпром. Двери 10 шт. Итого 96000'})
+        with self.assertRaisesRegex(ValueError, 'Сумма спецификации.*выбранный просчёт'):
+            self.finish('П4/1', file_texts={'sales_factory_spec':
+                'Спецификация завода Завод А. Двери 10 шт. Итого 96000'})
+        with self.assertRaisesRegex(ValueError, 'В спецификации 9 шт'):
+            self.finish('П4/1', file_texts={'sales_factory_spec':
+                'Спецификация завода Завод А. Двери 9 шт. Итого 100000'})
+        self.assertIsNotNone(self.row('П4/1'))
+        self.assertIsNone(self.row('П5/1'))
+
+    def test_factory_spec_currency_must_match_quote(self):
+        self.to_compare()
+        quote = self.book.quotes('sale')[0]
+        revised = self.book.add('sale', 'quote', {**{k: v for k, v in quote.items() if k not in ('id', 'actor', 'at')},
+            'currency': 'USD'})
+        self.book.add('sale', 'selection', {'quote_id': revised['quote_id'], 'quote_revision': revised['id']})
+        with self.assertRaisesRegex(ValueError, 'валюта KZT.*USD'):
+            self.book.verify_factory_spec(self.crm.get('opportunities', 'sale'),
+                {'text': 'Спецификация завода Завод А. Двери 10 шт. Итого 100000 тенге', 'summary': {}}, '100000')
 
     def test_own_tz_requires_requirements(self):
         self.finish('П1/1')
@@ -248,6 +295,23 @@ class SalesFlowTests(unittest.TestCase):
             self.finish(key)
         with self.assertRaisesRegex(ValueError, 'В файле номер договора 1'):
             self.finish('П7/5', fields={'salesContractRegistry': 'Т-99/2026'})
+
+    def test_open_offer_task_removes_old_checkbox_and_still_checks_total(self):
+        self.to_compare()
+        self.finish('П4/1')
+        row = self.row('П5/1')
+        legacy = json.loads(row[7])
+        old_check = 'Сумму КП сверил с последней калькуляцией'
+        legacy['checks'] = [old_check]
+        self.store.db.execute('update task set spec=? where id=?', (json.dumps(legacy), row[0]))
+        self.assertEqual(step_of(self.row('П5/1'))['checks'], [])
+        with self.assertRaisesRegex(ValueError, 'Не нашёл итог КП'):
+            self.engine.answer(row[0], 0, checks=[old_check],
+                fields={'salesOfferDate': date.today().isoformat()},
+                files=[('offer.txt', 'Коммерческое предложение без итоговой суммы'.encode(), 'sales_offer')],
+                files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
+        self.finish('П5/1')
+        self.assertIsNotNone(self.row('П6/1'))
 
     def test_contact_keeps_task_and_reschedules_both_crm_and_store(self):
         self.to_sign()

@@ -46,6 +46,11 @@ class AdvanceStore:
                     name TEXT NOT NULL, content_type TEXT NOT NULL, size INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS advance_author ON advance(author);
                 CREATE INDEX IF NOT EXISTS advance_decision_request ON advance_decision(advance_id);
+                CREATE TABLE IF NOT EXISTS advance_notice (
+                    id INTEGER PRIMARY KEY, request_id TEXT NOT NULL REFERENCES advance(id),
+                    role TEXT NOT NULL DEFAULT '', login TEXT NOT NULL DEFAULT '',
+                    text TEXT NOT NULL, at TEXT NOT NULL, queued INTEGER NOT NULL DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS advance_notice_pending ON advance_notice(queued,id);
             ''')
 
     @contextmanager
@@ -58,6 +63,27 @@ class AdvanceStore:
                 yield db
         finally:
             db.close()
+
+    def notices(self, login, role):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                '''SELECT request_id,text,at FROM advance_notice
+                   WHERE (login<>'' AND login=?) OR (role<>'' AND role=?)
+                   ORDER BY id DESC LIMIT 50''', (login, role))]
+
+    def pending_notices(self):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                'SELECT * FROM advance_notice WHERE queued=0 ORDER BY id LIMIT 100')]
+
+    def acknowledge_notice(self, notice_id):
+        with self.connect() as db:
+            db.execute('UPDATE advance_notice SET queued=1 WHERE id=?', (notice_id,))
+
+    @staticmethod
+    def add_notice(db, request_id, number, text, at, *, role='', login=''):
+        db.execute('INSERT INTO advance_notice(request_id,role,login,text,at) VALUES(?,?,?,?,?)',
+                   (request_id, role, login, f'Аванс № З-{number:04d}. {text}', at))
 
     @staticmethod
     def allowed(row, login, role, admin):
@@ -87,9 +113,11 @@ class AdvanceStore:
             'decisions': decisions, 'files': files}
 
 
-def configure_advances(app, auth, path: Path):
+def configure_advances(app, auth, path: Path, push=None):
     store = AdvanceStore(path)
     router = APIRouter(prefix='/api/advances')
+    if push is not None:
+        push.advances = store
 
     def identity(request: Request):
         login = request.state.user
@@ -116,6 +144,11 @@ def configure_advances(app, auth, path: Path):
                 FROM advance a ORDER BY a.number DESC''').fetchall()
             return {'items': [store.serialize(db, row) for row in rows
                 if store.allowed(row, login, role, admin)]}
+
+    @router.get('/notifications')
+    def notifications(request: Request):
+        login, role, _ = identity(request)
+        return {'items': store.notices(login, role)}
 
     @router.get('/{request_id}')
     def get_advance(request_id: UUID, request: Request):
@@ -176,7 +209,11 @@ def configure_advances(app, auth, path: Path):
                     int(cents), purpose, due, now))
                 db.executemany('''INSERT INTO advance_file(id,advance_id,name,content_type,size)
                     VALUES(?,?,?,?,?)''', [(fid, str(id), name, kind, size) for fid,name,kind,size in names])
+                store.add_notice(db, str(id), number, 'Требуется согласование руководителя.', now,
+                                 role=APPROVERS[0])
                 db.commit()
+                if push is not None:
+                    push.wake()
                 result = store.serialize(db, store.get(db, str(id), login, role, admin))
             saved.clear()
             return result
@@ -213,11 +250,19 @@ def configure_advances(app, auth, path: Path):
                     raise HTTPException(422, 'Недопустимое действие или нет причины отказа')
             db.execute('''UPDATE advance SET status=?,step=?,reason=?,version=version+1 WHERE id=?''',
                        (status, next_step, reason, str(request_id)))
+            at = datetime.now(timezone.utc).isoformat()
             db.execute('''INSERT INTO advance_decision(advance_id,step,actor,actor_name,action,comment,at)
                 VALUES(?,?,?,?,?,?,?)''', (str(request_id), step, login,
-                auth.users[login].get('name') or login, action, comment,
-                datetime.now(timezone.utc).isoformat()))
+                auth.users[login].get('name') or login, action, comment, at))
+            if action == 'approve':
+                text = 'Требуется согласование финдиректора.' if next_step == 1 else 'Аванс согласован. Отметьте выплату.'
+                store.add_notice(db, row['id'], row['number'], text, at, role=APPROVERS[next_step])
+            elif action in ('reject', 'pay'):
+                text = 'Заявка отклонена. Причина указана в карточке.' if action == 'reject' else 'Выплата отмечена.'
+                store.add_notice(db, row['id'], row['number'], text, at, login=row['author'])
             db.commit()
+            if push is not None and action != 'withdraw':
+                push.wake()
             return store.serialize(db, store.get(db, str(request_id), login, role, admin))
 
     @router.get('/{request_id}/files/{file_id}')

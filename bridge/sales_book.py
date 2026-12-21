@@ -182,6 +182,54 @@ class SalesBook:
                 raise ValueError('Подписи обеих сторон не подтверждены. Загрузите подписанный документ.')
         return read, amount
 
+    def verify_factory_spec(self, deal, read, amount):
+        """Tie the factory specification to the selected quote before P4 advances."""
+        quote = self.selection(deal['id'])
+        if not quote or quote.get('status') != 'received':
+            raise ValueError('Сначала выберите полученный просчёт завода.')
+        text = read['text']
+        selected = quote['factory'].strip()
+        known = {q['factory'].strip() for q in self.quotes(deal['id']) if q.get('factory')}
+        named = {name for name in known if re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', text, re.I)}
+        explicit = re.search(r'(?im)^\s*(?:завод(?:-изготовитель)?|изготовитель|поставщик)\s*[:—-]?\s*([^\n,;]{2,100})', text)
+        if not explicit:
+            explicit = re.search(r'(?im)^\s*спецификаци\w*\s+завода\s+([^\n.,;]{2,100})', text)
+        if named - {selected}:
+            other = sorted(named - {selected})[0]
+            raise ValueError(f'Спецификация завода {other}, а выбран {selected}. Загрузите спецификацию выбранного завода.')
+        if explicit and selected.casefold() not in explicit.group(1).casefold():
+            other = explicit.group(1).strip(' .«»"')
+            raise ValueError(f'Спецификация завода {other}, а выбран {selected}. Загрузите спецификацию выбранного завода.')
+        if selected not in named and not explicit:
+            raise ValueError(f'В спецификации не найден завод {selected}. Загрузите файл с названием выбранного завода.')
+        if amount is None:
+            raise ValueError('Не удалось прочитать сумму спецификации завода. Проверьте файл и загрузите его снова.')
+        expected = quote.get('price')
+        if expected is None:
+            raise ValueError('В выбранном просчёте не найдена сумма. Обновите просчёт завода.')
+        total_line = next((line for line in reversed(text.splitlines()) if re.search(r'итого|всего|сумма', line, re.I)), '')
+        currency = next((code for code, pattern in (
+            ('USD', r'\bUSD\b|доллар|\$'), ('EUR', r'\bEUR\b|евро|€'),
+            ('RUB', r'\bRUB\b|рубл|₽'), ('CNY', r'\bCNY\b|юан|¥'),
+            ('KZT', r'\bKZT\b|тенге|₸|\bтг\b')) if re.search(pattern, total_line, re.I)), None)
+        quote_currency = quote.get('currency')
+        if quote_currency and (currency and currency != quote_currency or not currency and quote_currency != 'KZT'):
+            raise ValueError(f'В спецификации валюта {currency or "не указана"}, в выбранном просчёте {quote_currency}. Исправьте расхождение.')
+        if abs(D(str(amount)) - D(str(expected))) > D('.02'):
+            shown = lambda value: kzt(value) if quote_currency in (None, 'KZT') else f'{money(D(str(value)))} {quote_currency}'
+            raise ValueError(f'Сумма спецификации {shown(amount)} ≠ выбранный просчёт {shown(expected)} ({selected}).')
+        summary = read.get('summary') or {}
+        items = summary.get('items') or []
+        quantities = [D(str(item['qty'])) for item in items if item.get('qty') is not None]
+        if not quantities:
+            quantities = [D(x.replace(' ', '')) for x in re.findall(r'(?<!\d)(\d[\d ]*)\s*шт\.?\b', text, re.I)]
+        quantity = sum(quantities) if len(quantities) == 1 or items else None
+        expected_quantity = sum(D(str(p['quantity'])) for p in quote.get('positions') or [] if p.get('quantity'))
+        if not expected_quantity and deal.get('doorsCount'):
+            expected_quantity = D(str(deal['doorsCount']))
+        if quantity is not None and expected_quantity and quantity != expected_quantity:
+            raise ValueError(f'В спецификации {quantity} шт., в выбранном просчёте {expected_quantity} шт. Исправьте расхождение.')
+
     def quotes(self, deal_id):
         latest = {}
         for r in self.records(deal_id, 'quote'):
@@ -401,15 +449,17 @@ class SalesBook:
                     version = self.version(deal_id)
                     expected = version['contract'] if version else None
                 read, amount = self.verify(kind, name, data, deal, expected)
+                if key == 'П4/1' and kind == 'sales_factory_spec':
+                    self.verify_factory_spec(deal, read, amount)
                 if key == 'П5/1' and kind == 'sales_offer':
                     from doc_table import meta
                     found_date = (read.get('summary') or {}).get('date') or meta(read['text']).get('date')
                     if found_date and datetime.strptime(found_date, '%d.%m.%Y').date().isoformat() != values.get('salesOfferDate'):
                         raise ValueError(f"В файле дата КП {found_date}, в поле {values.get('salesOfferDate')}. Исправьте дату.")
                     version = self.version(deal_id)
-                    if amount is None and 'Сумму КП сверил с последней калькуляцией' not in checks:
+                    if amount is None:
                         raise ValueError(f"Не нашёл итог КП в файле. Последний расчёт: {kzt(version['contract'])}. "
-                                         'Проверьте файл и отметьте сверку суммы.')
+                                         'Укажите итог в документе и загрузите его снова.')
                     if amount is not None and abs(D(str(amount)) - D(str(version['contract']))) > D('.02'):
                         raise ValueError(f"В КП вижу {kzt(amount)}, в последнем расчёте {kzt(version['contract'])}. Исправьте сумму.")
                 if key == 'П7/1' and kind in ('sales_contract_draft', 'sales_spec_draft'):

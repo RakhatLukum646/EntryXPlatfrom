@@ -1,5 +1,6 @@
 import base64
 import copy
+import json
 import sys
 import threading
 import unittest
@@ -82,6 +83,11 @@ class SalesWorkspaceTests(unittest.TestCase):
         selected = self.ready()
         self.flow.finish('П4/1'); self.flow.finish('П5/1')
         self.flow.finish('П6/1', option=3, reason='Запросить скидку')
+        discount = self.flow.row('П6/скидка')
+        legacy = json.loads(discount[7])
+        legacy.pop('sales_workspace')
+        self.flow.store.db.execute('update task set spec=? where id=?',
+                                   (json.dumps(legacy), discount[0]))
         update = self.client.post(self.url('/quotes', 'П6/скидка', 'zakupka'), json={
             'quote_id': selected['quote_id'], 'revision': selected['id'], 'factory': 'Завод А',
             'lead_days': 30, 'terms': 'Без аванса', 'status': 'received', 'name': 'updated.txt',

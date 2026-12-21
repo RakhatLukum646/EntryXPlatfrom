@@ -38,6 +38,8 @@ class PushStore:
                     PRIMARY KEY(device_id,event_key));
             ''')
             columns = {r[1] for r in db.execute('PRAGMA table_info(push_device)')}
+            if 'login' not in columns:
+                db.execute("ALTER TABLE push_device ADD COLUMN login TEXT NOT NULL DEFAULT ''")
             if 'subscribed_at' not in columns:
                 db.execute('ALTER TABLE push_device ADD COLUMN subscribed_at REAL NOT NULL DEFAULT 0')
                 db.execute('UPDATE push_device SET subscribed_at=?', (time.time(),))
@@ -53,18 +55,46 @@ class PushStore:
         finally:
             db.close()
 
-    def register(self, device_id: str, token: str, agent: str):
+    def register(self, device_id: str, token: str, agent: str, login: str = ''):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('DELETE FROM push_device WHERE token=? AND id<>?', (token, device_id))
-            previous = db.execute('SELECT agent FROM push_device WHERE id=?', (device_id,)).fetchone()
-            if previous and previous['agent'] != agent:
+            previous = db.execute('SELECT agent,login FROM push_device WHERE id=?', (device_id,)).fetchone()
+            if previous and (previous['agent'], previous['login']) != (agent, login):
                 db.execute('DELETE FROM push_seen WHERE device_id=?', (device_id,))
                 db.execute('DELETE FROM push_job WHERE device_id=?', (device_id,))
                 db.execute('UPDATE push_device SET baseline=0,subscribed_at=? WHERE id=?', (time.time(), device_id))
-            db.execute('''INSERT INTO push_device(id,token,agent,last_seen,subscribed_at) VALUES(?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET token=excluded.token,agent=excluded.agent,last_seen=excluded.last_seen''',
-                (device_id, token, agent, time.time(), time.time()))
+            db.execute('''INSERT INTO push_device(id,token,agent,login,last_seen,subscribed_at) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET token=excluded.token,agent=excluded.agent,
+                login=excluded.login,last_seen=excluded.last_seen''',
+                (device_id, token, agent, login, time.time(), time.time()))
+
+    def disconnect(self, device_id: str, login: str):
+        with self.db() as db:
+            db.execute('DELETE FROM push_device WHERE id=? AND login=?', (device_id, login))
+
+    def queue_advance(self, notice, eligible):
+        from datetime import datetime
+        created = datetime.fromisoformat(notice['at']).timestamp()
+        key = hashlib.sha256(f"advance:{notice['id']}".encode()).hexdigest()
+        now = time.time()
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            devices = db.execute(
+                '''SELECT id,agent,login FROM push_device WHERE login<>'' AND subscribed_at<=?
+                   AND ((?<>'' AND login=?) OR (?<>'' AND agent=?))''',
+                (created + .001, notice['login'], notice['login'], notice['role'], notice['role'])).fetchall()
+            for device in devices:
+                if not eligible(device['login'], device['agent']):
+                    continue
+                if not db.execute('INSERT OR IGNORE INTO push_seen VALUES(?,?,?)',
+                                  (device['id'], key, now)).rowcount:
+                    continue
+                payload = {'agent': device['agent'], 'kind': 'advance', 'deal_id': '',
+                           'notification_id': key, 'title': 'EntryX: заявка на аванс',
+                           'body': notice['text']}
+                db.execute('INSERT INTO push_job(device_id,event_key,agent,payload,available_at) VALUES(?,?,?,?,?)',
+                           (device['id'], key, device['agent'], json.dumps(payload), now))
 
     def remove(self, device_id: str, token: str):
         with self.db() as db:
@@ -119,7 +149,7 @@ class PushStore:
         now = time.time()
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('''SELECT j.*,d.token FROM push_job j JOIN push_device d ON d.id=j.device_id
+            row = db.execute('''SELECT j.*,d.token,d.login FROM push_job j JOIN push_device d ON d.id=j.device_id
                 WHERE j.agent=d.agent AND j.available_at<=? AND j.lease_until<=? AND j.attempts<5
                 ORDER BY j.available_at LIMIT 1''', (now, now)).fetchone()
             if not row:

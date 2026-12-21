@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application' version '8.13.0'
+}
+
+android {
+    namespace 'kz.entryx.mobile'
+    compileSdk 36
+    sourceSets.main.assets.srcDirs = []
+
+    defaultConfig {
+        applicationId 'kz.entryx.mobile'
+        minSdk 24
+        targetSdk 36
+        versionCode 3
+        versionName '0.2.0'
+    }
+
+    def uploadKey = providers.environmentVariable('ENTRYX_UPLOAD_KEYSTORE').orNull
+    if (uploadKey) {
+        signingConfigs {
+            release {
+                storeFile file(uploadKey)
+                storePassword providers.environmentVariable('ENTRYX_UPLOAD_STORE_PASSWORD').get()
+                keyAlias providers.environmentVariable('ENTRYX_UPLOAD_KEY_ALIAS').get()
+                keyPassword providers.environmentVariable('ENTRYX_UPLOAD_KEY_PASSWORD').get()
+            }
+        }
+        buildTypes.release.signingConfig = signingConfigs.release
+    }
+}

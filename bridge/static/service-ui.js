@@ -56,9 +56,21 @@ async function loadServiceNotifications(append=false){
   const g=++generation;current=null;main.setAttribute('aria-busy','true');message.textContent='';
   if(!append)content.innerHTML='<div class="service-empty">Загружаю уведомления…</div>';
   try{
-    const data=await api('notifications?offset='+(append?serviceNotifications.length:0));if(g!==generation)return;
+    const [data, advanceNotices] = await Promise.all([
+      api('notifications?offset='+(append?serviceNotifications.length:0)),
+      fetch('/api/advances/notifications', {headers:{'X-Entryx-Agent':serviceAgent}})
+        .then(response => response.ok ? response.json() : {items: []})
+        .then(result => result.items).catch(() => [])
+    ]);
+    if(g!==generation)return;
     serviceNotifications=append?[...serviceNotifications,...data.items]:data.items;
     content.innerHTML=`<button class="service-button service-back" data-back>← Сегодня</button><h1 style="margin-top:18px">Уведомления</h1><p class="service-sub">Изменения по ${serviceIdentity.role==='technician'?'вашим выездам':'заявкам сервиса'}</p><div class="service-list service-notifications">${serviceNotifications.map(n=>`<button class="service-card" data-request="${esc(n.request_id)}"><small>${esc(serviceWorkflowUI.when(n.at))}</small><p>${esc(n.body)}</p><span class="service-card-open">Открыть заявку →</span></button>`).join('')||'<div class="service-empty"><b>Пока нет уведомлений</b>Здесь появятся назначения и изменения заявок.</div>'}</div>${data.has_more?'<button class="service-button service-more" data-more-notifications>Показать ещё</button>':''}`;
+    if (advanceNotices.length) {
+      content.querySelector('.service-notifications').insertAdjacentHTML('beforebegin',
+        '<section class="service-list"><h2>Заявки на аванс</h2>' + advanceNotices.map(n =>
+          `<a class="service-card" href="#request/${encodeURIComponent(n.request_id)}"><small>${esc(serviceWorkflowUI.when(n.at))}</small><p>${esc(n.text)}</p><span class="service-card-open">Открыть заявку →</span></a>`
+        ).join('') + '</section>');
+    }
     return true;
   }catch(e){if(g===generation){message.textContent=e.message;content.innerHTML='<button class="service-button" data-retry>Повторить</button>';}return false;}
   finally{if(g===generation)main.setAttribute('aria-busy','false');}

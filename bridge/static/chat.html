@@ -361,6 +361,12 @@ function notifHTML() {
   const live = byNews(projects.filter(p => !p.closed)), arch = byNews(projects.filter(p => p.closed));
   let h = `<div class="body"><h1 class="big-t">Уведомления</h1>
   <button class="as-row" data-go="achat"><span class="as-ic">${ic("spark", 22, 2)}</span><span class="pr-t"><b>Ассистент</b><span>${esc(prev || "Спросите про любой проект")}</span></span>${badge(unreadA())}</button>`;
+  const advances = S.inbox?.advance_notices || [];
+  if (advances.length) {
+    h += '<div class="cap">Заявки на аванс</div><div class="td-list">' + advances.map(n =>
+      `<a class="td-item" href="#request/${encodeURIComponent(n.request_id)}"><span class="td-t"><span class="td-a">${esc(n.text)}</span><span class="td-o">${esc(listTime(n.at, now))}</span></span>${ic("chev", 20)}</a>`
+    ).join("") + '</div>';
+  }
   const due = dueHTML(now);
   h += due + (due && live.length ? '<div class="cap">Проекты</div>' : "") + live.map(grow).join("");
   if (arch.length) h += `<div class="cap">Архив · ${arch.length}</div>` + arch.map(grow).join("");
@@ -639,7 +645,7 @@ function v5HTML(t) {
   if (t.sales_offers?.length) h += `<div class="fcard"><b>История КП</b>${t.sales_offers.map(o => `<div><span>Версия ${esc(o.version || '—')} · ${esc(new Date(o.at).toLocaleString('ru-RU'))} · ${esc(o.amount)} ₸</span>${o.docs.length ? o.docs.map(docLink).join('') : '<span>Файл не найден</span>'}</div>`).join('')}</div>`;
   if (t.sales_approvals?.length) h += `<div class="fcard"><b>История согласования</b>${t.sales_approvals.map(a => `<div><span>${esc(a.step)} · ${esc(a.person)} · ${esc(new Date(a.at).toLocaleString('ru-RU'))}</span><b>${esc(a.decision)}</b></div>`).join('')}</div>`;
   if (t.truck) h += truckHTML(t, wait);
-  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Калькулятор','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор',
+  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Калькулятор','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор','П6/скидка':'Просчёты заводов',
     'П7/1':'Расчёт сделки','П7/2':'Расчёт сделки','П7/3':'Расчёт сделки','П7/4':'Расчёт сделки','П7/5':'Расчёт сделки'}[t.step_id];
   if (t.sales_workspace && salesLink) h += `<div class="btns"><a class="btn" data-sales-workspace="${esc(t.id)}" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">${salesLink}</a></div>`;
   if (t.positions) h += posHTML(t, wait);
@@ -803,6 +809,7 @@ function clickAnswer(t, i) {
   if (!o.reason && gone.length) { S.err[t.id] = `Вы отметили позиции, которых нет: снимите отметки или нажмите «${(t.opts.find(x => x.reason) || o).label}».`; renderPhone(); return; }
   // Пункты проверки необязательные (замечание босса), кроме кнопок, которым нужны все: говорим до выбора файла.
   if (o.all && checked(t).length < t.checks.length) { S.err[t.id] = `Отметьте все пункты: без этого «${o.label}» не принять.`; renderPhone(); return; }
+  const extra = (t.attach || []).flatMap(s => { const f = (S.slots[t.id] || {})[s.kind]; return f ? [Object.assign(f, {kind: s.kind})] : []; });
   if (o.slots.length) {
     const readyField = t.fields.find(f => f.key === "factoryReadyDate");
     if (readyField && !isoOf(fieldVal(t, readyField))) {
@@ -811,9 +818,8 @@ function clickAnswer(t, i) {
     const got = S.slots[t.id] || {}, miss = o.slots.filter(s => !got[s.kind]);
     if (miss.length) { S.err[t.id] = "Выберите файл: " + miss.map(s => "«" + s.label + "»").join(", "); renderPhone(); return; }
     if (o.slots.some(s => ((S.chk[t.id] || {})[s.kind] || {}).busy)) { S.err[t.id] = "Подождите: проверяю файл."; renderPhone(); return; }
-    answer(t, i, o.slots.flatMap(s => (Array.isArray(got[s.kind]) ? got[s.kind] : [got[s.kind]]).map(f => Object.assign(f, {kind: s.kind})))); return;
+    answer(t, i, o.slots.flatMap(s => (Array.isArray(got[s.kind]) ? got[s.kind] : [got[s.kind]]).map(f => Object.assign(f, {kind: s.kind}))).concat(extra)); return;
   }
-  const extra = (t.attach || []).flatMap(s => { const f = (S.slots[t.id] || {})[s.kind]; return f ? [Object.assign(f, {kind: s.kind})] : []; });
   if (o.save && extra.length) { answer(t, i, extra); return; }
   if (o.upload) { docTarget = {deal: t.deal_id, task: t.id, opt: i}; const f = $("file"); f.value = ""; f.click(); return; }
   answer(t, i);
@@ -1100,7 +1106,8 @@ async function loadInbox() {
     if (!r.ok) return;
     const d = await r.json();
     if (agent !== S.agent) return; // пока грузили, переключили роль
-    const changed = JSON.stringify(d.items) !== JSON.stringify(S.inbox && S.inbox.items);
+    const changed = JSON.stringify(d.items) !== JSON.stringify(S.inbox?.items)
+      || JSON.stringify(d.advance_notices) !== JSON.stringify(S.inbox?.advance_notices);
     S.inbox = d;
     if (changed && S.scr === "notif") renderPhone();
   } catch (e) { /* мост недоступен — покажем, что есть */ }
@@ -1439,6 +1446,13 @@ $("screen").addEventListener("touchend", e => {
   window.addEventListener("focus", () => { loadMe(); loadInbox(); });
 })();
 window.addEventListener("storage", event => { if (event.key === readKey()) renderPhone(); });
+function syncDealFromAddress() {
+  if (!S.agent || !location.hash.startsWith('#deal=')) return;
+  const id = decodeURIComponent(location.hash.slice(6));
+  if (id && (S.scr !== 'pchat' || S.pid !== id)) go('pchat', id);
+}
+window.addEventListener('hashchange', syncDealFromAddress);
+window.addEventListener('popstate', syncDealFromAddress);
 </script>
 <script src="/push-client.js" defer></script>
 </body>

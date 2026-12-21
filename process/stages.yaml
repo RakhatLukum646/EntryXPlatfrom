@@ -498,8 +498,6 @@ stages:
         - key: salesOfferDate
           label: Дата КП
           type: date
-        checks:
-        - Сумму КП сверил с последней калькуляцией
         options:
         - label: КП отправлено заказчику
           save: true

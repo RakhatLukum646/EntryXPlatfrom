@@ -663,7 +663,22 @@ def step_of(row: tuple) -> dict | None:
     if spec:
         step = json.loads(spec)
         # У уже открытых задач сохранена прежняя версия формы.
-        if step.get("id") == "1/6":
+        step_id = step.get("id")
+        if step_id == "П2/1":
+            optional = step.get("optional_docs") or []
+            if "sales_render" not in optional:
+                step["optional_docs"] = [*optional, "sales_render"]
+            for option in step.get("options") or []:
+                if upload_kinds(option) == ["sales_tz"]:
+                    option["slot"] = True
+        elif step_id == "П5/1":
+            step["checks"] = [
+                check for check in step.get("checks") or []
+                if check != "Сумму КП сверил с последней калькуляцией"
+            ]
+        elif step_id == "П6/скидка" and role == "yulia":
+            step["sales_workspace"] = True
+        elif step_id == "1/6":
             fields = step.get("fields", [])
             if fields and not any(f["key"] == "invoiceNumber" for f in fields):
                 fields.insert(1, {"key": "invoiceNumber", "label": "Номер счёта", "required": False})
