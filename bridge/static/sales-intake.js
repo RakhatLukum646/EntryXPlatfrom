@@ -15,6 +15,13 @@ const salesIntake = (() => {
   }
   choices('deal-types','doorType',types);
   choices('deal-channels','channel',channels);
+  // Админ заводит сделку за менеджера: список приходит только ему, у менеджера поле остаётся скрытым.
+  fetch('/api/sales/managers').then(r=>r.ok?r.json():[]).then(list=>{
+    if(!list.length)return;
+    const row=el('deal-manager-row'),pick=row.querySelector('select');
+    pick.innerHTML='<option value="">Выберите менеджера</option>'+list.map(m=>'<option value="'+esc(m.login)+'">'+esc(m.name)+'</option>').join('');
+    pick.required=true;row.hidden=false;
+  }).catch(()=>{});
   const data = () => Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
   let file, reading, sending, chat, turns, note, error, known = [], generation = 0;
   const question = d => !d.name?'Как называется ЖК или объект?':!d.customerCompany?'Кто заказчик?':'';

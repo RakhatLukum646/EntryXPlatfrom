@@ -939,6 +939,17 @@ dialog.nd::backdrop {
   font-size: 13px;
   color: #5f6368;
 }
+#nd-form select {
+  width: 100%;
+  box-sizing: border-box;
+  background: #fff;
+  color: #16181d;
+  border: 1px solid #dadce0;
+  border-radius: 12px;
+  font-size: 16px;
+  height: 46px;
+  padding: 0 10px;
+}
 #nd-form input:not([type="radio"]) {
   box-sizing: border-box;
   width: 100%;

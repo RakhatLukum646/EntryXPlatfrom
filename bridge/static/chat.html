@@ -112,6 +112,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 #new-deal-form label{display:flex;flex-direction:column;gap:6px}
 #new-deal-form fieldset label{display:block}
 #new-deal-form .sale-row label{flex:1}
+#new-deal-form select{width:100%;box-sizing:border-box;background:white;color:#16181d;border:1px solid #dadce0;border-radius:12px;font-size:16px;height:46px;padding:0 10px;margin:0}
 #new-deal-form input:not([type=radio]){width:100%;box-sizing:border-box;display:block;background:white;color:#16181d;border:1px solid #dadce0;border-radius:12px;font-size:16px;height:46px;padding:0 14px;margin:0}
 #new-deal-form fieldset{border:none;display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;min-width:0}
 #new-deal-form legend{color:#5f6368;font-size:13px;margin-bottom:6px}
@@ -144,6 +145,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <datalist id="sale-objects"></datalist>
 <label>Заказчик<input name="customerCompany" required maxlength="200" placeholder="Компания" list="sale-companies" autocomplete="off"></label>
 <datalist id="sale-companies"></datalist>
+<label id="deal-manager-row" hidden>Менеджер<select name="managerLogin"></select></label>
 <div class="sale-row"><label>Контакт<input name="contactName" maxlength="120" placeholder="Имя"></label><label>Телефон<input name="contactPhone" type="tel" maxlength="40" placeholder="+7"></label></div>
 <fieldset id="deal-types"><legend>Какие двери</legend></fieldset>
 <label>Количество, шт<input name="doorsCount" type="number" min="1" max="999999" placeholder="—"></label>
@@ -153,7 +155,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
 </form></dialog>
 <script src="/logistics.js?v=2"></script>
-<script src="/sales-intake.js?v=1"></script>
+<script src="/sales-intake.js?v=2"></script>
 <script src="/bot.js?v=3"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
@@ -1555,5 +1557,5 @@ $("screen").addEventListener("touchend", e => {
 window.addEventListener("storage", event => { if (event.key === readKey()) renderPhone(); });
 </script>
 <script src="/push-client.js" defer></script>
-<script src="/p7.js"></script></body>
+<script src="/p7.js"></script><script src="/file-viewer.js"></script></body>
 </html>

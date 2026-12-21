@@ -617,6 +617,12 @@ def chat_page(request: Request):
 
 
 
+@app.get("/file-viewer.js", include_in_schema=False)
+def file_viewer_js() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("static") / "file-viewer.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/bot.js", include_in_schema=False)
 def bot_js() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "bot.js", media_type="text/javascript")

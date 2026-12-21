@@ -58,6 +58,7 @@ class NewSale(BaseModel):
     doorsCount: int | None = Field(default=None, gt=0, le=999999)
     channel: str = Field(default="", pattern="^(Звонок|WhatsApp|Тендер|Повторный)?$")
     confirmedDuplicate: bool = False
+    managerLogin: str = Field(default='', max_length=120)  # только админ: на какого менеджера заводим сделку
     customerCompany: str = Field(default='', max_length=200)
     name: str = Field(min_length=1, max_length=200)
     # Необязательные поля формы «/создать» в чате: те же, что менеджер проверяет на П1/1.
@@ -125,6 +126,18 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
         manager(request)
         return RedirectResponse("/app?agent=manager&question=" + quote("/создать") + "#achat", 303)
 
+    def managers(request):
+        """Менеджеры, на которых админ может завести сделку. Менеджеру список не нужен: сделка его собственная."""
+        accounts = getattr(engine, "accounts", None)
+        if getattr(request.state, "agents", []) is not None or not accounts:
+            return []
+        return [{"login": p["login"], "name": p["name"]} for p in accounts.list() if p["active"] and "manager" in p["roles"]]
+
+    @router.get("/api/sales/managers")
+    def manager_choices(request: Request):
+        manager(request)
+        return managers(request)
+
     @router.get("/api/sales/suggestions")
     def suggestions(request: Request):
         from core_context import can_see_deal
@@ -168,7 +181,13 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
                 raise HTTPException(409, "Объект с таким названием уже есть. Откройте его в CRM или уточните очередь и корпус.")
             if not body.customerCompany.strip():
                 raise HTTPException(422, "Укажите заказчика")
-            extra["managerLogin"] = request.state.user
+            owner = request.state.user
+            if (choices := managers(request)):  # админ создаёт сделку за менеджера: без выбора система не знает, чья она
+                chosen = next((m for m in choices if m["login"] == body.managerLogin), None)
+                if not chosen:
+                    raise HTTPException(422, "Выберите менеджера, на которого заводим сделку")
+                owner = chosen["login"]
+            extra["managerLogin"] = owner
             if source:
                 extra["salesTzSource"] = "От заказчика"
             deal = crm.create("opportunities", {"name": name, "stage": SALES_START, **extra})

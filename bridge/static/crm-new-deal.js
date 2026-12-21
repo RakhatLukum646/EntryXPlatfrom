@@ -26,6 +26,7 @@ window.crmNewDeal = (() => {
 <datalist id="nd-objects"></datalist>
 <label>Заказчик<input name="customerCompany" required maxlength="200" placeholder="Компания" list="nd-companies" autocomplete="off"></label>
 <datalist id="nd-companies"></datalist>
+<label id="nd-manager" hidden>Менеджер<select name="managerLogin"></select></label>
 <div class="nd-pair"><label>Контакт<input name="contactName" maxlength="120" placeholder="Имя"></label><label>Телефон<input name="contactPhone" type="tel" maxlength="40" placeholder="+7"></label></div>
 <fieldset><legend>Какие двери</legend>${choices("doorType", types)}</fieldset>
 <label>Количество, шт<input name="doorsCount" type="number" min="1" max="999999" placeholder="—"></label>
@@ -37,6 +38,14 @@ window.crmNewDeal = (() => {
 </form>`;
     document.body.append(dlg);
     form = dlg.querySelector("form");
+    // Админ заводит сделку за менеджера: список приходит только ему.
+    fetch("/api/sales/managers").then((r) => (r.ok ? r.json() : [])).then((list) => {
+      if (!list.length) return;
+      const row = dlg.querySelector("#nd-manager"), pick = row.querySelector("select");
+      pick.append(new Option("Выберите менеджера", ""), ...list.map((m) => new Option(m.name, m.login)));
+      pick.required = true;
+      row.hidden = false;
+    }).catch(() => {});
     const source = dlg.querySelector("#nd-source");
     dlg.querySelector(".nd-close").onclick = () => dlg.close();
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });

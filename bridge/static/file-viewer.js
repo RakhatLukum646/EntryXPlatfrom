@@ -1,0 +1,75 @@
+/* Просмотр любого файла из карточек: PDF и картинки внутри приложения, сверху «Поделиться», «Скачать», «Закрыть».
+   Перехватывает ссылки /files/<id> (и кнопки с data-go="/files/…"), остальной код страниц не трогает. */
+(() => {
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  const style = document.createElement("style");
+  style.textContent = `.fv{position:fixed;inset:0;z-index:2147483000;background:#f4f4f1;display:flex;flex-direction:column;font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#111}
+.fv-bar{display:flex;align-items:center;gap:8px;padding:10px 12px;padding-top:max(10px,env(safe-area-inset-top));background:#fff;border-bottom:1px solid #e3e3df}
+.fv-name{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fv-bar button,.fv-bar a{height:38px;padding:0 14px;border:1px solid #d8d8d3;border-radius:19px;background:#fff;color:#111;font:inherit;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}
+.fv-bar .fv-main{background:#111;color:#fff;border-color:#111}
+.fv-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:auto}
+.fv-body iframe{width:100%;height:100%;border:0;background:#fff}
+.fv-body img{max-width:100%;max-height:100%;object-fit:contain}
+.fv-note{max-width:320px;text-align:center;color:#666;padding:24px}
+.fv-toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;border-radius:18px;padding:8px 16px;font-size:14px}
+@media(max-width:480px){.fv-bar{flex-wrap:wrap}.fv-name{flex-basis:100%}.fv-bar button,.fv-bar a{flex:1;justify-content:center}}`;
+  document.head.appendChild(style);
+
+  let open = null;
+  const close = () => { if (!open) return; URL.revokeObjectURL(open.url || ""); open.root.remove(); open = null; document.removeEventListener("keydown", onKey, true); };
+  const onKey = e => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  const toast = (root, text) => { const t = document.createElement("div"); t.className = "fv-toast"; t.textContent = text; root.appendChild(t); setTimeout(() => t.remove(), 2200); };
+  const nameOf = (res, fallback) => {
+    const h = res.headers.get("content-disposition") || "";
+    const star = /filename\*=UTF-8''([^;]+)/i.exec(h), plain = /filename="?([^";]+)"?/i.exec(h);
+    try { if (star) return decodeURIComponent(star[1]); } catch (e) { /* имя не раскодировалось */ }
+    return plain ? plain[1] : fallback;
+  };
+
+  async function view(href, label) {
+    close();
+    const root = document.createElement("div");
+    root.className = "fv"; root.setAttribute("role", "dialog"); root.setAttribute("aria-label", "Просмотр файла");
+    root.innerHTML = `<div class="fv-bar"><span class="fv-name">${esc(label || "Файл")}</span><button type="button" data-fv="share" hidden>Поделиться</button><button type="button" class="fv-main" data-fv="save" disabled>Скачать</button><button type="button" data-fv="close">Закрыть</button></div><div class="fv-body"><div class="fv-note">Загружаю файл…</div></div>`;
+    document.body.appendChild(root);
+    open = {root, url: ""};
+    document.addEventListener("keydown", onKey, true);
+    const body = root.querySelector(".fv-body"), q = k => root.querySelector(`[data-fv="${k}"]`);
+    q("close").onclick = close;
+    try {
+      const res = await fetch(href, {credentials: "same-origin"});
+      if (!res.ok) throw new Error(res.status === 404 ? "Файл не найден" : "Не удалось открыть файл (" + res.status + ")");
+      const blob = await res.blob(), name = nameOf(res, label || "file"), type = blob.type || res.headers.get("content-type") || "";
+      if (!open || open.root !== root) return;
+      open.url = URL.createObjectURL(blob);
+      root.querySelector(".fv-name").textContent = name;
+      if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}" title="${esc(name)}"></iframe>`;
+      else if (/^image\//i.test(type)) body.innerHTML = `<img src="${open.url}" alt="${esc(name)}">`;
+      else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Скачайте его или отправьте в нужное приложение.</p></div>`;
+      const file = new File([blob], name, {type: type || "application/octet-stream"});
+      q("save").disabled = false;
+      q("save").onclick = () => { const a = document.createElement("a"); a.href = open.url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); };
+      if (navigator.share) {
+        q("share").hidden = false;
+        q("share").onclick = async () => {
+          try {
+            if (navigator.canShare && navigator.canShare({files: [file]})) await navigator.share({files: [file], title: name});
+            else await navigator.share({title: name, url: new URL(href, location.href).href});
+          } catch (e) { if (e && e.name !== "AbortError") toast(root, "Не удалось поделиться"); }
+        };
+      }
+    } catch (e) {
+      body.innerHTML = `<div class="fv-note">${esc(e.message || "Не удалось открыть файл")}<p><a href="${esc(href)}" target="_blank" rel="noopener">Открыть в новой вкладке</a></p></div>`;
+    }
+  }
+
+  document.addEventListener("click", e => {
+    if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const el = e.target.closest && e.target.closest('a[href^="/files/"], [data-go^="/files/"]');
+    if (!el || el.closest(".fv") || el.hasAttribute("download")) return;
+    const href = el.getAttribute("href") || el.dataset.go;
+    e.preventDefault(); e.stopPropagation();
+    view(href, (el.textContent || "").replace(/^[\s▤▧]+/, "").trim());
+  }, true);
+})();

@@ -323,6 +323,22 @@ class CrmNewDealButton(Base):
             self.assertFalse(self.client(ACCOUNTANT).get("/api/crm").json()["create"])
 
 
+class AdminCreatesDealForManager(Base):
+    def test_admin_must_pick_a_manager_and_the_deal_belongs_to_them(self):
+        admin, manager = self.client(ADMIN), self.client(MANAGER)
+        listed = admin.get("/api/sales/managers").json()
+        self.assertIn(MANAGER, [m["login"] for m in listed])
+        self.assertEqual(manager.get("/api/sales/managers").json(), [])  # менеджеру выбирать не из кого: сделка своя
+        draft = {"name": "ЖК Выбор", "customerCompany": "ТОО Тест"}
+        created = []
+        with patch.object(app.crm, "list", return_value=[]), patch.object(app.crm, "create", side_effect=lambda kind, data: created.append(data) or {"id": "d1", **data}):
+            self.assertEqual(admin.post("/api/sales/deals", json=draft).status_code, 422)  # без выбора
+            self.assertEqual(admin.post("/api/sales/deals", json={**draft, "managerLogin": "nobody"}).status_code, 422)
+            self.assertEqual(admin.post("/api/sales/deals", json={**draft, "managerLogin": MANAGER}).status_code, 200)
+            self.assertEqual(manager.post("/api/sales/deals", json={**draft, "name": "ЖК Свой", "managerLogin": OTHER}).status_code, 200)
+        self.assertEqual([d["managerLogin"] for d in created if d.get("name", "").startswith("ЖК")], [MANAGER, MANAGER])  # менеджер не может подменить владельца
+
+
 class Invites(Base):
     def invite(self, login=MANAGER):
         result = self.client(ADMIN).post("/api/admin/staff/invite", json={"login": login})
