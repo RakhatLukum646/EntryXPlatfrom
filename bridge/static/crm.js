@@ -177,7 +177,7 @@ function columns(stages, items, service = false) {
   const phases = {};
   stages.forEach(({ key, label }, i) => {
     const a = items.filter((d) => d.stage === key),
-      p = service || stages.length !== 13 ? "" : phase(i);
+      p = service ? "" : stages.length === 13 ? phase(i) : stages.length === 20 ? (i < 7 ? "Продажа" : phase(i - 7)) : "";
     const small =
       ((!service && !a.length) || (service && key === "closed")) &&
       !expanded.has(key);
@@ -201,7 +201,7 @@ function board() {
       ? db.stages.slice(0, 7)
       : route === "OTLOZHENA" || route === "OTMENENA"
         ? [stage(route)]
-        : db.stages.slice(7, 20);
+        : db.stages.slice(0, 20); // «Исполнение» начинается с этапов П1–П7, сделки и логика прежние
   const list = db.items.filter((d) => funnel.some((s) => s.key === d.stage));
   const [a, tools] = applyFilters(
     list,

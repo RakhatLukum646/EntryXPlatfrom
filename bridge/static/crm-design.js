@@ -208,7 +208,7 @@ const layout = (() => {
       row = svc ? board : block("funnel.2.1.1", false);
     if (!svc) board.append(headers, row);
     old.querySelectorAll(".phase").forEach((part, i) => {
-      const label = block("funnel.2.1.0." + i);
+      const label = block("funnel.2.1.0." + Math.min(i, 4)); // шаблон знает 5 фаз; шестая («Продажа» на «Исполнении») берёт вид последней
       label.textContent = part.querySelector("label").textContent;
       let width = 0;
       part.querySelectorAll(".column").forEach((c, index) => {
@@ -248,7 +248,7 @@ const layout = (() => {
         row.append(col);
       });
       // Give collapsed groups enough width for their full heading.
-      const minimum = { "Производство": 112, "Отгрузка": 84, "Дорога и приёмка": 136, "Закрытие": 84, "Запуск": 64 }[label.textContent];
+      const minimum = { "Продажа": 0, "Производство": 112, "Отгрузка": 84, "Дорога и приёмка": 136, "Закрытие": 84, "Запуск": 64 }[label.textContent];
       if (!svc && width < minimum) {
         const cols = [...row.children].slice(-part.querySelectorAll(".column").length);
         const extra = Math.ceil((minimum - width) / cols.length);
