@@ -186,6 +186,46 @@ class OtherRolesAreClosed(Base):
 
 
 class NewDealFromChat(Base):
+    def test_intake_source_and_preview(self):
+        import io
+        import json
+        import openpyxl
+        import pymupdf
+        import sales_intake
+        manager = self.client(MANAGER)
+        self.assertEqual(manager.get('/sales-intake.js').status_code, 200)
+        self.assertEqual(manager.get('/api/sales/suggestions').status_code, 200)
+        self.assertEqual(self.client(ACCOUNTANT).get('/api/sales/suggestions').status_code, 403)
+        self.assertEqual(manager.post('/api/sales/deals',json={'name':'Новый'}).status_code,422)
+        self.assertEqual(manager.post('/api/sales/preview',files={'file':('fake.xlsx', b'fake')}).status_code,422)
+        wb = openpyxl.Workbook()
+        for x in ['ЖК Тест', 'Заказчик: Компания', '15 технических дверей']:
+            wb.active.append([x])
+        buf = io.BytesIO()
+        wb.save(buf)
+        files = {'file': ('spec.xlsx', buf.getvalue())}
+        with patch.object(sales_intake,'converted_count',return_value=16):
+            response = manager.post('/api/sales/preview',files=files)
+            self.assertEqual(response.json()['fields'],dict(name='ЖК Тест',customerCompany='Компания',
+                                                           doorsCount=16,doorType='Технические'))
+        pdf = pymupdf.open()
+        pdf.new_page().insert_text((70,70),'Test')
+        with patch.object(sales_intake,'converted_count',side_effect=TimeoutError):
+            response = manager.post('/api/sales/preview',files={'file':('source.pdf',pdf.tobytes())})
+            self.assertFalse(response.json()['converted'])
+        with patch.object(app.crm,'create',return_value={'id':'draft-test'}) as create, patch.object(app.engine,'on_deal') as start:
+            response = manager.post('/api/sales/with-source',files=files,data={'draft':json.dumps(
+                dict(name='ЖК Новый',customerCompany='ТОО',doorsCount=16,channel='Тендер',doorType='Входные'))})
+            self.assertEqual(response.status_code,200,response.text)
+            fields = create.call_args.args[1]
+            self.assertEqual(fields['managerLogin'],MANAGER)
+            self.assertEqual(fields['doorsCount'],'16')
+            self.assertIn('Тендер',fields['salesRequirements'])
+            self.assertEqual(fields['salesTzSource'],'От заказчика')
+            start.assert_called_once()
+            self.assertEqual(next((app.FILES_DIR/'draft-test').glob('*')).read_bytes(),buf.getvalue())
+
+
     def test_review_pages(self):
         admin = self.client(ADMIN)
         self.assertEqual(admin.get('/api/admin/counters').status_code,403)
@@ -217,11 +257,11 @@ class NewDealFromChat(Base):
                 "name": " жк   Юсуп ", "customerCompany": "ТОО Тест", "doorType": "Технические", "objectAddress": "Алматы, Абая 1",
                 "gisLink": "https://2gis.kz/almaty/geo/1", "contactName": "Асхат", "contactPhone": "+7 701 123 45 67"})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(made, [{"name": "ЖК Юсуп", "stage": "SALES_NEW"}])
-        self.assertEqual(updated, [("deal-new", {"customerCompany":"ТОО Тест","techDoors": True, "objectAddress": "Алматы, Абая 1",
+        self.assertEqual(updated, [])
+        self.assertEqual(made, [{"name":"ЖК Юсуп","stage":"SALES_NEW","managerLogin":MANAGER,"customerCompany":"ТОО Тест","techDoors": True, "objectAddress": "Алматы, Абая 1",
                                                  "gisLink": "https://2gis.kz/almaty/geo/1",
                                                  "salesContactName": "Асхат",
-                                                 "salesContactPhone": "+7 701 123 45 67"})])
+                                                 "salesContactPhone": "+7 701 123 45 67"}])
 
 
 class Invites(Base):

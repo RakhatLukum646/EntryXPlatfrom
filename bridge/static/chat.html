@@ -69,7 +69,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="/mobile-shell.css?v=6">
 <script>window.entryxInitialHash=location.hash;</script>
-<script src="/mobile-shell.js?v=12" defer></script>
+<script src="/mobile-shell.js?v=13" defer></script>
 </head>
 <body>
 <entryx-app-header></entryx-app-header>
@@ -92,22 +92,64 @@
     <div class="feedback-actions"><button type="button" class="btn" id="feedback-cancel">Отмена</button><button type="submit" class="btn pri" id="feedback-send">Отправить</button></div>
   </form>
 </dialog>
-<dialog id="new-deal-dialog" class="feedback-sheet" aria-labelledby="new-deal-title">
-  <form id="new-deal-form">
-    <div class="handle" aria-hidden="true"></div><h2 id="new-deal-title">Новая сделка</h2>
-    <p>Сделка появится на этапе П1, карточка «Проверить карточку новой сделки» откроется уже заполненной.</p>
-    <label>Заказчик<input name="customerCompany" maxlength="200" placeholder="Название компании" autocomplete="off"></label>
-    <label>Название объекта<input name="name" required maxlength="200" placeholder="Например, ЖК Атлант" autocomplete="off"></label>
-    <label>Тип дверей<select name="doorType" required><option value="">Выберите</option><option>Технические</option><option>Квартирные</option></select></label>
-    <label>Адрес объекта<input name="objectAddress" maxlength="300" placeholder="Город, улица, дом" autocomplete="off"></label>
-    <label>Ссылка 2ГИС<input name="gisLink" type="url" maxlength="500" placeholder="https://2gis.kz/…" autocomplete="off"></label>
-    <label>Контакт заказчика: имя<input name="contactName" maxlength="120" autocomplete="off"></label>
-    <label>Телефон контакта<input name="contactPhone" type="tel" maxlength="40" placeholder="+7 701 123 45 67" autocomplete="off"></label>
-    <div id="new-deal-error" role="alert" hidden></div>
-    <div class="feedback-actions"><button type="button" class="btn" id="new-deal-cancel">Отмена</button><button type="submit" class="btn pri" id="new-deal-send">Создать сделку</button></div>
-  </form>
-</dialog>
+<style>
+body.today-view:not(.mobile-shell-open){--entryx-header-height:env(safe-area-inset-top,0px)}
+body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
+.td-row h1 a{color:inherit;text-decoration:none}
+.deal-add{border:none;border-radius:50%;width:44px;height:44px;display:grid;place-items:center;background:#16181d;color:white}
+.chips .deal-chip{color:#2457ed;background:#eef3ff;border:1px solid #2457ed}
+#new-deal-dialog{position:fixed;inset:auto 0 0;margin:0 auto;border-radius:26px 26px 0 0;width:min(100%,500px);max-width:100%;max-height:94dvh;overflow:auto}
+.sale-submit,.sale-edit,.sale-note{text-align:center}
+#deal-upload .sale-note{text-align:left}
+#new-deal-form label{font-weight:400}
+#new-deal-form input[type=radio]:focus-visible+span{outline:2px solid #2457ed}
+#new-deal-form datalist{display:none}
+#new-deal-form{gap:10px;grid-template-columns:minmax(0,1fr);padding:10px 20px calc(20px + env(safe-area-inset-bottom))}
+.sale-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+#new-deal-form h2{font-size:21px;margin:0}
+#new-deal-form label,.sale-note{display:block;color:#676c78;font-size:13px;min-width:0}
+#new-deal-form .sale-row label{flex:1}
+#new-deal-form input:not([type=radio]){width:100%;box-sizing:border-box;display:block;background:white;color:#16181d;border:1px solid #d7dae1;border-radius:13px;font-size:16px;padding:11px;margin-top:5px}
+#new-deal-form fieldset{border:none;display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;min-width:0}
+#new-deal-form legend{color:#676c78;font-size:13px;margin-bottom:6px}
+#new-deal-form fieldset label{position:relative}
+#new-deal-form fieldset input{position:absolute;opacity:0}
+#new-deal-form fieldset span{display:block;border:1px solid #d7dae1;border-radius:30px;padding:8px 10px;color:#16181d}
+#new-deal-form input:checked+span{background:#16181d;color:white}
+#new-deal-form input:focus-visible+span{outline:2px solid #2457ed}
+#new-deal-cancel,#deal-upload{color:#2457ed;background:white;border:none;font-size:15px}
+#deal-upload{display:flex;align-items:center;gap:12px;padding:15px;text-align:left;background:#edf2ff;border:1px dashed #8cafff;border-radius:14px;overflow-wrap:anywhere}
+.sale-submit,.sale-edit{background:#2457df;color:white;font-weight:600;padding:14px;border:none;border-radius:14px;flex:1}
+.sale-edit{flex:0 0 auto;background:white;color:#16181d;border:1px solid #d7dae1}
+.sale-submit:disabled{color:#8c909a;background:#e7e7e4}
+.sale-card{display:grid;gap:10px;border:1px solid #dddfe5;border-radius:18px;padding:16px;overflow-wrap:anywhere;font-size:14px}
+.sale-card .sale-row b{text-align:right}
+.sale-card .sale-row{border-top:1px solid #eee;padding-top:8px}
+.sale-card mark{background:#edf2ff;color:#2457ed;padding:4px 8px;border-radius:6px}
+.sale-user{margin:10px 0 10px auto;background:#16181d;color:white;padding:12px 16px;border-radius:18px;max-width:88%;overflow-wrap:anywhere}
+.sale-preview{margin:12px 0;overflow-wrap:anywhere}
+#new-deal-error{color:#b4381b}
+</style>
+<input type="file" hidden id="deal-source" accept=".pdf,.xlsx">
+<dialog class="feedback-sheet" id="new-deal-dialog" aria-labelledby="new-deal-title">
+<form id="new-deal-form">
+<div class="handle"></div>
+<div class="sale-row"><div><h2 id="new-deal-title">Новая сделка</h2><span class="sale-note">Воронка «Продажа» · этап П1</span></div><button type="button" id="new-deal-cancel">Закрыть</button></div>
+<button type="button" id="deal-upload"><span id="sale-icon"></span><span>Загрузить ТЗ или спецификацию<span class="sale-note" id="sale-file">Ассистент сам заполнит поля ниже</span></span></button>
+<label>ЖК / объект<input name="name" required maxlength="200" placeholder="Например, ЖК Highvill" list="sale-objects" autocomplete="off"></label>
+<datalist id="sale-objects"></datalist>
+<label>Заказчик<input name="customerCompany" required maxlength="200" placeholder="Компания" list="sale-companies" autocomplete="off"></label>
+<datalist id="sale-companies"></datalist>
+<div class="sale-row"><label>Контакт<input name="contactName" maxlength="120" placeholder="Имя"></label><label>Телефон<input name="contactPhone" type="tel" maxlength="40" placeholder="+7"></label></div>
+<fieldset id="deal-types"><legend>Какие двери</legend></fieldset>
+<label>Количество, шт<input name="doorsCount" type="number" min="1" max="999999" placeholder="—"></label>
+<fieldset id="deal-channels"><legend>Откуда пришёл</legend></fieldset>
+<div id="sale-warning"></div><div id="new-deal-error" role="alert" hidden></div>
+<button type="submit" class="sale-submit" id="new-deal-send" disabled>Создать сделку</button>
+<small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
+</form></dialog>
 <script src="/logistics.js?v=2"></script>
+<script src="/sales-intake.js?v=1"></script>
 <script src="/bot.js?v=2"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
@@ -329,10 +371,10 @@ function todayHTML() {
   for (const p of active) if (p.turn) empty += `<span><b style="font-weight:600">${esc(p.name)}.</b> ${esc(p.turn)}</span>`;
   empty += "</div>";
   const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}${p.turn && !p.closed ? " · " + esc(p.turn.replace(/^Сейчас шаг[^:]*:\s*/, "")) : ""}</span></span>${badge(tasksOf(p.id).length)}</button>`;
-  return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))}</div><div class="td-row"><h1>Сегодня</h1><span class="td-n">${n ? n + " " + plural(n, "дело", "дела", "дел") + (hotN ? ` · ${hotN} срочно` : "") : "дел нет"}</span></div></div>
+  return `<div class="body"><div class="td-head"><div class="td-date">${esc(longDay(now))} · ${n} ${plural(n,"дело","дела","дел")}</div><div class="td-row"><h1><a href="#home">Сегодня</a></h1>${S.agent==='manager'?'<button class="deal-add" data-sale-open aria-label="Новая сделка">'+ic("plus",22)+'</button>':''}</div></div>
   <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${errands.map(erow).join("") + tasks.map(row).join("") || empty}</div>${autoClosedHTML(me.auto_closed)}<div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
-  <div class="td-ask"><div class="chips">${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
-  <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="Спросите про любой проект" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
+  <div class="td-ask"><div class="chips">${S.agent==='manager'?'<button class="chip deal-chip" data-sale-open>＋ Сделка</button>':''}${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
+  <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="${S.agent==='manager'?'Спросите или «новая сделка…»':'Спросите про любой проект'}" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
   ${tabbarHTML()}`;
 }
 const mark = {done: ic("check", 12, 3), now: "", next: "", skip: ""};
@@ -941,7 +983,7 @@ function messageHTML(m, key) {
     return `<div class="m${a}">${inner}</div>`;
 }
 function composerHTML(key, placeholder) {
-  return `<div class="comp"><form class="comp-row" data-form="${esc(key)}"><button type="button" class="ib round" data-attach="1" aria-label="Прикрепить документ">${ic("plus", 20)}</button><button type="button" class="ib round" data-voice="${esc(key)}" aria-label="Записать голосовое сообщение" title="Голосовой ввод"${S.busy ? " disabled" : ""}>${ic("mic", 20)}</button><div class="cin"><label class="sr" for="in-${esc(key)}">Сообщение</label><input id="in-${esc(key)}" data-k="${esc(key)}" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(S.draft[key] || "")}"><button class="send" aria-label="Отправить"${S.busy ? " disabled" : ""}>${ic("send", 16, 2.2)}</button></div></form></div>`;
+  return `<div class="comp"><form class="comp-row" data-form="${esc(key)}"><button type="button" class="ib round" data-attach="1" aria-label="Прикрепить документ">${key==='a' && S.agent==='manager'?salesIntake.clip:ic("plus",20)}</button><button type="button" class="ib round" data-voice="${esc(key)}" aria-label="Записать голосовое сообщение" title="Голосовой ввод"${S.busy ? " disabled" : ""}>${ic("mic", 20)}</button><div class="cin"><label class="sr" for="in-${esc(key)}">Сообщение</label><input id="in-${esc(key)}" data-k="${esc(key)}" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(S.draft[key] || "")}"><button class="send" aria-label="Отправить"${S.busy ? " disabled" : ""}>${ic("send", 16, 2.2)}</button></div></form></div>`;
 }
 /* Step feedback lives outside #screen so refreshes preserve form text and focus. */
 const feedback = {tasks: [], agent: '', drafts: {}, pending: false};
@@ -1000,28 +1042,7 @@ $('step-feedback-form').addEventListener('submit', async e => {
 });
 // «создать», «/создать», «создать сделку», «новая сделка» — форма новой сделки (правка Юсупа 18.12).
 const NEW_DEAL = /^\/?(создать( сделку)?|новая сделка|create|new)[.!]?$/i;
-function openNewDeal() {
-  const f = $('new-deal-form'); f.reset(); $('new-deal-error').hidden = true;
-  $('new-deal-dialog').showModal(); f.elements.name.focus();
-}
-$('new-deal-cancel').addEventListener('click', () => $('new-deal-dialog').close());
-$('new-deal-form').addEventListener('submit', async e => {
-  e.preventDefault(); e.stopPropagation();
-  const f = e.target, btn = $('new-deal-send');
-  if (btn.disabled) return;
-  const body = Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v));
-  btn.disabled = true; btn.textContent = 'Создаю…'; $('new-deal-error').hidden = true;
-  try {
-    const r = await fetch('/api/sales/deals', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw Error(typeof d.detail === 'string' ? d.detail : r.status === 403 ? 'Создавать сделки может менеджер продаж.' : 'Не удалось создать сделку. Проверьте поля.');
-    $('new-deal-dialog').close(); toast('Сделка «' + esc(body.name) + '» создана');
-    // С главного экрана (оболочка поверх чата) — полноценный переход в чат сделки менеджера.
-    if (document.body.classList.contains('mobile-shell-open') || S.agent !== 'manager') { location.assign(d.url); return; }
-    await loadMe(); go('pchat', d.id);
-  } catch (error) { $('new-deal-error').textContent = error.message; $('new-deal-error').hidden = false; }
-  finally { btn.disabled = false; btn.textContent = 'Создать сделку'; }
-});
+function openNewDeal(){salesIntake.open()}
 function pchatHTML() {
   const p = projectOf(S.pid), now = Date.now();
   const name = p ? p.name : "Сделка";
@@ -1072,7 +1093,7 @@ function pchatHTML() {
 function achatHTML() {
   const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>Ассистент</b><span>Все ваши проекты, задачи и люди</span></div><button class="ib" data-fresh="1" aria-label="Новый разговор" title="Новый разговор">${ic("plus", 22, 1.8)}</button></div>`;
   const ph = /причин/i.test(lastBot("a")) && /Отмена/.test(lastBot("a")) ? "Напишите причину — запишу в сделку" : "Спросите про любой проект";
-  return `${head}<div class="body"><div class="chat">${messagesHTML("a")}</div></div>${composerHTML("a", ph)}`;
+  return `${head}<div class="body"><div class="chat">${messagesHTML("a")}${salesIntake.html()}</div></div>${composerHTML("a", ph)}`;
 }
 // Экран перерисовывается целиком, поэтому анимируем только то, чего до перерисовки не было.
 const LIVE = ".body .m, .body .task > *, .body .doc-list > *";
@@ -1087,6 +1108,7 @@ function renderPhone() {
   if (ae && host.contains(ae) && ae.dataset && ae.dataset.k) foc = {k: ae.dataset.k, s: ae.selectionStart, e: ae.selectionEnd};
   markRead();
   const inner = S.scr === "notif" ? notifHTML() : S.scr === "grp" ? groupHTML() : S.scr === "pchat" ? pchatHTML() : S.scr === "achat" ? achatHTML() : todayHTML();
+  document.body.classList.toggle('today-view',S.scr==='today');
   host.innerHTML = inner;
   const nb = host.querySelector(".body"), sc = S.scroll[key], isChat = S.scr === "pchat" || S.scr === "achat" || S.scr === "grp";
   // Вглубь (в сделку) экран выезжает справа, назад к списку — слева.
@@ -1359,7 +1381,7 @@ document.addEventListener("click", e => {
   if (ds.reply) { sendErrandReply(+ds.reply); return; }
   if (ds.letter) { sendLetter(+ds.letter); return; }
   if (ds.more) { S.draft["open:" + ds.more] = !S.draft["open:" + ds.more]; renderPhone(); return; }
-  if (ds.fresh) { store.set(convKey("a"), ""); loadChat("a", "new"); return; }
+  if (ds.fresh) { salesIntake.reset(); store.set(convKey("a"), ""); loadChat("a", "new"); return; }
   if (ds.upload) { pickFiles(ds.deal, ds.upload); return; }
   if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
   if (ds.slot) {
@@ -1373,6 +1395,7 @@ document.addEventListener("click", e => {
   if (ds.rsnx) { delete S.draft["rsn:" + ds.rsnx]; renderPhone(); return; }
   if (ds.truck) { truckAct(ds.truck, ds.do, ds.deal); return; }
   if (ds.attach) {
+    if(S.scr==="achat" && S.agent==="manager"){ $("deal-source").click(); return; }
     if (S.scr !== "pchat") { toast("Документ прикладывается в чате сделки: откройте проект и нажмите «+»."); return; }
     const ups = uploadTask(S.pid);
     if (ups.length === 1) { const t = ups[0]; clickAnswer(t, t.opts.find(o => o.upload).i); return; }
@@ -1442,6 +1465,7 @@ document.addEventListener("submit", e => {
   const key = f.dataset.form, inp = f.querySelector("input"), v = inp.value.trim();
   if (!v || S.busy) return;
   inp.value = ""; S.draft[key === "today" ? "today" : key] = "";
+  if (salesIntake.message(key,v)) return;
   if (NEW_DEAL.test(v)) { openNewDeal(); return; }  // из любого поля ввода, и на главном, и в чате сделки
   if (key === "today") { go("achat"); send("a", v); return; }
   if (key === "a") { send("a", v); return; }
@@ -1457,10 +1481,10 @@ $("screen").addEventListener("touchstart", e => {
   swipe = e.touches.length === 1 && !e.target.closest("input, textarea, .chips, .lg-grip") ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
 }, {passive: true});
 $("screen").addEventListener("touchend", e => {
-  if (!swipe || S.scr === "today") { swipe = null; return; }
+  if (!swipe) { swipe = null; return; }
   const t = e.changedTouches[0], dx = t.clientX - swipe.x, dy = Math.abs(t.clientY - swipe.y), fast = Date.now() - swipe.at < 700;
   swipe = null;
-  if (dx > 80 && dy < dx / 2 && fast) back();
+  if (dx > 80 && dy < dx / 2 && fast) { if(S.scr==="today") location.hash="home"; else back(); }
 }, {passive: true});
 
 (async function boot() {

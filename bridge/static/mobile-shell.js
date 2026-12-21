@@ -73,7 +73,7 @@
   class EntryxAppHeader extends HTMLElement {
     connectedCallback() {
       if(this.firstElementChild)return;
-      this.innerHTML=`<header class="mobile-top"><a class="mobile-logo" href="#home" aria-label="На главный экран">${icon('spark')}</a><div class="mobile-top-actions"><details class="mobile-profile"><summary aria-label="Выбор роли"><span class="mobile-avatar" aria-hidden="true">Э</span><span class="mobile-person"><b data-header-name>Сотрудник</b><small data-header-role>Entryx</small></span><span class="mobile-counter"><span class="mobile-badge" data-header-count></span><span class="mobile-chevron">⌄</span></span></summary><div class="mobile-profile-menu"><p>Выбор роли</p><div data-header-roles></div><div data-header-tools></div><button data-header-logout>Выйти</button></div></details><a class="mobile-notifications-button" href="#inbox" aria-label="Уведомления" title="Уведомления">${icon('bell')}</a></div></header>`;
+      this.innerHTML=`<header class="mobile-top"><a class="mobile-logo" href="#home" aria-label="На главный экран">${icon('spark')}</a><div class="mobile-top-actions"><details class="mobile-profile"><summary aria-label="Выбор роли"><span class="mobile-avatar" aria-hidden="true">Э</span><span class="mobile-person"><b data-header-name>Сотрудник</b><small data-header-role>Entryx</small></span><span class="mobile-counter"><span class="mobile-badge" data-header-count></span><span class="mobile-chevron">⌄</span></span></summary><div class="mobile-profile-menu"><p>Выбор роли</p><div data-header-roles></div><div data-header-tools></div><button data-header-logout>Выйти</button></div></details></div></header>`;
       this.querySelector('[data-header-logout]').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST'});location.assign('/login');});
       this.addEventListener('keydown',e=>{if(e.key==='Escape')this.querySelector('details').open=false;});
       this.update();
@@ -90,14 +90,13 @@
       const count=(state.headerCount??(state.core?.tasks?.length||state.visits?.items?.length||0))+pending().length;
       const badge=this.querySelector('[data-header-count]');badge.textContent=count||'';
       this.querySelector('.mobile-counter').classList.toggle('has-count',count>0);
-      const inbox=servicePage&&a.service?url('/service',a.service.key,'inbox'):a.core?url('/app',a.core.key,'inbox'):a.service?url('/service',a.service.key,'inbox'):null;
-      const bell=this.querySelector('.mobile-notifications-button');bell.href=inbox||'#home';
-      bell.toggleAttribute('aria-disabled',!inbox);
-      if(['#inbox','#notif'].includes(location.hash))bell.setAttribute('aria-current','page');else bell.removeAttribute('aria-current');
       const signature=JSON.stringify([state.roles,state.key,state.user.admin]);
       if(this.roleSignature!==signature){
         this.roleSignature=signature;
-        this.querySelector('[data-header-roles]').innerHTML=state.roles.map(r=>`<a href="${esc(url('/app',r.key,'home'))}" ${r.key===state.key?'aria-current="page"':''}><b>${esc(r.people?.join(', ')||r.title)}</b><small>${esc(r.roles?.join(', ')||'')}</small></a>`).join('');
+        const label=state.user.admin?'Выбор роли':'Профиль';
+        this.querySelector('summary').setAttribute('aria-label',label);
+        this.querySelector('.mobile-profile-menu p').textContent=label;
+        this.querySelector('[data-header-roles]').innerHTML=(state.user.admin?state.roles:[]).map(r=>`<a href="${esc(url('/app',r.key,'home'))}" ${r.key===state.key?'aria-current="page"':''}><b>${esc(r.people?.join(', ')||r.title)}</b><small>${esc(r.roles?.join(', ')||'')}</small></a>`).join('');
         this.querySelector('[data-header-tools]').innerHTML=(state.user.admin?'<a href="/staff">Сотрудники и назначения</a><a href="/step-feedback">Сообщения о проблемах</a><a href="/sales/register">Сводная продаж и реестр</a><a href="/">Трекер проектов</a><a href="/analytics">Аналитика</a><a href="/tasks">Задачи процесса</a>':'')+(a.service?.key==='service-lead'?`<a href="${esc(url('/service',a.service.key,'new-task'))}">Создать задачу сервиса</a>`:'');
       }
     }

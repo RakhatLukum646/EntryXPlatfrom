@@ -272,7 +272,8 @@ service_desk = configure_service(app, auth=auth, crm=crm)
 navigation = RoleNavigation(auth, webchat.agents, service_desk)
 
 from sales import configure_sales
-configure_sales(app, crm, engine, lock)
+FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+configure_sales(app, crm, engine, lock, FILES_DIR)
 
 from flow_console import configure_flow_console
 flow_console = configure_flow_console(app, crm, DB_PATH.with_name('flow-console.db'), engine=engine, lock=lock)
@@ -630,6 +631,7 @@ def app_css() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "app.css", media_type="text/css")
 
 
+@app.get('/sales-intake.js', include_in_schema=False)
 @app.get('/mobile-shell.js', include_in_schema=False)
 @app.get('/mobile-shell.css', include_in_schema=False)
 def mobile_shell_asset(request: Request) -> FileResponse:
@@ -807,7 +809,7 @@ async def bot_letter(request: Request) -> dict:
         raise HTTPException(409, str(exc)) from exc
 
 
-FILES_DIR = Path(os.getenv("FILES_DIR") or DB_PATH.parent / "files")
+
 import p7
 p7.configure(app,engine,FILES_DIR,own_task)
 from installations import configure_installations, access as installation_access

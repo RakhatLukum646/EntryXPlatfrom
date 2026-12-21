@@ -3,7 +3,8 @@ import re
 from datetime import date
 from decimal import Decimal, ROUND_FLOOR
 
-from fastapi import APIRouter, HTTPException, Request
+from uuid import uuid4
+from fastapi import UploadFile, Form, APIRouter, HTTPException, Request
 from urllib.parse import quote
 
 from fastapi.responses import RedirectResponse
@@ -54,6 +55,9 @@ def object_key(value):
 
 
 class NewSale(BaseModel):
+    doorsCount: int | None = Field(default=None, gt=0, le=999999)
+    channel: str = Field(default="", pattern="^(Звонок|WhatsApp|Тендер|Повторный)?$")
+    confirmedDuplicate: bool = False
     customerCompany: str = Field(default='', max_length=200)
     name: str = Field(min_length=1, max_length=200)
     # Необязательные поля формы «/создать» в чате: те же, что менеджер проверяет на П1/1.
@@ -81,9 +85,16 @@ def first_card_fields(body: NewSale, process) -> dict:
     out = {}
     if body.doorType:
         choices = doors.get("choices") or ["Технические", "Квартирные"]
-        if body.doorType not in choices:
+        if body.doorType in ("Межкомнатные", "Входные", "Разные"):
+            out["salesRequirements"] = "Тип дверей — " + body.doorType
+        elif body.doorType not in choices:
             raise HTTPException(422, "Тип дверей: выберите вариант из списка")
-        out["techDoors"] = body.doorType == choices[0]
+        if body.doorType in choices:
+            out["techDoors"] = body.doorType == choices[0]
+    if body.channel:
+        out["salesRequirements"] = (out.get("salesRequirements", "") + "\nКанал — " + body.channel).strip()
+    if body.doorsCount:
+        out["doorsCount"] = str(body.doorsCount)
     link = (body.gisLink or "").strip()
     if link and not re.match(r"https?://\S+$", link):
         raise HTTPException(422, "Ссылка 2ГИС должна начинаться с https://")
@@ -97,7 +108,7 @@ def first_card_fields(body: NewSale, process) -> dict:
     return out
 
 
-def configure_sales(app, crm, engine, lock):
+def configure_sales(app, crm, engine, lock, files_dir=None):
     from sales_workspace import configure_workspace
     configure_workspace(app, crm, engine, lock)
     router = APIRouter()
@@ -114,8 +125,34 @@ def configure_sales(app, crm, engine, lock):
         manager(request)
         return RedirectResponse("/app?agent=manager&question=" + quote("/создать") + "#achat", 303)
 
+    @router.get("/api/sales/suggestions")
+    def suggestions(request: Request):
+        from core_context import can_see_deal
+        manager(request)
+        return [{k: d.get(k) for k in ("id", "name", "customerCompany", "stage")}
+                for d in crm.list("opportunities") if can_see_deal(engine, d["id"])]
+
+    @router.post("/api/sales/preview")
+    def preview_source(request: Request, file: UploadFile):
+        from sales_intake import source_file, preview
+        manager(request)
+        return preview(*source_file(file))
+
+    @router.post("/api/sales/with-source")
+    def with_source(request: Request, file: UploadFile, draft: str = Form(...)):
+        from sales_intake import source_file
+        manager(request)
+        try:
+            body = NewSale.model_validate_json(draft)
+        except ValueError:
+            raise HTTPException(422, "Проверьте поля сделки")
+        return save(body, request, source_file(file))
+
     @router.post("/api/sales/deals")
     def create(body: NewSale, request: Request):
+        return save(body, request)
+
+    def save(body, request, source=None):
         manager(request)
         name = display_name(body.name)
         if not object_key(name) or name == "ЖК":
@@ -127,12 +164,22 @@ def configure_sales(app, crm, engine, lock):
         with lock:
             if hasattr(crm, 'refresh'):
                 crm.refresh('opportunities')
-            if any(object_key(d.get('name')) == object_key(name) for d in crm.list('opportunities')):
+            if not body.confirmedDuplicate and any(object_key(d.get('name')) == object_key(name) for d in crm.list('opportunities')):
                 raise HTTPException(409, "Объект с таким названием уже есть. Откройте его в CRM или уточните очередь и корпус.")
-            deal = crm.create("opportunities", {"name": name, "stage": SALES_START})
-            if extra:  # так же, как шаг записывает свои поля: обновлением сделки в CRM
-                crm.update("opportunities", deal["id"], extra)
-                deal = {**deal, **extra}
+            if not body.customerCompany.strip():
+                raise HTTPException(422, "Укажите заказчика")
+            extra["managerLogin"] = request.state.user
+            if source:
+                extra["salesTzSource"] = "От заказчика"
+            deal = crm.create("opportunities", {"name": name, "stage": SALES_START, **extra})
+            if source:
+                filename, data = source
+                doc_id = str(uuid4())
+                folder = files_dir / deal["id"]
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / (doc_id + "_source." + filename[-5:].lower().split(".")[-1])).write_bytes(data)
+                engine.store.add_doc(doc_id, deal["id"], "", "Источник ТЗ", filename, len(data), "manager")
+            deal = {**deal, **extra}
             engine.on_deal(deal)
         return {"id": deal["id"], "url": "/app?agent=manager#deal=" + deal["id"]}
 
