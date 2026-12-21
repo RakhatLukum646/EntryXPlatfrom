@@ -887,7 +887,8 @@ function clickAnswer(t, i) {
     const got = S.slots[t.id] || {}, miss = o.slots.filter(s => !got[s.kind]);
     if (miss.length) { S.err[t.id] = "Выберите файл: " + miss.map(s => "«" + s.label + "»").join(", "); renderPhone(); return; }
     if (o.slots.some(s => ((S.chk[t.id] || {})[s.kind] || {}).busy)) { S.err[t.id] = "Подождите: проверяю файл."; renderPhone(); return; }
-    answer(t, i, o.slots.flatMap(s => (Array.isArray(got[s.kind]) ? got[s.kind] : [got[s.kind]]).map(f => Object.assign(f, {kind: s.kind})))); return;
+    const more = (t.attach || []).flatMap(s => { const f = got[s.kind]; return f && !o.slots.some(x => x.kind === s.kind) ? [Object.assign(f, {kind: s.kind})] : []; });  // рендер и другие необязательные файлы идут вместе со слотами
+    answer(t, i, o.slots.flatMap(s => (Array.isArray(got[s.kind]) ? got[s.kind] : [got[s.kind]]).map(f => Object.assign(f, {kind: s.kind}))).concat(more)); return;
   }
   const extra = (t.attach || []).flatMap(s => { const f = (S.slots[t.id] || {})[s.kind]; return f ? [Object.assign(f, {kind: s.kind})] : []; });
   if (o.save && extra.length) { answer(t, i, extra); return; }
