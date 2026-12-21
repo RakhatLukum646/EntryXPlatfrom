@@ -1652,7 +1652,14 @@ class Engine:
             if step.get("branch") == "factory_shift" and not str(fields.get("shiftReason") or "").strip():
                 raise ValueError("Укажите причину переноса срока заводом.")
 
-        review = self.document_reviewer.validate(step, opt, {**deal, **stored}, files, checks, task_id) if self.document_reviewer else {}
+        try:
+            review = self.document_reviewer.validate(step, opt, {**deal, **stored}, files, checks, task_id) if self.document_reviewer else {}
+        except ValueError as exc:  # проверка документов рекомендательная: подтверждённый человеком ответ идёт дальше
+            from core_context import Advisory, advisory_ok
+            if not advisory_ok.get():
+                raise Advisory(str(exc)) from exc
+            self.store.log(deal_id, "doc_check_skipped", f"проверка не пройдена, менеджер продолжил сам. {exc}"[:900])
+            review = {}
         extracted = {k: v for k, v in review.get("prefill", {}).items() if k in PROCESS["fields"] and k not in stored}
         # Повторная загрузка счёта обновляет его реквизиты; старый авансовый счёт остаётся отдельным видом.
         stored.update(extracted)

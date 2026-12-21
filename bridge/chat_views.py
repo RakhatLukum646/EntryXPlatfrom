@@ -166,7 +166,8 @@ class ChatViews:
         if due_text:
             tags.append(due_text)
         tags.append("держит переход" if holds else "переход не держит")
-        person = PROCESS["roles"][row[4]]["person"]
+        from core_context import task_person
+        person = task_person(self.engine, row[0], row[4])
         title = clean_title(task.get("title"))
         lead = "⚠️ " if (step_of(row) or {}).get("branch") else ""
         return (

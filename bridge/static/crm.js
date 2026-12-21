@@ -82,17 +82,33 @@ function modal(content) {
 }
 $("#close").onclick = () => dialog.close();
 async function api(url, body) {
+  const stop = new AbortController(),
+    timer = setTimeout(() => stop.abort(), 45000);
   const r = await fetch(url, {
+    signal: stop.signal,
     cache: "no-store",
     headers: { "X-Entryx": "crm", "Content-Type": "application/json" },
     ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+  }).catch((e) => {
+    throw Error(
+      e.name === "AbortError"
+        ? "Сервер отвечает слишком долго. Повторите через минуту."
+        : "Нет связи с сервером",
+    );
   });
+  clearTimeout(timer);
   const x = await r.json().catch(() => ({}));
   if (r.status === 401)
     location.assign(
       "/login?next=" +
         encodeURIComponent(location.pathname + location.search + location.hash),
     );
+  if (r.status === 409 && x.advisory && body && !body.confirm_checks) {
+    // Проверка документа рекомендательная: спрашиваем, а не запираем шаг.
+    if (confirm(x.detail + "\n\nПроверка рекомендательная. Всё равно продолжить?"))
+      return api(url, { ...body, confirm_checks: true });
+    throw Error(x.detail);
+  }
   if (!r.ok)
     throw Error(
       typeof x.detail === "string"

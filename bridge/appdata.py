@@ -283,7 +283,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         + (loaders_before(row[1], views.crm.list("opportunities")) if step.get("loaders_history") else [])
         + ([i for i in sales_book.info(row[1], row[4])
             if i['label'] not in {x['label'] for x in step.get('info') or []}] if sales_book else []),
-        "mail": mail_preview(store, step, whole, row),
+        "mail": mail_preview(store, step, whole, row, views.engine),
         # Готовый текст, который человек копирует и отправляет сам (водителю).
         # Письмо заводу с порядком погрузки собирается из состава фуры.
         "message": trucks.letter(step["truck"]) if step.get("id") == "5/1" and trucks.get(step.get("truck"))
@@ -315,12 +315,12 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     }
 
 
-def mail_preview(store, step: dict, deal: dict, row: tuple) -> dict | None:
+def mail_preview(store, step: dict, deal: dict, row: tuple, engine=None) -> dict | None:
     """Письмо, которое бот отправит по кнопке «Отправить»: кому, тема, текст, вложения."""
     mail = step.get("mail")
     if not mail:
         return None
-    values = {**deal, "person": PROCESS["roles"][row[4]]["person"]}
+    values = {**deal, "person": task_person(engine, row[0], row[4]) if engine and row[0] else PROCESS["roles"][row[4]]["person"]}
     files = [doc_out(d[-1]) for kind in mail.get("attach") or [] for d in [store.docs(deal.get("id") or row[1], kind)] if d]
     return {"to_field": mail.get("to"), "subject": fill(mail.get("subject") or "", values) or "",
             "body": fill(mail.get("body") or "", values) or "", "files": files}
@@ -390,7 +390,8 @@ def progress_of(views: ChatViews, deal: dict) -> dict:
 
     def item(role: str, title: str, state: str, card: str = "", task_id: str = "") -> dict:
         r = PROCESS["roles"][role]
-        return {"person": r["person"], "role": r["name"], "title": title, "state": state, "card": card, "id": task_id}
+        return {"person": task_person(views.engine, task_id, role) if task_id else r["person"], "role": r["name"],
+                "title": title, "state": state, "card": card, "id": task_id}
 
     steps, side = [], []
     if key in STAGES and not STAGES[key].get("service") and key != "OPLACHENO":

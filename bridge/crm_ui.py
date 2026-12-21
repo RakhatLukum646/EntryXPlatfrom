@@ -11,7 +11,7 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse
 
-from core_context import can_see_deal, can_see_task
+from core_context import can_see_deal, identity
 from engine import (
     BUSINESS_TZ,
     PROCESS,
@@ -253,18 +253,26 @@ def configure_crm(app, engine, crm, auth, lock, pto):
     def tasks(request, deal):
         agents = request.state.agents
         result = []
+        accounts = getattr(engine, "accounts", None)
+        assigned_all = accounts.deal_assignments(deal["id"]) if accounts else {}
+        login = identity.get()
         for tid, stage, role, done, due, at, blocking, raw in db.execute(
             "SELECT id,stage,role,done,due,at,blocking,spec FROM task WHERE deal_id=? ORDER BY rowid",
             (deal["id"],),
         ).fetchall():
             meta = ROLES.get(role, {})
-            assignment = (
-                engine.accounts.assignment(tid)
-                if getattr(engine, "accounts", None)
-                else None
-            )
+            assignment = assigned_all.get(tid)
             agent = meta.get("agent")
-            mine = (agents is None or agent in agents) and can_see_task(engine, tid)
+            mine = (agents is None or agent in agents) and (
+                login is None
+                or accounts is None
+                or bool(
+                    assignment
+                    and assignment["active"]
+                    and assignment["login"] == login
+                    and assignment["role"] in json.loads(assignment["roles"])
+                )
+            )
             spec = json.loads(raw or "{}")
             result.append(
                 {

@@ -112,7 +112,7 @@ sync_pass = threading.Lock()  # обходы CRM идут по одному; з�
 app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
-from core_context import identity as core_identity, can_see_task, can_see_deal
+from core_context import identity as core_identity, can_see_task, can_see_deal, advisory_ok, Advisory
 import installation_switch
 from staff import configure_staff
 assign_staff_tasks = configure_staff(app,auth,engine,crm,PROCESS)
@@ -859,15 +859,30 @@ async def answer_api(request: Request) -> dict:
         files.append((f.get("name") or "file", data, f.get("kind") or ""))  # kind: какой документ из карточки
 
     def run() -> dict:
-        verify_files(row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
-        verify_seal(row, int(body.get("opt") or 0), files, body.get("checks") or [])
+        advisory_ok.set(bool(body.get("confirm_checks")))
+        who = f"{auth.users[request.state.user]['name']} ({request.state.user})"
+
+        def advise(fn, *args):
+            """Проверка документа рекомендательная: без подтверждения — вопрос человеку, с ним — идём дальше и пишем в журнал,
+            где проверка не справилась (копим документы и смотрим, где ИИ ошибается)."""
+            try:
+                return fn(*args)
+            except Advisory:
+                raise
+            except ValueError as exc:
+                if not advisory_ok.get():
+                    raise Advisory(str(exc)) from exc
+                engine.store.log(row[1], "doc_check_skipped", f"{who}: проверка не пройдена, продолжил сам. {exc}"[:900])
+
+        advise(verify_files, row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
+        advise(verify_seal, row, int(body.get("opt") or 0), files, body.get("checks") or [])
         step = step_of(row) or {}
         opts = options_of(step)
         idx = int(body.get("opt") or 0)
         if 0 <= idx < len(opts):
             # Медленное распознавание до замка; engine.answer повторно сверяет факты с актуальной сделкой.
-            reviewer.validate(step, opts[idx], {**card_deal(row), **(body.get("fields") or {})},
-                              files, body.get("checks") or [], task_id)
+            advise(reviewer.validate, step, opts[idx], {**card_deal(row), **(body.get("fields") or {})},
+                   files, body.get("checks") or [], task_id)
             if step.get('sales_workspace'):
                 from sales_book import book_of
                 for name, data, kind in files:
@@ -918,6 +933,8 @@ async def answer_api(request: Request) -> dict:
         res = await run_in_threadpool(run)
     except Pending as exc:  # ответ принят, задачу закроет бот (ПТО готовит файл)
         return {"ok": True, "pending": True, "reply": str(exc), "files": [], "fields": {}}
+    except Advisory as exc:
+        return JSONResponse({"detail": str(exc), "advisory": True}, status_code=409)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:

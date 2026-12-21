@@ -322,6 +322,12 @@ class CoreAccounts:
             row = db.execute('SELECT a.*,u.name,u.twenty_member_id,u.active,u.roles FROM core_assignments a JOIN core_accounts u USING(login) WHERE task_id=?',(task_id,)).fetchone()
             return dict(row) if row else None
 
+    def deal_assignments(self, deal_id):
+        """Все назначения сделки одним запросом: {task_id: строка}. Доска CRM раньше открывала базу на каждую задачу."""
+        with self.connect() as db:
+            rows = db.execute('SELECT a.*,u.name,u.twenty_member_id,u.active,u.roles FROM core_assignments a JOIN core_accounts u USING(login) WHERE a.deal_id=?',(deal_id,)).fetchall()
+            return {r['task_id']: dict(r) for r in rows}
+
     def visible(self, task_id, login):
         assigned = self.assignment(task_id)
         return bool(assigned and assigned['active'] and assigned['login']==login and assigned['role'] in json.loads(assigned['roles']))

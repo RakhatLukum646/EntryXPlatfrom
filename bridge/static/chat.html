@@ -795,7 +795,12 @@ async function answer(t, i, files) {
       await new Promise(resolve=>setTimeout(resolve,1200));
       r = await sendAnswer();
     }
-    const d = await r.json().catch(() => ({}));
+    let d = await r.json().catch(() => ({}));
+    if (r.status === 409 && d.advisory && !body.confirm_checks && confirm(d.detail + "\n\nПроверка рекомендательная. Всё равно продолжить?")) {
+      body.confirm_checks = true;  // менеджер подтвердил: идём дальше, сервер пишет в журнал, где проверка не справилась
+      r = await sendAnswer();
+      d = await r.json().catch(() => ({}));
+    }
     if (!r.ok) throw new Error(d.detail || (r.status >= 500
       ? "Не удалось завершить действие. Обновите экран и проверьте статус задачи перед повторной попыткой."
       : "Не удалось выполнить действие (" + r.status + ")."));
