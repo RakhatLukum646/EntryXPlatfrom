@@ -398,6 +398,34 @@ class NewDealFromChat(Base):
                                                  "salesContactName": "Асхат",
                                                  "salesContactPhone": "+77011234567"}])
 
+    def test_manager_can_start_a_deal_with_the_customer_contract(self):
+        from uuid import uuid4
+        from engine import step_of, upload_kinds
+
+        client = self.client(MANAGER)
+        records = {}
+
+        def create(kind, data):
+            row = {"id": str(uuid4()), **data}
+            records.setdefault(kind, {})[row["id"]] = row
+            return row
+
+        with (
+            patch.object(app.crm, "create", side_effect=create),
+            patch.object(app.crm, "get", side_effect=lambda kind, key: records.get(kind, {}).get(key, {})),
+        ):
+            draft = {"name": "ЖК С договором", "customerCompany": "ТОО Тест"}
+            self.assertEqual(client.post("/api/sales/deals", json={**draft, "startStage": "SVERKA"}).status_code, 422)
+            result = client.post("/api/sales/deals", json={**draft, "startStage": "DOGOVOR"})
+        self.assertEqual(result.status_code, 200, result.text)
+        deal_id = result.json()["id"]
+        self.assertEqual(records["opportunities"][deal_id]["stage"], "DOGOVOR")
+        task_id, = records["tasks"]
+        step = step_of(app.engine.store.task_row(task_id))
+        self.assertEqual(step["id"], "1/1")
+        self.assertEqual(upload_kinds(step["options"][0]), ["contract", "spec"])
+        self.assertEqual(app.auth.accounts.assignment(task_id)["login"], MANAGER)
+
 
 class CrmDeleteDeal(Base):
     DEAL = "11111111-1111-4111-8111-111111111111"

@@ -1,5 +1,6 @@
 """Small sales extension of the existing deal process, not a separate CRM."""
 import re
+from typing import Literal
 from datetime import date
 from decimal import Decimal, ROUND_FLOOR
 
@@ -56,6 +57,7 @@ def object_key(value):
 
 
 class NewSale(BaseModel):
+    startStage: Literal["SALES_NEW", "DOGOVOR"] = SALES_START
     doorsCount: int | None = Field(default=None, gt=0, le=999999)
     channel: str = Field(default="", pattern="^(Звонок|WhatsApp|Тендер|Повторный)?$")
     confirmedDuplicate: bool = False
@@ -171,6 +173,8 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
 
     def save(body, request, source=None):
         manager(request)
+        if source and body.startStage == "DOGOVOR":
+            raise HTTPException(422, "Загрузите подписанный договор и спецификацию в первой задаче сделки")
         name = display_name(body.name)
         if not object_key(name) or name == "ЖК":
             raise HTTPException(422, "Введите название объекта")
@@ -209,7 +213,7 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
                 raise HTTPException(422, "Выберите активного менеджера, которому можно назначить новую сделку")
             if source:
                 extra["salesTzSource"] = "От заказчика"
-            deal = crm.create("opportunities", {"name": name, "stage": SALES_START, **extra})
+            deal = crm.create("opportunities", {"name": name, "stage": body.startStage, **extra})
             if accounts:
                 accounts.include_created_deal(owner, deal["id"], request.state.user)
             if source:
@@ -221,7 +225,7 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
                 engine.store.add_doc(doc_id, deal["id"], "", SOURCE_KIND, filename, len(data), "manager")
                 from sales_book import book_of
                 book_of(engine).add(deal["id"], "intake", intake["fields"])
-            deal = {**deal, **extra}
+            deal = {**deal, **extra, "stage": body.startStage}
             engine.on_deal(deal)
         return {"id": deal["id"], "url": "/app?agent=manager#deal=" + deal["id"]}
 

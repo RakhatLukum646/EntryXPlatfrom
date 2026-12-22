@@ -916,6 +916,9 @@ dialog.nd::backdrop {
   text-align: left;
   cursor: pointer;
 }
+.nd-upload[hidden] {
+  display: none;
+}
 .nd-upload svg {
   flex-shrink: 0;
 }

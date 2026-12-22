@@ -42,7 +42,11 @@ const salesIntake = (() => {
       '. <a href="/app?agent=manager#deal='+encodeURIComponent(hit.id)+'">Открыть её</a> или создать новую?</p>';
   }
   function refresh() {
-    el('sale-warning').innerHTML = warning(data());
+    const draft = data();
+    const startsWithContract = draft.startStage === 'DOGOVOR';
+    el('deal-upload').hidden = startsWithContract;
+    el('deal-contract-hint').hidden = !startsWithContract;
+    el('sale-warning').innerHTML = warning(draft);
     el('sale-warning').hidden = !el('sale-warning').innerHTML;
     el('new-deal-send').disabled = !!(question(data()) || sending || reading);
     el('new-deal-send').textContent = sending?'Создаю…':'Создать сделку';
@@ -116,7 +120,9 @@ const salesIntake = (() => {
       (error?'<p role="alert">'+esc(error)+'</p>':'')+
       (reading?'':q?esc(q):'<p>Готово, проверьте:</p><div class="sale-card"><small><mark>Черновик сделки</mark> ещё не создана</small><b>'+esc(d.name)+'</b>'+
       row('Заказчик',d.customerCompany)+row('Контакт',[d.contactName,d.contactPhone].filter(Boolean).join(' · '))+
-      row('Двери',[d.doorsCount,d.doorType].filter(Boolean).join(' '))+row('ТЗ',file?.name)+row('Воронка','Продажа · П1')+
+      row('Двери',[d.doorsCount,d.doorType].filter(Boolean).join(' '))+
+      (d.startStage === 'DOGOVOR' ? '' : row('ТЗ',file?.name))+
+      row('Начальный этап',d.startStage === 'DOGOVOR' ? 'Договор с заказчиком' : 'П1 · Новая сделка')+
       row('Ответственный',(S.who?.split(' · ')[0]||S.login)+' (вы)')+warning(d)+
       '<div class="sale-row"><button class="sale-submit" data-sale-create '+(sending?'disabled':'')+'>Создать сделку</button><button class="sale-edit" data-sale-edit>Изменить</button></div></div>');
   }
@@ -127,7 +133,7 @@ const salesIntake = (() => {
     return result;
   }
   source.onchange=async()=>{
-    const selected=source.files[0];if(!selected||sending)return;
+    const selected=source.files[0];if(!selected||sending||data().startStage==='DOGOVOR')return;
     if(!dialog.open&&!chat){reset();chat=true;suggest(generation);}
     file=selected;spec=null;source.value='';reading=true;error='';note='Разбираю спецификацию…';refresh();
     const body=new FormData();body.append('file',selected);
@@ -153,8 +159,9 @@ const salesIntake = (() => {
     sending=true;error='';refresh();
     try{
       const body=new FormData();body.append('draft',JSON.stringify(d));
-      if(file)body.append('file',file);
-      const result=await request(file?'with-source':'deals',file?{body}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
+      const sourceFile = d.startStage === 'DOGOVOR' ? null : file;
+      if(sourceFile)body.append('file',sourceFile);
+      const result=await request(sourceFile?'with-source':'deals',sourceFile?{body}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
       dialog.close();reset();
       if(document.body.classList.contains('mobile-shell-open')||S.agent!=='manager'){location.assign(result.url);return;}
       await loadMe();go('pchat',result.id);

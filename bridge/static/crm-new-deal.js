@@ -1,6 +1,6 @@
 "use strict";
 // Форма «Новая сделка» для CRM. Те же поля и те же запросы, что у формы на главном экране моста:
-// сделка создаётся только кнопкой, на этапе П1, ответственный — тот, кто её создал.
+// Сделка создаётся на выбранном этапе и назначается менеджеру.
 window.crmNewDeal = (() => {
   const types = ["Технические", "Межкомнатные", "Квартирные", "Разные"];
   const channels = ["Звонок", "WhatsApp", "Тендер", "Повторный"];
@@ -19,7 +19,12 @@ window.crmNewDeal = (() => {
     dlg.setAttribute("aria-labelledby", "nd-title");
     dlg.innerHTML = `<form id="nd-form" novalidate>
 <div class="nd-handle"></div>
-<div class="nd-head"><div><h2 id="nd-title">Новая сделка</h2><span>Воронка «Продажа» · этап П1</span></div><button type="button" class="nd-close">Закрыть</button></div>
+<div class="nd-head"><h2 id="nd-title">Новая сделка</h2><button type="button" class="nd-close">Закрыть</button></div>
+<fieldset><legend>Начать с этапа</legend>
+<label><input type="radio" name="startStage" value="SALES_NEW" checked><span>П1 · Новая сделка</span></label>
+<label><input type="radio" name="startStage" value="DOGOVOR"><span>Договор с заказчиком</span></label>
+</fieldset>
+<small id="nd-contract-hint" class="nd-hint" hidden>Подписанный договор и спецификацию можно загрузить в первой задаче.</small>
 <button type="button" class="nd-upload">${icon}<span><b>Загрузить ТЗ или спецификацию</b><small id="nd-file">Ассистент сам заполнит поля ниже</small></span></button>
 <input type="file" id="nd-source" accept=".pdf,.docx,.doc,.xlsx,.xls" hidden>
 <label>ЖК / объект<input name="name" required maxlength="200" placeholder="Например, ЖК Highvill" list="nd-objects" autocomplete="off"></label>
@@ -70,6 +75,8 @@ window.crmNewDeal = (() => {
       hit = known.find((x) => similar(norm(x.name), norm(d.name))) ||
         known.find((x) => similar(norm(x.customerCompany), norm(d.customerCompany))),
       warning = dlg.querySelector("#nd-warning");
+    dlg.querySelector(".nd-upload").hidden = d.startStage === "DOGOVOR";
+    dlg.querySelector("#nd-contract-hint").hidden = d.startStage !== "DOGOVOR";
     warning.hidden = !hit;
     warning.innerHTML = hit
       ? `Похоже, такая сделка уже есть — ${text(hit.name)} · ${text(hit.stage === "SALES_NEW" ? "П1" : hit.stage)}. <a href="#deal/${encodeURIComponent(hit.id)}">Открыть её</a> или создать новую?`
@@ -151,7 +158,7 @@ window.crmNewDeal = (() => {
     refresh();
     try {
       let result;
-      if (file) {
+      if (file && d.startStage !== "DOGOVOR") {
         const body = new FormData();
         body.append("draft", JSON.stringify(d));
         body.append("file", file);

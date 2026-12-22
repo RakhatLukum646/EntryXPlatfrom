@@ -124,6 +124,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 #new-deal-cancel,#deal-upload{color:#2457ed;background:white;border:none;font-size:15px;font-weight:500}
 #deal-upload{display:flex;align-items:center;gap:12px;padding:15px;text-align:left;background:#eaf0fd;border:1.5px dashed #b9c7ee;border-radius:14px;font-weight:600;overflow-wrap:anywhere}
 #deal-upload .sale-note{font-weight:400;font-size:12.5px;margin-top:2px}
+#deal-upload[hidden],#deal-contract-hint[hidden]{display:none}
 .sale-submit,.sale-edit{background:#2457d6;color:white;font-size:16px;font-weight:600;min-height:50px;padding:0 14px;border:none;border-radius:14px;flex:1}
 .sale-edit{flex:0 0 auto;background:white;color:#16181d;border:1px solid #d7dae1}
 .sale-submit:disabled{color:#8a8f98;background:#e6e6e2}
@@ -139,7 +140,12 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <dialog class="feedback-sheet" id="new-deal-dialog" aria-labelledby="new-deal-title">
 <form id="new-deal-form">
 <div class="handle"></div>
-<div class="sale-row"><div><h2 id="new-deal-title">Новая сделка</h2><span class="sale-note">Воронка «Продажа» · этап П1</span></div><button type="button" id="new-deal-cancel">Закрыть</button></div>
+<div class="sale-row"><h2 id="new-deal-title">Новая сделка</h2><button type="button" id="new-deal-cancel">Закрыть</button></div>
+<fieldset><legend>Начать с этапа</legend>
+<label><input type="radio" name="startStage" value="SALES_NEW" checked><span>П1 · Новая сделка</span></label>
+<label><input type="radio" name="startStage" value="DOGOVOR"><span>Договор с заказчиком</span></label>
+</fieldset>
+<small id="deal-contract-hint" class="sale-note" hidden>Подписанный договор и спецификацию можно загрузить в первой задаче.</small>
 <button type="button" id="deal-upload"><span id="sale-icon"></span><span>Загрузить ТЗ или спецификацию<span class="sale-note" id="sale-file">Ассистент сам заполнит поля ниже</span></span></button>
 <label>ЖК / объект<input name="name" required maxlength="200" placeholder="Например, ЖК Highvill" list="sale-objects" autocomplete="off"></label>
 <datalist id="sale-objects"></datalist>
@@ -155,7 +161,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
 </form></dialog>
 <script src="/logistics.js?v=2"></script>
-<script src="/sales-intake.js?v=2"></script>
+<script src="/sales-intake.js?v=3"></script>
 <script src="/bot.js?v=3"></script>
 <script src="/discussions.js"></script><script src="/step-extras.js"></script>
 <script>
