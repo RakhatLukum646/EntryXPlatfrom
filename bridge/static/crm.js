@@ -111,7 +111,7 @@ async function api(url, body) {
     );
   if (r.status === 409 && x.advisory && body && !body.confirm_checks) {
     // Проверка документа рекомендательная: спрашиваем, а не запираем шаг.
-    if (confirm(x.detail + "\n\nПроверка рекомендательная. Всё равно продолжить?"))
+    if (confirm(x.detail + "\n\nПроверка рекомендательная. Продолжить без проверки?"))
       return api(url, { ...body, confirm_checks: true });
     throw Error(x.detail);
   }
@@ -427,7 +427,7 @@ function fields(d) {
     if (g === "Завод" && idx >= 9)
       cells += `<div><label>Завод требует аванс</label>${f.needFactoryAdvance ? "Да" : "Нет"}</div>`;
     if (g === "Завод" && idx >= 8)
-      cells += `<div><label>Тип дверей</label>${f.techDoors ? "Технические" : "Квартирные"} · BI-стандарты: ${f.biGroup ? "да" : "нет"}</div>`;
+      cells += `<div><label>Тип дверей</label>${esc(d.salesDoorType || (f.techDoors ? "Технические" : "Квартирные"))} · BI-стандарты: ${f.biGroup ? "да" : "нет"}</div>`;
     if (g === "Логистика" && idx >= 16)
       cells += `<div><label>Брак или недостача</label>${f.hasDefect ? link(chat(d), "Рекламация") : "Нет"}</div><div><label>Оригиналы</label>${f.originalsReceived ? "В бухгалтерии" : f.salesPaperOriginals ? "Ожидаются" : "—"}</div>`;
     if (cells) body += `<h3>${g}</h3><div class="fields">${cells}</div>`;

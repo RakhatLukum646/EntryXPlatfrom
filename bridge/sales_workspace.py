@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from core_context import can_see_task
-from engine import PROCESS, step_of
+from engine import PROCESS, step_of, door_kind
 from sales_book import book_of
 from sales_quote_reader import factory_key, factory_names, metadata, quote_ocr, structured_quote
 
@@ -33,6 +33,7 @@ class QuoteInput(BaseModel):
     data: str = Field(default='', max_length=36_000_000)
     confirm_checks: bool = False
     manual_total: str | None = Field(default=None, max_length=32)
+    manual_quantity: int | None = Field(default=None, ge=1, le=999999)
 
 
 class Selection(BaseModel):
@@ -119,7 +120,8 @@ def configure_workspace(app, crm, engine, lock):
         except ValueError:
             raise
         except Exception as exc:
-            raise ValueError('Не удалось прочитать просчёт. Попросите у завода текстовый PDF или Excel.') from exc
+            raise ValueError(f'Файл {suffix} не прочитан. Цена не попадёт в калькулятор. '
+                             'Совет: введите сумму и количество вручную или загрузите другой файл.') from exc
         facts = quote_facts(read)
         if suffix == '.txt':
             _, price = book.verify('sales_factory_quotes', name, data, deal)
@@ -133,12 +135,14 @@ def configure_workspace(app, crm, engine, lock):
             except ValueError:
                 raise
             except Exception as exc:
-                raise ValueError('Не удалось сверить документ. Проверьте файл или запросите новый просчёт.') from exc
+                raise ValueError('Файл не сверен: позиции и итог не разобраны. Расчёт может быть неверным. '
+                                 'Совет: введите сумму и количество вручную или загрузите другой файл.') from exc
         quantity = facts.get('quantity')
         planned = deal.get('doorsCount')
         facts['warnings'] = []
         if quantity and planned and quantity != float(planned):
-            facts['warnings'].append(f'В просчёте {quantity} шт, в ТЗ сделки {planned} шт. Проверьте.')
+            facts['warnings'].append(f'В просчёте {quantity} шт, в ТЗ сделки {planned} шт. Цена может быть на другое '
+                                     'количество. Совет: уточните у завода, на какое количество цена.')
         return facts
 
     @app.post('/api/sales/workspace/quotes/preview')
@@ -184,7 +188,8 @@ def configure_workspace(app, crm, engine, lock):
             selected = book.selection(deal['id'])
             latest = book.version(deal['id'])
             return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'),
-                             'door_kind': 'technical' if deal.get('techDoors') is True else 'apartment',
+                             'door_kind': {'Технические': 'technical', 'Межкомнатные': 'interior', 'Разные': ''}.get(
+                                 door_kind(deal), 'apartment'),
                              'requested_days': deal.get('salesRequestedProductionDays')},
                     'task': {'id': row[0], 'step': (step_of(row) or {}).get('id'), 'role': row[4]},
                     'quotes': quotes, 'quote_history': history, 'selection': selection, 'versions': versions,
@@ -228,18 +233,37 @@ def configure_workspace(app, crm, engine, lock):
             _, _, deal = context(request, task_id, agent, True, ('yulia',))
             facts = {}
             content = b''
-            read_failure = None
+            read_failure, kept = None, None
+
+            def manual(reason):
+                """Без проверки: цену и количество вводит человек. Пустую цену нулём не заменяем."""
+                from decimal import Decimal
+                from sales_book import number
+                total = number(value.manual_total, 'Сумма по просчёту', .01) if value.manual_total else None
+                quantity = value.manual_quantity
+                positions = [{'name': value.factory.strip() or 'Двери', 'quantity': quantity,
+                              'factory_price': str((total / quantity).quantize(Decimal('.01')))}] if total and quantity else []
+                marks = ['Не проверено системой'] + ([] if total else ['Цена не введена'])
+                return {'price': str(total) if total else None, 'currency': None, 'quantity': quantity,
+                        'positions': positions, 'warnings': [*marks, reason]}
+
             if value.status == 'received':
-                content = raw(value.data)
-                try:
-                    facts = read_quote(value.name, content, deal)
-                except ValueError as exc:
-                    if not value.confirm_checks:
-                        return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
-                    from sales_book import number
-                    total = number(value.manual_total, 'Подтверждённый итог просчёта', .01)
-                    read_failure = f'Проверка файла пропущена вручную: {exc}'
-                    facts = {'price': str(total), 'currency': None, 'warnings': [read_failure]}
+                if not value.data and value.confirm_checks and value.quote_id:
+                    # Цену к уже принятому без проверки просчёту вводят позже, файл повторно не нужен.
+                    kept = book.quote(deal['id'], str(value.quote_id))
+                    if not kept or not kept.get('unchecked') or not kept.get('document'):
+                        raise ValueError('Выберите файл просчёта.')
+                    read_failure = kept.get('check_warning') or 'Проверка файла пропущена вручную'
+                    facts = manual(read_failure)
+                else:
+                    content = raw(value.data)
+                    try:
+                        facts = read_quote(value.name, content, deal)
+                    except ValueError as exc:
+                        if not value.confirm_checks:
+                            return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
+                        read_failure = f'Проверка файла пропущена вручную: {exc}'
+                        facts = manual(read_failure)
             with lock:
                 login, row, deal = context(request, task_id, agent, True, ('yulia',))
                 factory = value.factory.strip() or facts.get('supplier')
@@ -261,14 +285,18 @@ def configure_workspace(app, crm, engine, lock):
                 document, price, currency = None, None, None
                 if value.status == 'received':
                     price = facts['price']
-                    from sales_book import number
-                    number(price, 'Цена из просчёта', .01)
+                    if price is not None:
+                        from sales_book import number
+                        number(price, 'Цена из просчёта', .01)
                     currency = facts['currency'] or value.currency
-                    if not currency:
+                    if price is not None and not currency:
                         raise ValueError('Выберите валюту: в файле она не указана однозначно.')
-                    directory, public = paths()
-                    docs = engine.save_files(deal['id'], task_id, 'sales_factory_quotes', [(value.name, content)], 'yulia', directory, public)
-                    document = docs[-1]['id']
+                    if kept:
+                        document = kept['document']
+                    else:
+                        directory, public = paths()
+                        docs = engine.save_files(deal['id'], task_id, 'sales_factory_quotes', [(value.name, content)], 'yulia', directory, public)
+                        document = docs[-1]['id']
                 warnings = list(facts.get('warnings', []))
                 if facts.get('supplier') and factory_key(facts['supplier']) != factory_key(factory):
                     warnings.append(f'В файле поставщик {facts["supplier"]}, вы ввели «{factory}».')
@@ -293,9 +321,11 @@ def configure_workspace(app, crm, engine, lock):
                     'terms': terms, 'terms_details': value.terms.strip(), 'payment_mode': value.payment_mode, 'status': value.status,
                     'price': str(price) if price is not None else None, 'currency': currency, 'document': document,
                     'positions': facts.get('positions') or [], 'warnings': warnings,
+                    'unchecked': bool(read_failure), 'check_warning': read_failure,
                     'remind_on': (date.today() + timedelta(days=3)).isoformat()}, login)
                 if read_failure:
-                    engine.store.log(deal['id'], 'doc_check_skipped', f'{login}: {value.name}. {read_failure}'[:900])
+                    engine.store.log(deal['id'], 'doc_check_skipped',
+                                     f'{login}: {value.name or "цена введена позже"}. {read_failure}'[:900])
                 if old and deal.get('stage') == 'SALES_NEGOTIATE' and book.latest(deal['id'], 'selection') and (
                         book.latest(deal['id'], 'selection')['quote_id'] == identifier):
                     book.price_revision(deal, old, record)

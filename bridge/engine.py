@@ -217,6 +217,26 @@ def payment_rest(deal: dict) -> str:
     return str(int(rest) if rest == rest.to_integral_value() else rest) if rest > 0 else ""
 
 
+DOOR_DATIVE = {"Технические": "техническим", "Квартирные": "квартирным", "Межкомнатные": "межкомнатным",
+               "Разные": "разным"}
+# Сколько штук каждого типа отмечают в сделке с разными дверями (в CRM отдельных полей нет).
+DOOR_MIX = ("salesDoorsTechnical", "salesDoorsApartment", "salesDoorsInterior")
+
+
+def door_kind(deal: dict) -> str:
+    """Тип дверей сделки; у старых сделок без него — по галочке «Технические двери»."""
+    kind = deal.get("salesDoorType")
+    return kind if kind in DOOR_DATIVE else "Технические" if deal.get("techDoors") else "Квартирные"
+
+
+def render_required(values: dict) -> bool:
+    """Рендер нужен для квартирных и межкомнатных дверей, в том числе в составе «Разных»."""
+    kind = values.get("salesDoorType")
+    if kind == "Разные":
+        return any(str(values.get(k) or "0") not in ("0", "") for k in DOOR_MIX[1:])
+    return kind in ("Квартирные", "Межкомнатные")
+
+
 def fill(text: str, deal: dict) -> str | None:
     """«{deal}: Данил, …» → «ЖК Атлант: Данил, …». Поля сделки — по имени. Нет значения — None.
 
@@ -224,7 +244,9 @@ def fill(text: str, deal: dict) -> str | None:
     `{поле|текст}` — если поле пустое, подставить текст (тогда None не будет).
     """
     ours = str(deal.get("ourCompany") or "").strip()
+    kind = door_kind(deal)
     values = {"deal": short_name(deal.get("name")), "deliveryDate": delivery_date(deal),
+              "doorKind": kind, "doorKindDative": DOOR_DATIVE[kind],
               "managerName": deal.get("managerName"),  # имя менеджера этого заказа: подставляет тот, кто показывает текст
               "paymentRest": payment_rest(deal), "overdueDays": overdue_days(deal),
               "contractPaymentDue": deal.get("contractPaymentDue") or deal.get("paymentDue"),
@@ -697,9 +719,9 @@ def step_of(row: tuple) -> dict | None:
             step.update(fields=current["fields"], ask=current["ask"])
         elif step_id == "П2/1":
             fields = step.get("fields") or []
-            if not any(field["key"] == "techDoors" for field in fields):
-                door_type = next(field for field in STEP_CATALOG[step_id]["fields"] if field["key"] == "techDoors")
-                step["fields"] = [door_type, *fields]
+            if not any(field["key"] == "salesDoorType" for field in fields):
+                door = [f for f in STEP_CATALOG[step_id]["fields"] if f["key"] in ("salesDoorType", *DOOR_MIX)]
+                step["fields"] = [*door, *(f for f in fields if f["key"] != "techDoors")]
             optional = step.get("optional_docs") or []
             if "sales_render" not in optional:
                 step["optional_docs"] = [*optional, "sales_render"]
@@ -1164,12 +1186,13 @@ class Engine:
         now = datetime.now(timezone.utc)
         late = any(due and datetime.fromisoformat(due.replace("Z", "+00:00")) < now for *_, due in rows)
 
+        from core_context import task_person
         def who(row: tuple) -> str:
             # Задача, которая откроется только к дате (available_field), у человека ещё не видна:
             # в CRM пишем дату, а не «сейчас на нём».
             step = step_of(row[:8]) or {}
             later = None if deal is None or self.available(step, deal) else self.available_on(step, deal)
-            text = f"{PROCESS['roles'][row[4]]['person']} ({row[5]})"
+            text = f"{task_person(self, row[0], row[4])} ({row[5]})"
             return f"{text} с {later.strftime('%d.%m')}" if later else text
 
         people = " · ".join(who(r) for r in rows)
@@ -1177,7 +1200,7 @@ class Engine:
         # ничего не должен. Пишем «Ждём до …», а не «на Юлии» — иначе кажется, что у Юли задача висит.
         if rows and deal is not None and not any(self.available(step_of(r[:8]) or {}, deal) for r in rows):
             first = min(self.available_on(step_of(r[:8]) or {}, deal) for r in rows)
-            names = " · ".join(f"{PROCESS['roles'][r[4]]['person']} ({r[5]})" for r in rows)
+            names = " · ".join(f"{task_person(self, r[0], r[4])} ({r[5]})" for r in rows)
             people = f"Ждём до {first.strftime('%d.%m')}: дальше {names}"
         if stage_key == "OPLACHENO":
             return {"nowOn": "Всё сделано", "nextStep": "", "processStatus": "Оплачено"}
@@ -1467,12 +1490,23 @@ class Engine:
         log.info("task for %s: %s", role["person"], payload["title"])
         return task["id"]
 
+    def sales_mix(self, deal_id: str) -> dict:
+        from sales_book import book_of
+        saved = book_of(self).latest(deal_id, "door_mix") or {}
+        return {k: saved[k] for k in DOOR_MIX if saved.get(k)}
+
     def suggested(self, step: dict, deal: dict) -> dict:
         """Чем заполнить пустые поля карточки из сделки и её документов."""
-        if step.get("id") == "П2/1":
-            door_type = deal.get("salesDoorType")
-            if door_type in ("Технические", "Квартирные", "Межкомнатные"):
-                return {"techDoors": "Технические" if door_type == "Технические" else "Квартирные"}
+        if step.get("id") in ("П1/1", "П2/1"):
+            out = {}
+            if not deal.get("salesDoorType"):
+                if deal.get("techDoors"):
+                    out["salesDoorType"] = "Технические"
+                elif re.search(r"Тип дверей\s*[—–:-]\s*(Входные|Квартирные)", deal.get("salesRequirements") or ""):
+                    out["salesDoorType"] = "Квартирные"  # старые сделки: тип записан только в комментарии
+            if step.get("id") == "П2/1" and deal.get("id"):
+                out.update(self.sales_mix(deal["id"]))
+            return out
         if step.get('autofill') == 'sales_customer_contract':
             return {k: deal[k] for k in ('customerAdvanceDue', 'paymentDays', 'ourCompany') if deal.get(k)}
         if step.get("autofill") == "carrier":
@@ -1648,6 +1682,8 @@ class Engine:
                 raise ValueError(f"Загрузите файл: «{DOC_TYPES.get(kind, kind)}».")
         field_defs = {f["key"]: f for f in step.get("fields") or []}
         suggested = self.suggested(step, deal)
+        if "salesDoorType" in field_defs and not fields.get("salesDoorType") and fields.get("techDoors"):
+            fields = {**fields, "salesDoorType": fields["techDoors"]}  # ответ старым полем «Тип дверей»
         values = {k: str(fields.get(k) if k in fields else field_value(f, deal.get(k)) or suggested.get(k) or "").strip()
                   for k, f in field_defs.items()}
         required_fields = [f for f in step.get('fields') or [] if f.get('required', True) or (
@@ -1658,10 +1694,13 @@ class Engine:
             missing = [('Требования заказчика' if f['key'] == 'salesRequirements' else f['label'])
                        for f in required_fields if not values[f['key']]]
             raise ValueError('Не заполнено: ' + ', '.join(missing) + '.' if step.get('sales_workspace') else 'Заполните все поля.')
-        if step.get("id") == "П2/1" and opt.get("save") and values.get("techDoors") == "Квартирные":
+        if step.get("id") == "П2/1" and opt.get("save") and values.get("salesDoorType") == "Разные":
+            if not any(str(values.get(k) or "0") not in ("0", "") for k in DOOR_MIX):
+                raise ValueError("Отметьте, какие типы дверей входят в сделку и сколько штук каждого.")
+        if step.get("id") == "П2/1" and opt.get("save") and render_required(values):
             if not any(f[2] == "sales_render" for f in extra) and not any(
                     d["task_id"] == task_id for d in self.store.docs(deal_id, "sales_render")):
-                raise ValueError("Для квартирных дверей загрузите рендер.")
+                raise ValueError("Для квартирных и межкомнатных дверей загрузите рендер.")
         for key in opt.get("need") or []:  # поле, обязательное только для этой кнопки («Нет» → через сколько дней)
             if key in field_defs and not values.get(key):
                 raise ValueError(f"Заполните поле «{field_defs[key]['label']}».")
@@ -1676,6 +1715,9 @@ class Engine:
                 continue
             if f.get("pattern") and not re.fullmatch(f["pattern"], value):
                 raise ValueError(f"«{f['label']}»: {f.get('pattern_hint') or 'проверьте формат'}.")
+            if f.get("format") == "phone":
+                from sales import normalize_phone
+                values[f["key"]] = normalize_phone(value)
             if f.get("type") == "date":
                 values[f["key"]] = calendar_date(value)
                 if f.get("not_past") and values[f["key"]] < datetime.now(BUSINESS_TZ).date().isoformat():
@@ -1711,6 +1753,18 @@ class Engine:
         stored = {k: (v == field_defs[k]["choices"][0]) if field_defs[k].get("type") == "bool" else v
                   for k, v in values.items()}
 
+        mix = {k: stored.pop(k) for k in DOOR_MIX if k in stored}
+        if "salesDoorType" in stored:
+            kind = stored["salesDoorType"]
+            if not kind or not opt.get("save"):
+                stored.pop("salesDoorType")
+            else:
+                stored["techDoors"] = kind == "Технические" or (
+                    kind == "Разные" and bool(mix.get("salesDoorsTechnical")) and not render_required(values))
+
+        if stored.get("salesDoorType") == "Разные" and any(mix.values()):
+            from sales_book import book_of
+            book_of(self).add(deal_id, "door_mix", mix)
         sales_book = None
         if step.get('sales_workspace'):
             from sales_book import book_of

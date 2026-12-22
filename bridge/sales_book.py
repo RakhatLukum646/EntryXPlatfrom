@@ -74,7 +74,7 @@ def calculate(rows, common=None):
     vat = number(os.getenv('SALES_VAT_PERCENT', '16'), 'НДС') / 100
     for row in rows:
         kind, currency = row.get('kind'), row.get('currency')
-        if kind not in ('apartment', 'technical', 'lock') or currency not in ('KZT', 'RUB', 'EUR', 'USD', 'CNY'):
+        if kind not in ('apartment', 'interior', 'technical', 'lock') or currency not in ('KZT', 'RUB', 'EUR', 'USD', 'CNY'):
             raise ValueError('Выберите товар и валюту из списка.')
         name = str(row.get('name') or '').strip()
         if not name or len(name) > 300:
@@ -148,7 +148,12 @@ class SalesBook:
         reviewer = self.engine.document_reviewer
         result = reviewer.read(name, data) if reviewer else extract(name, data)
         if not str(result.get('text') or '').strip() or result.get('unread'):
-            raise ValueError('Не удалось прочитать весь документ. Загрузите текстовый PDF, Word или Excel; для скана требуется распознавание.')
+            suffix = name.rsplit('.', 1)[-1].lower()
+            advice = ('переснимите документ ровно и целиком' if suffix in ('jpg', 'jpeg', 'png', 'webp', 'heic', 'heif')
+                      else 'загрузите текстовый PDF' if suffix in ('doc', 'docx', 'xls', 'xlsx') else
+                      'загрузите Word, Excel или текстовый PDF')
+            raise ValueError(f'Не удалось прочитать весь документ «{name}». Его содержимое не проверено. '
+                             f'Совет: {advice}.')
         return result
 
     def verify(self, kind, name, data, deal, total=None):
@@ -170,6 +175,9 @@ class SalesBook:
                      'sales_factory_quotes': r'коммерческ\w*\s+предложен|просч[её]т|расч[её]т|спецификац|сч[её]т\s+на\s+оплату',
                      'sales_offer': r'коммерческ\w*\s+предложен|\bкп\b', 'sales_calc': r'калькуляц|себестоимост'}
             good = bool(re.search(words.get(kind, r'(?!)'), lower))
+            if kind == 'sales_tz' and not good:  # ТЗ бывает простой таблицей без слова «ТЗ»
+                from sales_intake import question_for
+                good = question_for(text) is None
         if not good:
             expected = {
                 'sales_factory_quotes': 'Это не просчёт завода',
@@ -177,6 +185,9 @@ class SalesBook:
                 'sales_spec_draft': 'Это не спецификация',
                 'sales_offer': 'Это не коммерческое предложение',
             }.get(kind, 'Документ не подходит для этого шага')
+            if kind == 'sales_tz':
+                raise ValueError(f'Документ не подходит для этого шага: «{name}». Это ТЗ заказчика? '
+                                 'Если нет, в просчёт попадут чужие данные. Совет: выберите файл ТЗ или продолжите без проверки.')
             raise ValueError(f'{expected}: «{name}». Выберите нужный документ.')
         amount = read_total(text, read.get('summary') or {})
         if kind in ('sales_contract_draft', 'contract', 'sales_our_signed'):
@@ -318,6 +329,10 @@ class SalesBook:
         version, quote = self.version(deal_id), self.selection(deal_id)
         from engine import money as display_money
         rows = []
+        if role in ('manager', 'yulia', 'zhenya'):
+            rows += [{'label': 'Не проверено системой', 'link': False,
+                      'value': q['factory'] + ('' if q.get('price') else ' · цена не введена')}
+                     for q in self.quotes(deal_id) if q.get('unchecked')]
         if version:
             rows += [{'label': label, 'value': value, 'link': False} for label, value in (
                 ('Калькуляция', 'v' + str(version['number'])), ('Сумма КП, ₸', display_money(version['contract'])),
@@ -571,11 +586,10 @@ class SalesBook:
             link = urlparse(values.get('gisLink') or '')
             if link.scheme != 'https' or not (link.hostname in ('2gis.kz', '2gis.ru', 'go.2gis.com') or (link.hostname or '').endswith('.2gis.kz')):
                 raise ValueError('Укажите действительную HTTPS-ссылку на объект в 2ГИС.')
-            contact = ', '.join(part for part in (deal.get('salesContactName'), deal.get('salesContactPhone')) if part)
+            contact = ', '.join(part for part in (values.get(k) or deal.get(k)
+                                                for k in ('salesContactName', 'salesContactPhone')) if part)
             if contact:
                 values['salesContact'] = contact
-        if key == 'П2/1' and option.get('save') and deal.get('salesDoorType') not in ('Межкомнатные', 'Разные'):
-            values['salesDoorType'] = 'Технические' if values['techDoors'] else 'Квартирные'
         if key == 'П3/1':
             received = [q for q in self.quotes(deal_id) if q['status'] == 'received']
             alternatives = {' '.join(q['factory'].casefold().split()) for q in received}

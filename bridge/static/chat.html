@@ -135,13 +135,14 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 .sale-preview{margin:12px 0;overflow-wrap:anywhere}
 #new-deal-error{color:#b4381b}
 </style>
-<input type="file" hidden id="deal-source" accept=".pdf,.docx,.doc,.xlsx,.xls">
+<input type="file" hidden multiple id="deal-source" accept=".pdf,.docx,.doc,.rtf,.odt,.xlsx,.xls,.xlsm,.ods,.csv,.jpg,.jpeg,.png,.webp,.heic,.heif">
 <dialog class="feedback-sheet" id="new-deal-dialog" aria-labelledby="new-deal-title">
 <form id="new-deal-form">
 <div class="handle"></div>
 <div class="sale-row"><div><h2 id="new-deal-title">Новая сделка</h2><span class="sale-note">Воронка «Продажа» · этап П1</span></div><button type="button" id="new-deal-cancel">Закрыть</button></div>
 <button type="button" id="deal-upload"><span id="sale-icon"></span><span>Загрузить ТЗ или спецификацию<span class="sale-note" id="sale-file">Ассистент сам заполнит поля ниже</span></span></button>
 <label>ЖК / объект<input name="name" required maxlength="200" placeholder="Например, ЖК Highvill" list="sale-objects" autocomplete="off"></label>
+<div id="sale-file-actions" class="sale-note" hidden></div>
 <datalist id="sale-objects"></datalist>
 <label>Заказчик<input name="customerCompany" required maxlength="200" placeholder="Компания" list="sale-companies" autocomplete="off"></label>
 <datalist id="sale-companies"></datalist>
@@ -155,7 +156,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
 </form></dialog>
 <script src="/logistics.js?v=2"></script>
-<script src="/sales-intake.js?v=2"></script>
+<script src="/sales-intake.js?v=3"></script>
 <script src="/bot.js?v=3"></script>
 <script src="/discussions.js"></script><script src="/step-extras.js"></script>
 <script>
@@ -732,7 +733,10 @@ function v5HTML(t) {
     'П7/1':'Расчёт сделки','П7/2':'Расчёт сделки','П7/3':'Расчёт сделки','П7/4':'Расчёт сделки','П7/5':'Расчёт сделки'}[t.step_id];
   if (t.sales_workspace && salesLink) h += `<div class="btns"><a class="btn" data-sales-workspace="${esc(t.id)}" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">${salesLink}</a></div>`;
   if (t.positions) h += posHTML(t, wait);
-  if (t.fields.length) h += `<div class="fld">${t.fields.map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${f.key === 'salesRequirements' ? ` data-requirements="${esc(t.id)}"` : ''}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(fieldLabel(t, f))}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
+  // Введённое при создании сделки не спрашиваем снова: показываем сводкой, поля — только пустые.
+  const known = S.editKnown?.[t.id] ? [] : t.fields.filter(f => f.collapse && f.value);
+  if (known.length) h += `<div class="fcard">${known.map(f => `<div><span>${esc(f.label)}</span><b>${esc(fieldVal(t, f))}</b></div>`).join("")}</div><div class="btns"><button class="btn sm" data-edit-known="${esc(t.id)}">Изменить</button></div>`;
+  if (t.fields.length > known.length) h += `<div class="fld">${t.fields.filter(f => !known.includes(f)).map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${f.key === 'salesRequirements' ? ` data-requirements="${esc(t.id)}"` : ''}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(fieldLabel(t, f))}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   const count = t.fields.find(f => f.key === 'doorsCount');
   const currentQty = count ? fieldVal(t, count) : t.intake_current_quantity;
   if (t.intake_quantity && currentQty && Number(currentQty) !== Number(t.intake_quantity) &&
@@ -770,16 +774,18 @@ function v5HTML(t) {
       const original = !f && sourceTz(t, s.kind);
       const btn = `<button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic("up", 18)}${upText(s.label, f ? (Array.isArray(f) ? f.map(x => x.name).join(", ") : f.name) : original?.name || "")}</button>`;
       const sl = c && c.seal, slBad = sl && (sl.status === "failed" || (sl.status === "done" && !sl.ok));
-      return btn + (original ? `<a class="hint" href="/files/${esc(original.id)}" target="_blank" rel="noopener">Открыть исходное ТЗ</a>` : "") + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
+      const order = Array.isArray(f) && f.length > 1 ? f.map((x, i) => `<span class="hint">${i + 1}. ${esc(x.name)}${i ? ` <button class="btn sm" data-photo-up="${t.id}|${esc(s.kind)}|${i}">↑</button>` : ""}</span>`).join("") : "";
+      return btn + order + (original ? `<a class="hint" href="/files/${esc(original.id)}" target="_blank" rel="noopener">Открыть исходное ТЗ</a>` : "") + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
         + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
         + (c && c.ask ? c.ask.map(q => `<span class="hint bad">${esc(q)}</span>`).join("") : "");
     }).join("")}</div>`;
     for (const s of t.attach || []) {
       const f = (S.slots[t.id] || {})[s.kind];
       const required = s.required || (t.step_id === 'П2/1' && s.kind === 'sales_render' &&
-        fieldVal(t, t.fields.find(f => f.key === 'techDoors')) === 'Квартирные');
+        renderRequired(t));
       h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${upText(s.label + (required ? ' (обязательно)' : ' (необязательно)'), f ? f.name : "")}</button></div>`;
     }
+    if ((up && up.slots.length) || t.attach?.length) h += '<span class="hint">Файл до 25 МБ: PDF, фото, Excel, Word.</span>';
     if ((up && up.slots.length) || t.attach?.length) h += StepExtras.slot(t.deal_id || S.pid,t.id);
     // Договор и спецификация в одной карточке про разные двери (квартирные / технические) — сказать до отправки.
     const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
@@ -797,7 +803,7 @@ function v5HTML(t) {
   if (wait) h += `<span class="hint">«${esc(wait)}» — отправляю…</span>`;
   if (S.note[t.id] && !wait) h += `<span class="hint">${esc(S.note[t.id])}</span>`;
   if (err) h += `<span class="hint bad">${esc(err)}</span>`;
-  if (override) h += `<div class="btns"><button class="btn" data-confirm-checks="${esc(t.id)}">Всё равно продолжить</button></div>`;
+  if (override) h += `<div class="btns"><button class="btn" data-replace="${esc(t.id)}">Загрузить другой файл</button><button class="btn" data-confirm-checks="${esc(t.id)}">Продолжить без проверки</button></div>`;
   return `<div class="m task${t.branch ? " is-prob" : ""}" id="t-${t.id}" data-activity="${esc(t.id)}">${h}${waitButton(t)}</div>`;
 }
 function logHTML(a, moved) {
@@ -817,6 +823,12 @@ function logHTML(a, moved) {
   for (const g of a.posted || []) bot += `<p class="jr">${ic("spark", 13, 2.2)} В группу проекта: <b>${esc(g)}</b></p>`;
   if (bot) h += `<div class="m">${bot}</div>`;
   return {at, html: h};
+}
+function renderRequired(t) {
+  const val = key => { const f = t.fields.find(x => x.key === key); return f ? fieldVal(t, f) : ""; };
+  const kind = val("salesDoorType");
+  return kind === "Разные" ? Number(val("salesDoorsApartment")) + Number(val("salesDoorsInterior")) > 0
+    : kind === "Квартирные" || kind === "Межкомнатные";
 }
 async function answer(t, i, files, confirmChecks = false) {
   const o = t.opts[i];
@@ -1470,6 +1482,13 @@ document.addEventListener("click", e => {
     })();
     return;
   }
+  if (ds.editKnown) { (S.editKnown ||= {})[ds.editKnown] = true; renderPhone(); return; }
+  if (ds.replace) { delete S.documentOverride?.[ds.replace]; delete S.slots[ds.replace]; delete S.chk[ds.replace]; delete S.err[ds.replace]; renderPhone(); return; }
+  if (ds.photoUp) {
+    const [tid, kind, i] = ds.photoUp.split("|"), list = S.slots[tid][kind].slice();
+    [list[i - 1], list[i]] = [list[+i], list[i - 1]];
+    S.slots[tid][kind] = list; renderPhone(); checkSlot(tid, kind, list); return;
+  }
   if (ds.confirmChecks) {
     const task = S.me?.tasks.find(x => x.id === ds.confirmChecks), pending = S.documentOverride?.[ds.confirmChecks];
     if (task && pending) answer(task, pending.i, pending.files, true);
@@ -1478,8 +1497,9 @@ document.addEventListener("click", e => {
   if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
   if (ds.slot) {
     const f = document.createElement("input"); f.type = "file";
-    f.multiple = ds.multiple === "1";
-    f.addEventListener("change", () => { if (f.files.length) { const picked = f.multiple ? Array.from(f.files) : f.files[0]; (S.slots[ds.slot] = S.slots[ds.slot] || {})[ds.kind] = picked; delete S.err[ds.slot]; delete S.documentOverride?.[ds.slot]; renderPhone(); if (!ds.plain) checkSlot(ds.slot, ds.kind, picked); } });
+    f.multiple = true; // несколько фото — один документ и там, где обычно один файл
+    f.addEventListener("change", () => { if (f.files.length) { const many = f.files.length > 1 && Array.from(f.files).every(x => /\.(jpe?g|png|webp|heic|heif)$/i.test(x.name));
+      const picked = ds.multiple === "1" || many ? Array.from(f.files) : f.files[0]; (S.slots[ds.slot] = S.slots[ds.slot] || {})[ds.kind] = picked; delete S.err[ds.slot]; delete S.documentOverride?.[ds.slot]; renderPhone(); if (!ds.plain) checkSlot(ds.slot, ds.kind, picked); } });
 
     f.click(); return;
   }
@@ -1527,7 +1547,7 @@ document.addEventListener("change", e => {
       return;
     }
     const task = kind === "fld" && (S.me ? S.me.tasks : []).find(x => x.id === tid);
-    if (task?.step_id === 'П2/1' && field === 'techDoors') { renderPhone(); return; }
+    if (task?.step_id === 'П2/1' && /^salesDoor/.test(field)) { renderPhone(); return; }
     if (task && e.target.dataset.k === `fld:${tid}:salesTzSource`) {
       if (task.source_tz) { renderPhone(); return; }
       const field = task.fields.find(x => x.key === 'salesRequirements');

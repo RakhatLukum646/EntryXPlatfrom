@@ -298,6 +298,8 @@ def compare(invoice, specification, aliases=None):
 
 def extract(name, data, vision=None):
     """Локальное чтение исходного файла; сканы — только через настроенный OCR."""
+    from doc_formats import readable_copy
+    name, data = readable_copy(name, data)
     ext = name.rsplit(".", 1)[-1].lower()
     unread = 0  # страницы-картинки без текста внутри обычного PDF
     if ext == "pdf":
