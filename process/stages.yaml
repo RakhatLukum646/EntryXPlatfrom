@@ -310,11 +310,38 @@ stages:
         title: Проверить карточку новой сделки
         ask: '{deal}: проверьте адрес объекта и ссылку 2ГИС.'
         fields:
+        - key: salesDoorType
+          label: Тип дверей
+          type: select
+          required: false
+          collapse: true
+          choices:
+          - Технические
+          - Квартирные
+          - Межкомнатные
+          - Разные
+        - key: salesContactName
+          label: Контакт
+          required: false
+          collapse: true
+        - key: salesContactPhone
+          label: Телефон
+          format: phone
+          required: false
+          collapse: true
+        - key: doorsCount
+          label: Дверей, шт.
+          type: number
+          min: 1
+          required: false
+          collapse: true
         - key: objectAddress
           label: Адрес объекта
+          collapse: true
         - key: gisLink
           label: Ссылка 2ГИС
           link: true
+          collapse: true
         options:
         - label: 'Карточка проверена: к подготовке ТЗ'
           save: true
@@ -330,13 +357,38 @@ stages:
         title: Подготовить ТЗ для просчёта
         ask: Заполните количество и срок. Приложите техническое задание (ТЗ). Для квартирных дверей приложите рендер.
         fields:
-        - key: techDoors
+        - key: salesDoorType
           label: Тип дверей
-          type: bool
-          if_empty: true
+          type: select
           choices:
           - Технические
           - Квартирные
+          - Межкомнатные
+          - Разные
+        - key: salesDoorsTechnical
+          label: Технические, шт.
+          type: number
+          min: 0
+          required: false
+          show_when:
+            key: salesDoorType
+            value: Разные
+        - key: salesDoorsApartment
+          label: Квартирные, шт.
+          type: number
+          min: 0
+          required: false
+          show_when:
+            key: salesDoorType
+            value: Разные
+        - key: salesDoorsInterior
+          label: Межкомнатные, шт.
+          type: number
+          min: 0
+          required: false
+          show_when:
+            key: salesDoorType
+            value: Разные
         - key: salesTzSource
           label: Техническое задание
           type: select
@@ -404,7 +456,7 @@ stages:
         - label: Количество дверей, шт.
           value: '{doorsCount}'
         - label: Тип дверей
-          value: '{techDoors?Технические:Квартирные}'
+          value: '{doorKind}'
         - label: Требуемый срок, дней
           value: '{salesRequestedProductionDays}'
         due_days: 3
@@ -874,7 +926,7 @@ stages:
           # (bridge/pto.py, `auto`); задача закрывается сама, когда файл готов. Формат СТР пока не подключён.
           pto: {kind: convert, label: "Перевести в сервисе ПТО", when: techDoors, auto: true}
           docs: [spec]
-          ask: "{deal}: Юль, {managerName|Данил} загрузил спецификацию по {techDoors?техническим:квартирным} дверям. Перевести спецификацию в формат {techDoors?Гладиум:СТР}?"
+          ask: "{deal}: Юль, {managerName|Данил} загрузил спецификацию по {doorKindDative} дверям. Перевести спецификацию в формат {techDoors?Гладиум:СТР}?"
           options:
             - {label: "Да, перевести", use_pto: true, reply: "{techDoors?Версия Гладиум готова, лежит рядом с оригиналом.:Формат СТР пока не подключен, попросите администратора его разработать.}"}
             - {label: "Нет", reply: "Принято."}

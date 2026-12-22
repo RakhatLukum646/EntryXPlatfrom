@@ -28,8 +28,9 @@ import httpx
 
 log = logging.getLogger("doc_reader")
 
-READABLE = {"xlsx", "xls", "docx", "pdf", "jpg", "jpeg", "png", "webp"}
-IMAGES = {"jpg", "jpeg", "png", "webp"}
+READABLE = {"xlsx", "xls", "xlsm", "ods", "csv", "docx", "doc", "rtf", "odt", "pdf", "jpg", "jpeg", "png",
+            "webp", "heic", "heif"}
+IMAGES = {"jpg", "jpeg", "png", "webp", "heic", "heif"}
 MAX_BYTES = 15 * 1024 * 1024  # лимит загрузки документа в Dify по умолчанию
 MAX_ATTEMPTS = 3
 RETRY_AFTER = timedelta(minutes=5)
@@ -255,6 +256,8 @@ class Reader:
                 self._save(doc_id, "skipped", error="файл не найден на диске")
                 return
             data = path.read_bytes()
+            from doc_formats import readable_copy
+            name, data = readable_copy(name, data)  # оригинал на диске не меняется
             if ext_of(name) in IMAGES:
                 res = self._ocr(name, data, kind)
             else:

@@ -1,0 +1,104 @@
+"""Задача «Новая сделка от менеджера»: дубли, типы дверей, любые форматы файлов."""
+import io
+import sys
+import unittest
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
+
+import doc_formats
+from deal_names import similar_names
+from sales import normalize_phone
+from sales_intake import preview
+
+
+def xlsx(rows):
+    return doc_formats._workbook([("ТЗ", rows)])
+
+
+def strict(data):
+    """Тот же файл, как его сохраняет Excel на Mac: Strict Open XML."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, "w") as target:
+        for item in source.infolist():
+            content = source.read(item)
+            for purl, standard in doc_formats.NAMESPACES.items():
+                content = content.replace(standard, purl)
+            target.writestr(item.filename, content)
+    return out.getvalue()
+
+
+SPEC = [["ТЗ на квартирные двери ЖК ОТАУ — 107 шт"], ["Наименование", "Размер"],
+        ["Дверь входная квартирная", "2050х960"], ["Цвет: муар черный RAL 9005"]]
+
+
+class DuplicateNames(unittest.TestCase):
+    def test_same_object_written_differently(self):
+        for name in ("жк отау", "«ОАТУ»", "Otau", "ЖК Отауу"):
+            self.assertTrue(similar_names(name, "ЖК Отау"), name)
+        self.assertTrue(similar_names("Дарын", "Daryn"))
+
+    def test_numbers_blocks_and_other_objects_stay_apart(self):
+        for first, second in (("Отау 1", "Отау 2"), ("Отау, блок А", "Отау, блок Б"), ("Отау II", "Отау III"),
+                              ("Отау", "Отау 2"), ("Атлант", "Highvill"), ("Отау", "Арман")):
+            self.assertFalse(similar_names(first, second), (first, second))
+
+
+class Phones(unittest.TestCase):
+    def test_both_spellings_are_one_number(self):
+        self.assertEqual(normalize_phone("8 701 123 45 67"), "+77011234567")
+        self.assertEqual(normalize_phone("+7(701)123-45-67"), "+77011234567")
+        with self.assertRaises(ValueError):
+            normalize_phone("12345")
+
+
+class Formats(unittest.TestCase):
+    def check(self, result):
+        self.assertEqual(result["fields"]["doorsCount"], "107")
+        self.assertEqual(result["fields"]["doorType"], "Квартирные")
+        self.assertIn("2050×960", result["summary"])
+        self.assertIn("RAL 9005", result["summary"])
+        self.assertNotIn("warning", result)
+        self.assertNotIn("question", result)
+
+    def test_xlsx_and_strict_xlsx_give_the_same_summary(self):
+        self.check(preview("tz.xlsx", xlsx(SPEC), convert=False))
+        self.assertIn(doc_formats.STRICT, zipfile.ZipFile(io.BytesIO(strict(xlsx(SPEC)))).read("xl/workbook.xml"))
+        self.check(preview("tz.xlsx", strict(xlsx(SPEC)), convert=False))
+
+    def test_old_xls_is_read_and_converted_copy_is_xlsx(self):
+        data = (Path(__file__).resolve().parents[1] / "bridge" / "tests" / "fixtures" / "sales-spec.xls").read_bytes()
+        name, copy = doc_formats.readable_copy("tz.xls", data)
+        self.assertEqual(name, "tz.xlsx")
+        self.assertTrue(copy.startswith(b"PK"))
+
+    def test_csv_in_windows_encoding(self):
+        data = "ТЗ;квартирные двери\nКоличество;107 шт\n".encode("cp1251")
+        self.assertEqual(preview("tz.csv", data, convert=False)["fields"]["doorsCount"], "107")
+
+    def test_invoice_in_tz_slot_is_a_question_not_a_refusal(self):
+        result = preview("bill.xlsx", xlsx([["Счет на оплату № 15"], ["Двери", "10 шт"]]), convert=False)
+        self.assertTrue(result["question"].startswith("Это ТЗ заказчика?"))
+
+    def test_password_and_damage_are_named(self):
+        for name, data, reason in (("tz.xlsx", doc_formats.OLE + b"x" * 64, "паролем"),
+                                   ("tz.pdf", b"%PDF-1.4 broken", "повреждён")):
+            self.assertIn(reason, preview(name, data, convert=False)["warning"])
+
+    def test_photos_of_one_upload_become_one_document_in_order(self):
+        from PIL import Image
+        import pymupdf
+        photos = []
+        for index, size in enumerate(((200, 100), (100, 200))):
+            out = io.BytesIO()
+            Image.new("RGB", size, "white").save(out, "JPEG")
+            photos.append((f"{index}.jpg", out.getvalue()))
+        name, data = doc_formats.merge_images(photos)
+        with pymupdf.open(stream=data, filetype="pdf") as pdf:
+            self.assertEqual([page.rect.width > page.rect.height for page in pdf], [True, False])
+        self.assertIn("пустой", doc_formats.photo_problem(photos[0][1]))
+
+
+if __name__ == "__main__":
+    unittest.main()

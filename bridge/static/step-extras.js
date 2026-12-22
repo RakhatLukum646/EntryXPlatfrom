@@ -9,6 +9,7 @@ window.StepExtras = (() => {
   .xf-sheet::backdrop{background:#101d3c66}
   .xf-sheet button,.xf-panel button,.xf-sheet a{font:600 14px system-ui;cursor:pointer;border:none;background:#edf4ff;color:#1954dd;border-radius:12px;padding:12px;min-height:42px;text-align:center;display:block;width:100%;box-sizing:border-box;margin:6px 0;text-decoration:none}
   .xf-panel{margin:8px 0}.xf-panel:empty{display:none}
+  section.art>.xf-panel{margin:0;padding:12px 18px 14px;border-top:1px solid #e6ebf4}section.art>.xf-panel:empty{display:none}
   .xf-sheet .xf-main{background:#2457ed;color:white}.xf-sheet .xf-remove{color:#b42336;background:#fff1f2}
   .xf-sheet button:disabled{opacity:.6;cursor:wait}
   .xf-sheet small,.xf-panel small{display:block;font:12px/1.5 system-ui;color:#61708b}

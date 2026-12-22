@@ -11,7 +11,7 @@ import re
 from datetime import datetime, timezone
 
 from chat_views import CMD_CONFIRM, CMD_DRAFT, CMD_OPTION, ChatViews, clean_title
-from engine import (BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_value, upload_kinds, fill, money,
+from engine import (render_required, BUSINESS_TZ, DOC_TYPES, PROCESS, STAGES, checks_of, field_value, upload_kinds, fill, money,
                     options_of, step_of)
 from pto import card_service, launch_link
 from core_context import task_person
@@ -99,6 +99,8 @@ def turn_line(views: ChatViews, deal: dict, roles: list[str] | None = None) -> s
         except RuntimeError:
             title = f"карточка {card}"
         r = PROCESS["roles"][role]
+        name = task_person(views.engine, task_id, role)  # настоящий исполнитель, а не имя из роли
+        r = r if name == r["person"] else {"person": "без исполнителя" if name == "Не назначен" else name}
         if scheduled:
             return f"Следующий шаг {r.get('gen') or r['person']} {scheduled.strftime('%d.%m')}: {title[:1].lower() + title[1:]}"
         return f"Сейчас шаг {r.get('gen') or r['person']}: {title[:1].lower() + title[1:]}"
@@ -111,7 +113,7 @@ def turn_line(views: ChatViews, deal: dict, roles: list[str] | None = None) -> s
         step = step_of(views.engine.store.task_row(task_id)) or {}
         later = None if views.engine.available(step, deal) else views.engine.available_on(step, deal)
         when = f" (с {later.strftime('%d.%m')})" if later else ""
-        parts.append(f"{PROCESS['roles'][role]['person']}{when} — {title[:1].lower() + title[1:]}")
+        parts.append(f"{task_person(views.engine, task_id, role)}{when} — {title[:1].lower() + title[1:]}")
     return "Сейчас шаг: " + "; ".join(parts)
 
 
@@ -282,7 +284,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         if mode in ("mark", "list", "fact", "hardware", "hardware_list") else None,
         "attach": [{"kind": k, "label": DOC_TYPES.get(k, k),
                     "required": step.get('id') == 'П2/1' and k == 'sales_render'
-                    and suggested.get('techDoors') == 'Квартирные'}
+                    and render_required({**whole, **suggested})}
                    for k in step.get("optional_docs") or []],
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],

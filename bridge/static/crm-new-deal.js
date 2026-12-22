@@ -6,12 +6,11 @@ window.crmNewDeal = (() => {
   const channels = ["Звонок", "WhatsApp", "Тендер", "Повторный"];
   const text = (v) =>
     String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const norm = (x) => (x || "").toLowerCase().replace(/^жк\s+/, "").replace(/[^а-яёa-z0-9]/g, "");
-  const similar = (a, b) => a && b && (a === b || (Math.min(a.length, b.length) > 3 && (a.includes(b) || b.includes(a))));
   const choices = (name, items) =>
     items.map((v) => `<label><input type="radio" name="${name}" value="${v}"><span>${v}</span></label>`).join("");
   const icon = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2457d6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg>';
   let dlg, form, known, file, reading, sending, generation, spec;
+  let picked = [], dups = [], dupName = "", dupTimer, tzAnswer = "", checked = "";
 
   function build() {
     dlg = document.createElement("dialog");
@@ -26,7 +25,8 @@ window.crmNewDeal = (() => {
 </fieldset>
 <small id="nd-contract-hint" class="nd-hint" hidden>Подписанный договор и спецификацию можно загрузить в первой задаче.</small>
 <button type="button" class="nd-upload">${icon}<span><b>Загрузить ТЗ или спецификацию</b><small id="nd-file">Ассистент сам заполнит поля ниже</small></span></button>
-<input type="file" id="nd-source" accept=".pdf,.docx,.doc,.xlsx,.xls" hidden>
+<input type="file" id="nd-source" accept=".pdf,.docx,.doc,.rtf,.odt,.xlsx,.xls,.xlsm,.ods,.csv,.jpg,.jpeg,.png,.webp,.heic,.heif" multiple hidden>
+<div id="nd-actions" class="nd-warning" hidden></div>
 <label>ЖК / объект<input name="name" required maxlength="200" placeholder="Например, ЖК Highvill" list="nd-objects" autocomplete="off"></label>
 <datalist id="nd-objects"></datalist>
 <label>Заказчик<input name="customerCompany" required maxlength="200" placeholder="Компания" list="nd-companies" autocomplete="off"></label>
@@ -61,8 +61,25 @@ window.crmNewDeal = (() => {
     dlg.querySelector(".nd-close").onclick = () => dlg.close();
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
     dlg.querySelector(".nd-upload").onclick = () => source.click();
-    source.onchange = () => read(source);
+    source.onchange = () => { const files = Array.from(source.files); source.value = ""; read(files); };
     form.oninput = refresh;
+    dlg.querySelector("#nd-actions").addEventListener("click", (e) => {
+      const { tz, check, up } = e.target.dataset;
+      if (tz === "yes") tzAnswer = "yes";
+      if (tz === "no") {
+        file = spec = null;
+        picked = [];
+        set("#nd-file", "PDF, фото, Excel, Word до 25 МБ");
+        fail("Файл не приложен: загрузите ТЗ заказчика или создайте сделку без него.");
+      }
+      if (check) checked = check;
+      if (up) {
+        const i = +up;
+        [picked[i - 1], picked[i]] = [picked[i], picked[i - 1]];
+        read(picked.slice());
+      }
+      refresh();
+    });
     form.onsubmit = (e) => { e.preventDefault(); create(); };
   }
 
@@ -70,25 +87,52 @@ window.crmNewDeal = (() => {
   const ready = (d) => d.name && d.customerCompany;
   const set = (id, value) => (dlg.querySelector(id).textContent = value);
 
+  const waiting = () => !!(spec?.question && !tzAnswer) || !!(spec?.needsConfirm && !checked);
+
+  // Ищем на сервере: он видит все открытые сделки, в том числе чужие.
+  function findDuplicates(name) {
+    if (name === dupName) return;
+    dupName = name;
+    dups = [];
+    clearTimeout(dupTimer);
+    if (!name) return;
+    dupTimer = setTimeout(async () => {
+      try {
+        const r = await fetch("/api/sales/duplicates?name=" + encodeURIComponent(name));
+        if (r.ok && name === dupName) { dups = await r.json(); refresh(); }
+      } catch { /* сервер проверит ещё раз при создании */ }
+    }, 300);
+  }
+
+  function actions() {
+    let out = "";
+    if (picked.length > 1) out += picked.map((f, i) => `<div>${i + 1}. ${text(f.name)}${i ? ` <button type="button" data-up="${i}">↑ выше</button>` : ""}</div>`).join("");
+    if (spec?.question && !tzAnswer) out += `<div>${text(spec.question)} <button type="button" data-tz="yes">Да</button> <button type="button" data-tz="no">Нет, это другой документ</button></div>`;
+    if (spec?.needsConfirm && !checked) out += '<div>Проверьте сводку распознавания. <button type="button" data-check="confirmed">Сводка верна</button> <button type="button" data-check="skipped">Продолжить без проверки</button></div>';
+    return out;
+  }
+
   function refresh() {
     const d = data(),
-      hit = known.find((x) => similar(norm(x.name), norm(d.name))) ||
-        known.find((x) => similar(norm(x.customerCompany), norm(d.customerCompany))),
-      warning = dlg.querySelector("#nd-warning");
-    dlg.querySelector(".nd-upload").hidden = d.startStage === "DOGOVOR";
-    dlg.querySelector("#nd-contract-hint").hidden = d.startStage !== "DOGOVOR";
-    warning.hidden = !hit;
-    warning.innerHTML = hit
-      ? `Похоже, такая сделка уже есть — ${text(hit.name)} · ${text(hit.stage === "SALES_NEW" ? "П1" : hit.stage)}. <a href="#deal/${encodeURIComponent(hit.id)}">Открыть её</a> или создать новую?`
-      : "";
+      startsWithContract = d.startStage === "DOGOVOR",
+      warning = dlg.querySelector("#nd-warning"),
+      questions = dlg.querySelector("#nd-actions");
+    dlg.querySelector(".nd-upload").hidden = startsWithContract;
+    dlg.querySelector("#nd-contract-hint").hidden = !startsWithContract;
+    findDuplicates(d.name || "");
+    warning.hidden = !dups.length;
+    warning.innerHTML = dups.map((x) => `Похоже, сделка «${text(x.name)}» уже есть (${text(x.stage)}, ${text(x.manager)}).` +
+      (x.id ? ` <a href="#deal/${encodeURIComponent(x.id)}">Открыть её</a>` : "")).join("<br>");
+    questions.innerHTML = startsWithContract ? "" : actions();
+    questions.hidden = !questions.innerHTML;
     const button = dlg.querySelector(".nd-submit");
-    button.disabled = !ready(d) || sending || reading;
-    button.textContent = sending ? "Создаю…" : "Создать сделку";
+    button.disabled = !ready(d) || sending || (!startsWithContract && (reading || waiting()));
+    button.textContent = sending ? "Создаю…" : dups.length ? "Всё равно создать новую" : "Создать сделку";
     if (spec && file) {
       const facts = spec.fields;
-      const parts = [file.name, spec.warning || ["ТЗ", facts.doorType, facts.doorsCount && facts.doorsCount + " шт.", spec.size].filter(Boolean).join(" · ")];
+      const parts = [file.name, spec.warning || spec.summary || "ТЗ"];
       if (facts.doorsCount && d.doorsCount && Number(d.doorsCount) !== Number(facts.doorsCount))
-        parts.push(`В форме ${d.doorsCount} шт., в ТЗ ${facts.doorsCount} шт. Проверьте количество.`);
+        parts.push(`В форме ${d.doorsCount} шт, в ТЗ ${facts.doorsCount} шт. Какое верное?`);
       set("#nd-file", parts.join(" · "));
     }
   }
@@ -120,48 +164,48 @@ window.crmNewDeal = (() => {
     box.textContent = message || "";
   }
 
-  async function read(input) {
-    const picked = input.files[0];
-    input.value = "";
-    if (!picked || sending) return;
-    file = picked;
+  async function read(files) {
+    if (!files.length || sending || data().startStage === "DOGOVOR") return;
+    const batch = (picked = files);
+    file = files[0];
     spec = null;
+    tzAnswer = checked = "";
     reading = true;
     fail("");
     set("#nd-file", "Разбираю спецификацию…");
     refresh();
     const body = new FormData();
-    body.append("file", picked);
+    batch.forEach((f) => body.append("file", f));
     try {
       const result = await post("preview", { body });
-      if (file !== picked) return;
+      if (batch !== picked) return;
       const current = data();
       for (const [k, v] of Object.entries(result.fields))
         if (v && !current[k] && form.elements.namedItem(k)) form.elements.namedItem(k).value = v;
       spec = result;
     } catch (e) {
-      if (file === picked) { file = null; set("#nd-file", "Ассистент сам заполнит поля ниже"); fail(e.message); }
+      if (batch === picked) { file = null; picked = []; set("#nd-file", "Ассистент сам заполнит поля ниже"); fail(e.message); }
     } finally {
-      if (!file || file === picked) { reading = false; refresh(); }
+      if (batch === picked || !picked.length) { reading = false; refresh(); }
     }
   }
 
   async function create() {
     const d = data();
-    if (sending || reading || !ready(d)) return;
-    if (dlg.querySelector("#nd-warning:not([hidden])")) {
-      if (!confirm("Похожая сделка уже существует. Создать новую?")) return;
-      d.confirmedDuplicate = true;
-    }
+    const useSource = d.startStage !== "DOGOVOR";
+    if (sending || (useSource && (reading || waiting())) || !ready(d)) return;
+    if (dups.length) d.confirmedDuplicate = true; // кнопка уже называется «Всё равно создать»
+    if (useSource && tzAnswer) d.tzAnswer = tzAnswer;
+    if (useSource && checked) d.summaryChecked = checked;
     sending = true;
     fail("");
     refresh();
     try {
       let result;
-      if (file && d.startStage !== "DOGOVOR") {
+      if (file && useSource) {
         const body = new FormData();
         body.append("draft", JSON.stringify(d));
-        body.append("file", file);
+        picked.forEach((f) => body.append("file", f));
         result = await post("with-source", { body });
       } else {
         result = await post("deals", { headers: { "Content-Type": "application/json" }, body: JSON.stringify(d) });
@@ -170,6 +214,7 @@ window.crmNewDeal = (() => {
       location.hash = "deal/" + result.id;
     } catch (e) {
       fail(e.message);
+      dupName = "";
     } finally {
       sending = false;
       refresh();
@@ -184,9 +229,12 @@ window.crmNewDeal = (() => {
     form.reset();
     known = [];
     file = spec = null;
+    picked = [];
+    dups = [];
+    dupName = tzAnswer = checked = "";
     reading = sending = false;
     fail("");
-    set("#nd-file", "PDF, Word или Excel до 25 МБ");
+    set("#nd-file", "PDF, фото, Excel, Word до 25 МБ");
     suggest(generation);
     refresh();
     dlg.showModal();

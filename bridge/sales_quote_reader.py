@@ -155,7 +155,8 @@ def structured_quote(name, data, text):
     groups, labels = [], []
     if suffix == '.xlsx':
         from openpyxl import load_workbook
-        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        from doc_formats import readable_copy
+        wb = load_workbook(io.BytesIO(readable_copy(name, data)[1]), read_only=True, data_only=True)
         try:
             for sheet in wb:
                 groups.append(list(sheet.iter_rows(values_only=True)))
@@ -195,18 +196,24 @@ def structured_quote(name, data, text):
     if declared_count and int(declared_count[1]) != len(entries):
         incomplete = True
     if not entries or incomplete or expected is None or abs(expected - amount) > Decimal('.02'):
-        stated = str(expected) if expected is not None else 'не найден'
         count = f'{len(entries)} из {declared_count[1]} поз.' if declared_count else f'{len(entries)} поз.'
-        raise ValueError(f'Не удалось надёжно прочитать файл. Итог в документе: {stated}; '
-                         f'по прочитанным строкам: {amount} ({count}). '
-                         'Проверьте файл или попросите у завода текстовый PDF или Excel.')
+        kind = suffix.lstrip('.')
+        if not entries:
+            other = 'введите сумму и количество вручную' + (
+                '' if suffix == '.xlsx' else ' или пересохраните файл в .xlsx')
+            raise ValueError(f'Из файла .{kind} не прочитано ни одной позиции. Цена не попадёт в калькулятор. '
+                             f'Совет: {other}.')
+        stated = str(expected) if expected is not None else 'не найден'
+        raise ValueError(f'В файле итог {stated}, по строкам {amount} ({count}). Расчёт может быть занижен. '
+                         'Совет: проверьте последние страницы файла или введите сумму и количество вручную.')
     return {'positions': [position for position, _ in entries], 'price': str(expected),
             'quantity': sum(p['quantity'] for p, _ in entries), **metadata(text)}
 
 
 def quote_ocr(name, data, vision):
     if not vision:
-        raise ValueError('OCR на сервере выключен. Попросите у завода текстовый PDF или Excel.')
+        raise ValueError('Снимок не распознан: OCR на сервере выключен. Цена не попадёт в калькулятор. '
+                         'Совет: введите сумму и количество вручную.')
     if Path(name).suffix.casefold() in {'.heic', '.heif'}:
         from PIL import Image
         from pillow_heif import register_heif_opener

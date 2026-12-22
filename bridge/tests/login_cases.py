@@ -243,6 +243,7 @@ class NewDealFromChat(Base):
                     response = manager.post('/api/sales/with-source', files=files, data={'draft': json.dumps({
                         'name': 'ЖК Проверка ' + name, 'customerCompany': 'ТОО Тест', 'doorsCount': 105,
                         'contactName': 'Асхат', 'contactPhone': '87011234567', 'channel': 'Звонок',
+                        'confirmedDuplicate': True,  # названия двух прогонов похожи намеренно
                     })})
                     self.assertEqual(response.status_code, 200, response.text)
                     deal_id = response.json()['id']
@@ -253,7 +254,11 @@ class NewDealFromChat(Base):
                     self.assertEqual(p1['person'], 'Данил')
                     self.assertEqual(p1['intake_quantity'], '107')
                     values = {f['key']: f['value'] for f in p1['fields']}
-                    self.assertEqual(set(values), {'objectAddress', 'gisLink'})
+                    self.assertEqual(set(values), {'salesDoorType', 'salesContactName', 'salesContactPhone', 'doorsCount',
+                                                   'objectAddress', 'gisLink'})
+                    # Введённое в форме подставлено и показывается сводкой, пустое — только 2ГИС.
+                    self.assertEqual(values['salesContactPhone'], '+77011234567')
+                    self.assertEqual(values['gisLink'], '')
                     self.assertEqual(rows['opportunities'][deal_id]['techDoors'], True)
                     self.assertEqual(rows['opportunities'][deal_id]['salesContactPhone'], '+77011234567')
                     self.assertEqual(values['objectAddress'], 'Алматы, Абая 1')
@@ -263,7 +268,7 @@ class NewDealFromChat(Base):
                     p2, = own(manager)
                     self.assertFalse(own(other))
                     self.assertEqual(p2['step_id'], 'П2/1')
-                    self.assertNotIn('techDoors', {f['key'] for f in p2['fields']})
+                    self.assertEqual({f['key']: f['value'] for f in p2['fields']}['salesDoorType'], 'Технические')
                     self.assertEqual(p2['source_tz']['name'], name)
                     self.assertEqual(manager.get('/files/' + p2['source_tz']['id']).content, content)
                     self.assertEqual(other.get('/files/' + p2['source_tz']['id']).status_code, 404)
@@ -273,7 +278,7 @@ class NewDealFromChat(Base):
                         'data': base64.b64encode(content).decode(),
                     })
                     self.assertTrue(check.json()['ok'], check.text)
-                    self.assertIn('В сделке 105 шт., в ТЗ 107 шт.', check.json()['message'])
+                    self.assertIn('В сделке 105 шт, в ТЗ 107 шт. Какое верное?', check.json()['message'])
                     if name.endswith('.xlsx'):
                         moved = admin.post('/api/admin/assignments/' + p2['id'], json={'login': OTHER})
                         self.assertEqual(moved.status_code, 200, moved.text)
@@ -294,6 +299,18 @@ class NewDealFromChat(Base):
                     self.assertEqual(p3['person'], 'Юлия')
                     doc = next(doc for doc in p3['docs'] if doc['name'] == name)
                     self.assertEqual(yulia.get('/files/' + doc['id']).content, content)
+
+    def test_similar_deal_of_another_manager_is_named_without_a_link(self):
+        rows = [{'id': 'other-deal', 'name': 'ЖК Отау', 'stage': 'SALES_QUALIFY', 'managerLogin': OTHER}]
+        with patch.object(app.crm, 'list', return_value=rows):
+            manager = self.client(MANAGER)
+            for name in ('жк отау', 'ОАТУ', 'Otau'):
+                found, = manager.get('/api/sales/duplicates', params={'name': name}).json()
+                self.assertEqual((found['name'], found['stage'], found['manager'], found['id']),
+                                 ('ЖК Отау', 'П2', 'Гульбану', None), name)
+                response = manager.post('/api/sales/deals', json={'name': name, 'customerCompany': 'ТОО Тест'})
+                self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(manager.get('/api/sales/duplicates', params={'name': 'Отау 2'}).json(), [])
 
     def test_word_and_legacy_office_sources(self):
         import io
@@ -317,7 +334,7 @@ class NewDealFromChat(Base):
             response = manager.post("/api/sales/preview", files={"file": (name, legacy)})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["fields"], {})
-        for name, body in (("фото.jpg", b"\xff\xd8\xff"), ("тз.docx", b"not a zip"), ("тз.doc", b"plain text")):
+        for name, body in (("фото.jpg", b"not a photo"), ("тз.docx", b"not a zip"), ("тз.doc", b"plain text")):
             self.assertEqual(manager.post("/api/sales/preview", files={"file": (name, body)}).status_code, 422)
 
     def test_intake_source_and_preview(self):

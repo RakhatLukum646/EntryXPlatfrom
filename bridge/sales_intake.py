@@ -1,6 +1,7 @@
 """Read a draft specification before creating a CRM opportunity."""
 from io import BytesIO
 from itertools import islice
+import json
 from pathlib import Path
 import logging
 import re
@@ -12,23 +13,45 @@ from fastapi import HTTPException
 import httpx
 import openpyxl
 
+import doc_formats
+import doc_table
 
-OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # старые .doc и .xls
+
 SOURCE_KIND = "Источник ТЗ"
-MAX_SOURCE = 25 * 1024**2
-STRICT_NS = b"http://purl.oclc.org/ooxml/"
-NAMESPACES = {
-    STRICT_NS + b"spreadsheetml/main": b"http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-    STRICT_NS + b"officeDocument/relationships": b"http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-}
+MAX_SOURCE = doc_formats.MAX_FILE
+DOOR_TYPES = ("Технические", "Квартирные", "Межкомнатные", "Разные")
 
 
 def _zip_has(data, member):
     try:
         with ZipFile(BytesIO(data)) as z:
-            return member in z.namelist() and sum(x.file_size for x in z.infolist()) < 150_000_000
+            return member in z.namelist()
     except Exception:
         return False
+
+
+def _looks_right(ext, data):
+    """Содержимое совпадает с расширением. Пароль и порчу разбираем позже: такой файл сохраняем."""
+    if ext == "pdf":
+        return data.startswith(b"%PDF")
+    if ext in ("xlsx", "xlsm", "docx"):
+        member = "word/document.xml" if ext == "docx" else "xl/workbook.xml"
+        return data.startswith(doc_formats.OLE) or _zip_has(data, member)
+    if ext in ("ods", "odt"):
+        return data.startswith(b"PK")
+    if ext in ("doc", "xls"):
+        return data.startswith(doc_formats.OLE)
+    if ext == "rtf":
+        return data.startswith(b"{\\rtf")
+    if ext in ("jpg", "jpeg"):
+        return data.startswith(b"\xff\xd8")
+    if ext == "png":
+        return data.startswith(b"\x89PNG")
+    if ext == "webp":
+        return data[8:12] == b"WEBP"
+    if ext in ("heic", "heif"):
+        return data[4:8] == b"ftyp"
+    return ext == "csv" and b"\x00" not in data[:4096]
 
 
 def source_file(upload):
@@ -36,13 +59,26 @@ def source_file(upload):
     data = upload.file.read(MAX_SOURCE + 1)
     if len(data) > MAX_SOURCE:
         raise HTTPException(413, "Файл больше 25 МБ")
-    low = name.lower()
-    if (low.endswith(".pdf") and data.startswith(b"%PDF")
-            or low.endswith(".xlsx") and _zip_has(data, "xl/workbook.xml")
-            or low.endswith(".docx") and _zip_has(data, "word/document.xml")
-            or low.endswith((".doc", ".xls")) and data.startswith(OLE)):
-        return name, data
-    raise HTTPException(422, "Нужен документ Word, Excel или PDF (.docx, .doc, .xlsx, .xls, .pdf)")
+    ext = doc_formats.ext_of(name)
+    if ext not in doc_formats.SUPPORTED or not _looks_right(ext, data):
+        raise HTTPException(422, "Нужен документ: PDF, фото, Excel, Word или LibreOffice")
+    return name, data
+
+
+def source_files(uploads):
+    """Один файл — как есть; несколько фото одной загрузки — один PDF в выбранном порядке."""
+    if len(uploads) > 20:
+        raise HTTPException(422, "Выберите не больше 20 фото")
+    files = [source_file(upload) for upload in uploads]
+    if len(files) == 1:
+        return files[0]
+    if not doc_formats.all_images(files):
+        raise HTTPException(422, "Несколько файлов можно выбрать только для фото одного документа")
+    try:
+        return doc_formats.merge_images(files)
+    except doc_formats.Unreadable as exc:
+        raise HTTPException(422, str(exc)) from None
+
 
 def spreadsheet_rows(ext, data):
     if ext == "xls":
@@ -51,20 +87,11 @@ def spreadsheet_rows(ext, data):
             for name in book.sheet_names:
                 yield from book.get_sheet_by_name(name).iter_rows()
         return
-    source = BytesIO(data)
-    with ZipFile(source) as archive:
-        if sum(item.file_size for item in archive.infolist()) >= 150_000_000:
+    with ZipFile(BytesIO(data)) as archive:
+        if sum(item.file_size for item in archive.infolist()) >= doc_formats.MAX_UNPACKED:
             raise ValueError("Слишком большой Excel после распаковки")
-        if STRICT_NS in archive.read("xl/workbook.xml"):
-            source = BytesIO()
-            with ZipFile(source, "w") as normalized:
-                for item in archive.infolist():
-                    content = archive.read(item)
-                    if item.filename.endswith((".xml", ".rels")):
-                        for strict, standard in NAMESPACES.items():
-                            content = content.replace(strict, standard)
-                    normalized.writestr(item.filename, content)
-    book = openpyxl.load_workbook(source, read_only=True, data_only=True)
+    book = openpyxl.load_workbook(BytesIO(doc_formats.readable_copy("source.xlsx", data)[1]),
+                                  read_only=True, data_only=True)
     try:
         for sheet in book:
             yield from sheet.iter_rows(values_only=True)
@@ -72,21 +99,30 @@ def spreadsheet_rows(ext, data):
         book.close()
 
 
-def read_text(name, data):
-    if name.lower().endswith(".pdf"):
+def read_document(name, data, vision=None):
+    """(текст, это скан или фото). Таблицы отдаём строками «| … |», чтобы doc_table нашёл позиции."""
+    name, data = doc_formats.readable_copy(name, data)
+    ext = doc_formats.ext_of(name)
+    if ext == "pdf":
         import pymupdf
         with pymupdf.open(stream=data, filetype="pdf") as pdf:
-            return "\n".join(pdf[i].get_text() for i in range(min(20, len(pdf))))
-    if name.lower().endswith(".docx"):
+            text = "\n".join(pdf[i].get_text() for i in range(min(20, len(pdf))))
+        if len(text.strip()) >= 40:
+            return text, False
+        return (vision.ocr(name, data) if vision else ""), True
+    if ext in doc_formats.IMAGES:
+        return (vision.ocr(name, data) if vision else ""), True
+    if ext == "docx":
         import docx
         doc = docx.Document(BytesIO(data))
-        cells = (c.text for table in doc.tables for row in table.rows for c in row.cells)
-        return "\n".join([p.text for p in doc.paragraphs[:2000]] + list(cells)[:5000])
-    ext = name.rsplit(".", 1)[-1].lower()
-    if ext in ("xls", "xlsx"):
-        return "\n".join(" ".join(str(v) for v in row[:40] if v is not None)
-                         for row in islice(spreadsheet_rows(ext, data), 5000))
-    return ""
+        rows = ("| " + " | ".join(c.text for c in row.cells) + " |" for table in doc.tables for row in table.rows)
+        return "\n".join([p.text for p in doc.paragraphs[:2000]] + list(islice(rows, 5000))), False
+    if ext == "txt":
+        return data.decode("utf-8-sig", errors="replace"), False
+    if ext == "xlsx":
+        return "\n".join("| " + " | ".join("" if v is None else str(v) for v in row[:40]) + " |"
+                         for row in islice(spreadsheet_rows(ext, data), 5000)), False
+    return "", False
 
 
 def converted_count(name, data):
@@ -123,34 +159,93 @@ def converted_count(name, data):
         wb.close()
 
 
-def preview(name, data, *, convert=True):
-    fields = {}
-    details = {}
+def _fields(text):
+    fields, details = {}, {}
+    flat = re.sub(r"[ \t]*\|[ \t|]*", " ", text).strip()
+    for key, pattern in {
+        "name": r"\b(?:объект\s*[:–-]\s*|(?=ЖК\s))([^\n,;]{2,150}?)(?=\s+[—–-]\s+\d+|\s*[\n,;]|\s*$)",
+        "customerCompany": r"заказчик\s*[:–-]?\s*([^\n,;]{2,150})",
+        "objectAddress": r"адрес(?:\s+объекта)?\s*[:—–-]\s*([^\n]{3,300})",
+        "doorsCount": r"(?<![\d.,])\b(\d{1,6})\s+(?:(?:техническ|квартирн|межкомнатн|входн)\w*\s+)?двер",
+    }.items():
+        match = re.search(pattern, flat, re.I)
+        if match:
+            fields[key] = match[1].strip()
+    if "doorsCount" not in fields:
+        count = re.search(r"(?im)^.*(?:ЖК\s+|кол-?во|количество).*?\b(\d{1,6})\s*шт\b", flat)
+        if count:
+            fields["doorsCount"] = count[1]
+    if "doorsCount" not in fields:  # количество только в таблице позиций
+        items = json.loads(doc_table.main(text, "xlsx")["summary"]).get("items") or []
+        total = sum(item.get("qty") or 0 for item in items
+                    if isinstance(item.get("qty"), (int, float)))
+        if total and total == int(total):
+            fields["doorsCount"] = str(int(total))
+    kinds = [kind for kind, pattern in (("Технические", "техническ(?!\\w*\\s+задани)"), ("Межкомнатные", "межкомнатн"),
+                                        ("Квартирные", "квартирн|входн")) if re.search(pattern, flat, re.I)]
+    if kinds:
+        fields["doorType"] = kinds[0] if len(kinds) == 1 else "Разные"
+    size = re.search(r"\b(\d{3,4})\s*[xх×*]\s*(\d{3,4})\b", flat, re.I)
+    if not size:  # бланк «параметр — значение»
+        height = re.search(r"высота[^\d\n]{0,30}(\d{3,4})\b", flat, re.I)
+        width = re.search(r"ширина[^\d\n]{0,30}(\d{3,4})\b", flat, re.I)
+        size = height and width and re.match(r"(\d+) (\d+)", f"{height[1]} {width[1]}")
+    if size:
+        details["size"] = "×".join(size.groups())
+    if color := re.search(r"([^\n|:;,.()]{0,40}?)\s*\bRAL\s*(\d{4})\b", text, re.I):
+        words = re.sub(r"^.*\b(?:цвет|покрытие|отделка)\b", "", color[1], flags=re.I).strip(" -—–")
+        details["color"] = " ".join(filter(None, (words, "RAL " + color[2])))
+    return fields, details
+
+
+def question_for(text):
+    """Файл не похож на ТЗ — не отклоняем, а спрашиваем."""
+    from doc_check import classify
+    items = json.loads(doc_table.main(text, "xlsx")["summary"])
+    kind = classify(text, items)
+    named = {"invoice": "счёт", "contract": "договор", "payment": "платёжное поручение"}.get(kind)
+    if named:
+        return f"Это ТЗ заказчика? Похоже на {named}."
+    if not re.search(r"двер|\bтз\b|техническ\w*\s+задани", text, re.I):
+        return "Это ТЗ заказчика? Тип документа определить не удалось."
+    return None
+
+
+def summary_line(fields, details):
+    parts = [fields.get("doorType", "").lower() or "тип не найден",
+             f"{fields['doorsCount']} шт" if fields.get("doorsCount") else "количество не найдено",
+             details.get("size") or "размер не найден", details.get("color") or "цвет не найден"]
+    return " · ".join(["ТЗ", *parts])
+
+
+def preview(name, data, *, convert=True, vision=None):
+    fields, details = {}, {}
     try:
-        text = read_text(name, data)
-        for key, pattern in {
-            "name": r"\b(?:объект\s*[:–-]\s*|(?=ЖК\s))([^\n,;]{2,150}?)(?=\s+[—–-]\s+\d+|[\n,;]|$)",
-            "customerCompany": r"заказчик\s*[:–-]?\s*([^\n,;]{2,150})",
-            "objectAddress": r"адрес(?:\s+объекта)?\s*[:—–-]\s*([^\n]{3,300})",
-            "doorsCount": r"(?<![\d.,])\b(\d{1,6})\s+(?:(?:техническ|квартирн|межкомнатн|входн)\w*\s+)?двер",
-        }.items():
-            match = re.search(pattern, text, re.I)
-            if match:
-                fields[key] = match[1].strip()
-        if "doorsCount" not in fields:
-            count = re.search(r"(?im)^.*(?:ЖК\s+|кол-?во|количество).*?\b(\d{1,6})\s*шт\b", text)
-            if count:
-                fields["doorsCount"] = count[1]
-        kinds = [kind for kind, pattern in (("Технические", "техническ"), ("Межкомнатные", "межкомнатн"),
-                                            ("Квартирные", "квартирн|входн")) if re.search(pattern, text, re.I)]
-        if kinds:
-            fields["doorType"] = kinds[0] if len(kinds) == 1 else "Разные"
-        if size := re.search(r"\b(\d{3,4})\s*[xх×]\s*(\d{3,4})\b", text, re.I):
-            details["size"] = "×".join(size.groups())
+        doc_formats.inspect(name, data)
+        text, scan = read_document(name, data, vision)
+        if not text.strip():
+            if doc_formats.ext_of(name) in doc_formats.IMAGES:
+                details["warning"] = doc_formats.photo_problem(data) if vision else (
+                    "Распознавание снимков на сервере выключено.")
+            elif scan:
+                details["warning"] = ("Текст в скане не прочитан: проверьте, не пустые ли и не размыты ли страницы."
+                                      if vision else "Распознавание сканов на сервере выключено.")
+            else:
+                details["warning"] = "Файл открылся, но текста в нём нет."
+        else:
+            fields, extra = _fields(text)
+            details.update(extra, summary=summary_line(fields, extra))
+            if scan:
+                details["needsConfirm"] = True
+            if question := question_for(text):
+                details["question"] = question
+    except doc_formats.Unreadable as exc:
+        details["warning"] = str(exc)
     except Exception:
-        logging.warning("Cannot extract specification text")
-        if name.lower().endswith((".xls", ".xlsx")):
-            details["warning"] = "Не удалось прочитать Excel. Проверьте, открывается ли файл и защищён ли он паролем."
+        logging.warning("Cannot extract specification text", exc_info=True)
+        details["warning"] = "Не удалось прочитать файл. Проверьте, открывается ли он и не защищён ли паролем."
+    if details.get("warning"):
+        details["warning"] += " Файл сохранится, данные можно ввести вручную."
     try:
         count = converted_count(name, data) if convert and name.lower().endswith((".pdf", ".xlsx")) else None
     except Exception:

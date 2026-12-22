@@ -10,7 +10,8 @@ from urllib.parse import quote
 
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sales_intake import SOURCE_KIND
+from sales_intake import DOOR_TYPES, SOURCE_KIND
+from deal_names import short_name, similar_names
 
 SALES_START = "SALES_NEW"
 
@@ -56,11 +57,25 @@ def object_key(value):
     return re.sub(r'[\W_]+', '', display_name(value or '').casefold().removeprefix('жк ').replace('ё','е'))
 
 
+def normalize_phone(value):
+    """8701… и +7701… — один номер; храним как +7XXXXXXXXXX."""
+    digits = re.sub(r"\D", "", value)
+    if len(digits) != 11 or digits[0] not in "78":
+        raise ValueError("Телефон контакта: укажите номер полностью, например +7 701 123 45 67")
+    return "+7" + digits[1:]
+
+
+CLOSED_STAGES = {"OTMENENA", "OPLACHENO"}
+
+
 class NewSale(BaseModel):
     startStage: Literal["SALES_NEW", "DOGOVOR"] = SALES_START
     doorsCount: int | None = Field(default=None, gt=0, le=999999)
     channel: str = Field(default="", pattern="^(Звонок|WhatsApp|Тендер|Повторный)?$")
     confirmedDuplicate: bool = False
+    # Ответ на «Это ТЗ заказчика?» и на сводку по фото или скану.
+    tzAnswer: str = Field(default="", pattern="^(yes|no)?$")
+    summaryChecked: str = Field(default="", pattern="^(confirmed|skipped)?$")
     managerLogin: str = Field(default='', max_length=120)  # только админ: на какого менеджера заводим сделку
     customerCompany: str = Field(default='', max_length=200)
     name: str = Field(min_length=1, max_length=200)
@@ -73,28 +88,15 @@ class NewSale(BaseModel):
 
 
 def first_card_fields(body: NewSale, process) -> dict:
-    """Поля новой сделки; тип дверей — по вариантам из процесса."""
-    def find(node):
-        if isinstance(node, dict):
-            if node.get("id") == "П2/1":
-                return node
-            node = list(node.values())
-        if isinstance(node, list):
-            for item in node:
-                if (hit := find(item)):
-                    return hit
-        return None
-    step = find(process.get("stages")) or {}
-    doors = next((f for f in step.get("fields") or [] if f.get("key") == "techDoors"), {})
+    """Поля новой сделки; список типов дверей — один на все экраны."""
     out = {}
     if body.doorType:
-        choices = doors.get("choices") or ["Технические", "Квартирные"]
         door_type = "Квартирные" if body.doorType == "Входные" else body.doorType
-        if door_type not in (*choices, "Межкомнатные", "Разные"):
+        if door_type not in DOOR_TYPES:
             raise HTTPException(422, "Тип дверей: выберите вариант из списка")
         out["salesDoorType"] = door_type
-        if door_type in choices:
-            out["techDoors"] = door_type == choices[0]
+        if door_type != "Разные":
+            out["techDoors"] = door_type == "Технические"
     if body.channel:
         out["salesLeadChannel"] = body.channel
     if body.doorsCount:
@@ -104,10 +106,10 @@ def first_card_fields(body: NewSale, process) -> dict:
         raise HTTPException(422, "Ссылка 2ГИС должна начинаться с https://")
     phone = (body.contactPhone or "").strip()
     if phone:
-        digits = re.sub(r"\D", "", phone)
-        if len(digits) != 11 or digits[0] not in "78":
-            raise HTTPException(422, "Телефон контакта: укажите номер полностью, например +7 701 123 45 67")
-        phone = "+7" + digits[1:]
+        try:
+            phone = normalize_phone(phone)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
     for key, value in (("objectAddress", body.objectAddress), ("gisLink", link),
                        ("salesContactName", body.contactName), ("salesContactPhone", phone)):
         if (value or "").strip():
@@ -151,21 +153,47 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
         return [{k: d.get(k) for k in ("id", "name", "customerCompany", "stage")}
                 for d in crm.list("opportunities") if can_see_deal(engine, d["id"])]
 
-    @router.post("/api/sales/preview")
-    def preview_source(request: Request, file: UploadFile):
-        from sales_intake import source_file, preview
+    def vision():
+        return getattr(getattr(engine, "document_reviewer", None), "vision", None)
+
+    def duplicates(name):
+        """Открытые сделки с похожим названием, в том числе чужие: у чужих только название, этап и менеджер."""
+        from core_context import can_see_deal
+        from engine import STAGES
+        accounts = getattr(engine, "accounts", None)
+        names = {p["login"]: p["name"] for p in accounts.list()} if accounts else {}
+        found = []
+        for deal in crm.list("opportunities"):
+            stage = deal.get("stage")
+            if stage in CLOSED_STAGES or not similar_names(name, short_name(deal.get("name"))):
+                continue
+            mine = can_see_deal(engine, deal["id"])
+            label = STAGES.get(stage, {}).get("label", stage or "")
+            found.append({"name": deal.get("name"), "stage": label.split(" · ")[0],
+                          "manager": names.get(deal.get("managerLogin")) or "Не назначен",
+                          "id": deal["id"] if mine else None})
+        return found
+
+    @router.get("/api/sales/duplicates")
+    def duplicate_names(request: Request, name: str):
         manager(request)
-        return preview(*source_file(file))
+        return duplicates(name[:200])
+
+    @router.post("/api/sales/preview")
+    def preview_source(request: Request, file: list[UploadFile]):
+        from sales_intake import source_files, preview
+        manager(request)
+        return preview(*source_files(file), vision=vision())
 
     @router.post("/api/sales/with-source")
-    def with_source(request: Request, file: UploadFile, draft: str = Form(...)):
-        from sales_intake import source_file
+    def with_source(request: Request, file: list[UploadFile], draft: str = Form(...)):
+        from sales_intake import source_files
         manager(request)
         try:
             body = NewSale.model_validate_json(draft)
         except ValueError:
             raise HTTPException(422, "Проверьте поля сделки")
-        return save(body, request, source_file(file))
+        return save(body, request, source_files(file))
 
     @router.post("/api/sales/deals")
     def create(body: NewSale, request: Request):
@@ -182,8 +210,10 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
         intake = {}
         if source:
             from sales_intake import preview
-            intake = preview(*source, convert=False)
+            intake = preview(*source, convert=False, vision=vision())
             extracted = intake["fields"]
+            if body.tzAnswer == "no":
+                source, extracted = None, {}
             prefill = {key: extracted[key] for key in ("doorType", "objectAddress", "doorsCount")
                        if key in extracted and not getattr(body, key)}
             effective = NewSale.model_validate({**body.model_dump(), **prefill})
@@ -195,8 +225,9 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
         with lock:
             if hasattr(crm, 'refresh'):
                 crm.refresh('opportunities')
-            if not body.confirmedDuplicate and any(object_key(d.get('name')) == object_key(name) for d in crm.list('opportunities')):
-                raise HTTPException(409, "Объект с таким названием уже есть. Откройте его в CRM или уточните очередь и корпус.")
+            if not body.confirmedDuplicate and (found := duplicates(name)):
+                first = found[0]
+                raise HTTPException(409, f"Похоже, сделка «{first['name']}» уже есть ({first['stage']}, {first['manager']}).")
             if not body.customerCompany.strip():
                 raise HTTPException(422, "Укажите заказчика")
             owner = request.state.user
@@ -204,7 +235,7 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
                 choices = managers(request)
                 chosen = next((m for m in choices if m["login"] == body.managerLogin), None)
                 if not chosen:
-                    raise HTTPException(422, "Выберите менеджера, на которого заводим сделку")
+                    raise HTTPException(422, "Выберите менеджера")
                 owner = chosen["login"]
             extra["managerLogin"] = owner
             accounts = getattr(engine, "accounts", None)
@@ -225,6 +256,13 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
                 engine.store.add_doc(doc_id, deal["id"], "", SOURCE_KIND, filename, len(data), "manager")
                 from sales_book import book_of
                 book_of(engine).add(deal["id"], "intake", intake["fields"])
+                if body.tzAnswer == "yes" and intake.get("question"):
+                    engine.store.log(deal["id"], "doc_check_skipped",
+                                     f"{request.state.user}: подтвердил, что «{filename}» — ТЗ заказчика. {intake['question']}")
+                if intake.get("needsConfirm") or intake.get("warning"):
+                    how = "подтвердил сводку" if body.summaryChecked == "confirmed" else "продолжил без проверки"
+                    engine.store.log(deal["id"], "doc_check_skipped",
+                                     f"{request.state.user}: {how}: «{filename}». {intake.get('warning') or intake.get('summary')}"[:900])
             deal = {**deal, **extra, "stage": body.startStage}
             engine.on_deal(deal)
         return {"id": deal["id"], "url": "/app?agent=manager#deal=" + deal["id"]}

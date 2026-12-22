@@ -69,8 +69,20 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422, response.text)
         self.assertTrue(response.json()['advisory'])
         self.assertFalse(self.flow.book.quotes('sale'))
-        self.assertEqual(self.quote(name='offer.pdf', data=data, confirm_checks=True).status_code, 422)
-        confirmed = self.quote(name='offer.pdf', data=data, confirm_checks=True, manual_total='80000', currency='KZT')
+        unpriced = self.quote(name='offer.pdf', data=data, confirm_checks=True)
+        self.assertEqual(unpriced.status_code, 200, unpriced.text)
+        saved = unpriced.json()
+        self.assertIsNone(saved['price'])  # ноль вместо цены не подставляем
+        self.assertTrue(saved['unchecked'])
+        self.assertIn('Цена не введена', saved['warnings'])
+        later = self.quote(name='', data='', confirm_checks=True, quote_id=saved['quote_id'], revision=saved['id'],
+                           manual_total='80000', manual_quantity=10, currency='KZT')
+        self.assertEqual(later.status_code, 200, later.text)
+        self.assertEqual(later.json()['document'], saved['document'])
+        self.assertEqual(later.json()['positions'][0]['factory_price'], '8000.00')
+        self.assertTrue(any(row['label'] == 'Не проверено системой' for row in self.flow.book.info('sale', 'zhenya')))
+        confirmed = self.quote(name='offer.pdf', data=data, confirm_checks=True, manual_total='80000', currency='KZT',
+                               quote_id=saved['quote_id'], revision=later.json()['id'])
         self.assertEqual(confirmed.status_code, 200, confirmed.text)
         self.assertEqual(confirmed.json()['price'], '80000')
         self.assertTrue(confirmed.json()['document'])

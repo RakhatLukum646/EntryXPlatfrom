@@ -113,6 +113,7 @@ sync_pass = threading.Lock()  # обходы CRM идут по одному; з�
 app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
+import doc_formats
 from core_context import task_actor, identity as core_identity, can_see_task, can_see_deal, advisory_ok, Advisory
 import installation_switch
 from staff import configure_staff
@@ -506,6 +507,7 @@ def deal_facts(deal: dict) -> list[str]:
     from_pto = views.pto.result_ids(deal_id) if views.pto else set()
     names = [DOC_TYPES[k] + (" (последняя версия из сервиса ПТО)" if v in from_pto else "") for k, v in latest.items()]
     out.append("  загруженные документы: " + (", ".join(names) or "нет"))
+    out += extra_notices.facts(deal_id)
     # Что внутри документов (воркфлоу Dify doc-reader): последняя версия каждого типа и до 3 файлов из чата.
     shown = [(DOC_TYPES[k], i) for k, i in latest.items()]
     shown += [(f"файл «{d['name']}»", d["id"]) for d in docs if d["kind"] not in DOC_TYPES][-3:]
@@ -923,6 +925,11 @@ async def answer_api(request: Request) -> dict:
             raise HTTPException(413, f"Файл «{f.get('name')}» больше 25 МБ.")
         files.append((f.get("name") or "file", data, f.get("kind") or ""))  # kind: какой документ из карточки
 
+    try:
+        files[:] = one_document_per_photos(row, files)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
     def run() -> dict:
         advisory_ok.set(bool(body.get("confirm_checks")))
         who = f"{auth.users[request.state.user]['name']} ({request.state.user})"
@@ -939,6 +946,7 @@ async def answer_api(request: Request) -> dict:
                     raise Advisory(str(exc)) from exc
                 engine.store.log(row[1], "doc_check_skipped", f"{who}: проверка не пройдена, продолжил сам. {exc}"[:900])
 
+        advise(confirm_summary, row, files)
         advise(verify_files, row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
         advise(verify_seal, row, int(body.get("opt") or 0), files, body.get("checks") or [])
         step = step_of(row) or {}
@@ -998,7 +1006,7 @@ async def answer_api(request: Request) -> dict:
     except Pending as exc:  # ответ принят, задачу закроет бот (ПТО готовит файл)
         return {"ok": True, "pending": True, "reply": str(exc), "files": [], "fields": {}}
     except Advisory as exc:
-        return JSONResponse({"detail": str(exc), "advisory": True}, status_code=409)
+        return JSONResponse({"detail": three_parts(str(exc)), "advisory": True}, status_code=409)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
@@ -1089,6 +1097,43 @@ async def logistics_request_api(action: str, request: Request) -> dict:
     if action == "check":
         return await locked(lambda: engine.requests.check(task_id, draft))
     return await locked(lambda: engine.requests.send(task_id, draft, agent, FILES_DIR, PUBLIC_URL))
+
+
+def one_document_per_photos(row: tuple, files: list[tuple]) -> list[tuple]:
+    """Несколько фото документа продажи, выбранные за раз, — один PDF в порядке выбора. Рендеры не склеиваем."""
+    if not str(row[2]).startswith("SALES_"):
+        return files
+    groups: dict[str, list] = {}
+    for name, data, kind in files:
+        groups.setdefault(kind, []).append((name, data))
+    out = []
+    for kind, group in groups.items():
+        if kind not in ("sales_render", "sales_design") and doc_formats.all_images(group):
+            group = [doc_formats.merge_images(group)]
+        out += [(name, data, kind) for name, data in group]
+    return out
+
+
+def three_parts(message: str) -> str:
+    """Замечание проверки: что не так, на что это влияет, что посоветовать."""
+    if "Совет:" in message:
+        return message
+    return (f"{message.rstrip('.')}. Данные из файла могут быть неполными или неверными. "
+            "Совет: сверьте файл и поля сами или загрузите другой файл.")
+
+
+def confirm_summary(row: tuple, files: list[tuple]) -> None:
+    """Фото и скан ТЗ: сводку распознавания человек подтверждает или продолжает без проверки."""
+    if (step_of(row) or {}).get("id") != "П2/1":
+        return
+    from sales_intake import preview
+    for name, data, kind in files:
+        if kind not in ("", "sales_tz"):
+            continue
+        result = preview(name, data, convert=False, vision=getattr(reviewer, "vision", None))
+        if result.get("needsConfirm"):
+            raise ValueError(f"Распознано со снимка или скана: {result['summary']}. "
+                             "Ошибка распознавания попадёт в просчёт. Совет: сверьте сводку с документом.")
 
 
 def card_deal(row: tuple) -> dict:
@@ -1191,19 +1236,25 @@ async def check_api(request: Request) -> dict:
         from sales_book import book_of
         from sales_intake import preview
 
+        def one_photo_set(items):
+            return [doc_formats.merge_images(items)] if doc_formats.all_images(items) else items
+
         def review_tz():
             deal = card_deal(row)
-            summaries = []
-            for name, data in files:
-                book_of(engine).verify("sales_tz", name, data, deal)
-                result = preview(name, data, convert=False)
+            summaries, ok = [], True
+            for name, data in one_photo_set(files):
+                result = preview(name, data, convert=False, vision=getattr(reviewer, "vision", None))
                 facts = result["fields"]
-                parts = [facts.get("doorType"), f"{facts['doorsCount']} шт." if facts.get("doorsCount") else None,
-                         result.get("size")]
-                summaries.append(" · ".join(["ТЗ", *filter(None, parts)]))
+                if problem := result.get("warning") or result.get("question"):
+                    summaries.append(problem)
+                    ok = False
+                else:
+                    book_of(engine).verify("sales_tz", name, data, deal)
+                if result.get("summary"):
+                    summaries.append(result["summary"])
                 if facts.get("doorsCount") and deal.get("doorsCount") and int(facts["doorsCount"]) != float(deal["doorsCount"]):
-                    summaries.append(f"В сделке {deal['doorsCount']} шт., в ТЗ {facts['doorsCount']} шт. Проверьте количество.")
-            return {"ok": True, "message": " ".join(summaries)}
+                    summaries.append(f"В сделке {deal['doorsCount']} шт, в ТЗ {facts['doorsCount']} шт. Какое верное?")
+            return {"ok": ok, "message": " ".join(summaries)}
         try:
             return await run_in_threadpool(review_tz)
         except ValueError as exc:
@@ -1375,7 +1426,7 @@ views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, eng
 assistant = Bot(crm, engine, views)
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
 from extra_files import configure_extras
-extra_notices = configure_extras(app, engine, auth, FILES_DIR)
+extra_notices = configure_extras(app, engine, auth, FILES_DIR, doc_reader.Vision.from_env())
 from discussions import configure_discussions
 configure_discussions(app, engine, crm, auth, DB_PATH, FILES_DIR, push_service, PROCESS["roles"])
 

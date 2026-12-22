@@ -567,6 +567,7 @@ def configure_crm(app, engine, crm, auth, lock, pto):
         }
         data["flags"] = {f: bool(d.get(f)) for f in PROCESS["flags"]}
         data["values"] = {f: d.get(f) for f in FIELDS}
+        data["salesDoorType"] = d.get("salesDoorType")
         data["values"]["customerContractSum"] = total
         data["values"]["truckCount"] = d.get("truckCount") or d.get("trucksPlanned")
         data["values"]["customerCompany"] = d.get("customerCompany") or (

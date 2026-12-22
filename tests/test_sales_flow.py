@@ -50,7 +50,8 @@ class SalesFlowTests(unittest.TestCase):
         for f in step.get("fields", []):
             if not f.get("required", True):
                 continue
-            if f["key"] == "techDoors" and (deal.get("techDoors") or self.engine.suggested(step, deal).get("techDoors")):
+            if f["key"] == "salesDoorType" and (deal.get("salesDoorType")
+                                                or self.engine.suggested(step, deal).get("salesDoorType")):
                 continue
             values[f["key"]] = (f["choices"][0] if f.get("choices") else
                                 date.today().isoformat() if f.get("type") == "date" else
@@ -249,6 +250,29 @@ class SalesFlowTests(unittest.TestCase):
             files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
         self.assertEqual({d['kind'] for d in self.store.docs('sale') if d['task_id'] == row[0]}, {'sales_tz', 'sales_render'})
 
+    def test_mixed_doors_need_counts_and_render_only_for_apartment_or_interior(self):
+        self.finish('П1/1', fields={'salesDoorType': 'Разные'})
+        with self.assertRaisesRegex(ValueError, 'какие типы дверей'):
+            self.finish('П2/1', fields={'salesDoorType': 'Разные', 'salesDoorsTechnical': '0'})
+        with self.assertRaisesRegex(ValueError, 'рендер'):
+            self.finish('П2/1', fields={'salesDoorType': 'Разные', 'salesDoorsTechnical': '4', 'salesDoorsInterior': '6'})
+        self.finish('П2/1', fields={'salesDoorType': 'Разные', 'salesDoorsTechnical': '10'})
+        deal = self.crm.get('opportunities', 'sale')
+        self.assertEqual(deal['salesDoorType'], 'Разные')
+        self.assertTrue(deal['techDoors'])
+        self.assertNotIn('salesDoorsTechnical', deal)
+        self.assertEqual(self.engine.sales_mix('sale'), {'salesDoorsTechnical': '10'})
+
+    def test_interior_doors_require_render_and_are_priced_like_apartment(self):
+        from sales_book import calculate
+        self.finish('П1/1', fields={'salesDoorType': 'Межкомнатные'})
+        with self.assertRaisesRegex(ValueError, 'рендер'):
+            self.finish('П2/1')
+        row = {'name': 'Двери', 'quantity': 10, 'factory_price': '100', 'currency': 'USD', 'rate': 500, 'sez': False}
+        interior, apartment = calculate([{**row, 'kind': 'interior'}]), calculate([{**row, 'kind': 'apartment'}])
+        for key in ('contract', 'cost', 'margin'):
+            self.assertEqual(interior[key], apartment[key])
+
     def test_legacy_p1_asks_only_address_and_map_and_missing_door_type_moves_to_p2(self):
         self.crm.update('opportunities', 'sale', {'salesContactName': '', 'salesContactPhone': ''})
         row = self.row('П1/1')
@@ -256,11 +280,12 @@ class SalesFlowTests(unittest.TestCase):
         saved['fields'].append({'key': 'salesContactPhone', 'label': 'Телефон'})
         self.store.db.execute('update task set spec=? where id=?', (json.dumps(saved), row[0]))
         updated = step_of(self.row('П1/1'))
-        self.assertEqual([field['key'] for field in updated['fields']], ['objectAddress', 'gisLink'])
+        self.assertEqual([field['key'] for field in updated['fields']],
+                         ['salesDoorType', 'salesContactName', 'salesContactPhone', 'doorsCount', 'objectAddress', 'gisLink'])
         self.finish('П1/1')
         self.assertIsNotNone(self.row('П2/1'))
         with self.assertRaisesRegex(ValueError, 'Не заполнено: Тип дверей'):
-            self.finish('П2/1', fields={'techDoors': ''})
+            self.finish('П2/1', fields={'salesDoorType': ''})
         self.finish('П2/1', fields={'techDoors': 'Технические'})
         self.assertTrue(self.crm.get('opportunities', 'sale')['techDoors'])
 

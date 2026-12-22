@@ -65,6 +65,7 @@ NAMES = {"contract": "договор", "spec": "спецификация", "invo
 WRONG = {"contract": "Это не договор", "spec": "Не вижу спецификацию", "invoice": "Это не счёт на оплату",
          "payment": "Это не платёжное поручение"}
 READABLE = {"xlsx", "xls", "docx", "pdf"}
+CONVERTED = {"xlsx", "xls", "xlsm", "ods", "csv", "docx", "doc", "rtf", "odt"}  # см. doc_formats
 log = logging.getLogger("entryx.doc_check")
 
 TECH = re.compile(r"техническ\w*\s+двер|двер\w*\s+техническ|противопожарн|\bEI\s?-?\d{2}|дымогазонепрониц|"
@@ -819,6 +820,16 @@ class Checker:
     def _run(self, name: str, data: bytes, slot: str) -> dict:
         expect = EXPECT.get(slot) or (slot if slot in TRUCK else None)
         ext = ext_of(name)
+        if ext in CONVERTED and self.client:
+            from doc_formats import Unreadable, readable_copy
+            try:
+                copy_name, copy_data = readable_copy(name, data)
+            except Unreadable as exc:
+                return {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [], "status": "unverified",
+                        "message": str(exc)}
+            ext = ext_of(copy_name)
+        else:
+            copy_name, copy_data = name, data
         if ext not in READABLE:
             out = {"ok": True, "found": None, "facts": [], "prefill": {}, "ask": [],
                    "message": "Текст из файла не читаю: проверяю xlsx, docx и pdf."}
@@ -828,7 +839,7 @@ class Checker:
         else:
             hit = self.cached(data)
             if hit is None:
-                res = self.client.read(name, data, slot)
+                res = self.client.read(copy_name, copy_data, slot)
                 summary = parse_summary(res.get("summary") or "") or {}
                 hit = {"text": res.get("text") or "", "summary": summary}
                 with self.store.lock:
@@ -837,6 +848,9 @@ class Checker:
                                            datetime.now(timezone.utc).isoformat(timespec="seconds")))
                     self.store.db.commit()
             out = check(hit["text"], hit["summary"], expect, slot)
+            if ext != "pdf" and out.get("message", "").startswith("Похоже на скан"):
+                out["message"] = ("Файл открылся, но текста и таблиц в нём нет. Проверьте, тот ли это документ; "
+                                  "можно продолжить без проверки.")
         if slot in TRUCK and out.get("found") != slot and out["ok"]:
             out["message"] = f"Фото и сканы пока не проверяю: убедитесь сами, что это {TRUCK[slot][0]}."
         # Документы машины и водителя (и фото): что это и какие в нём данные, смотрит модель.
