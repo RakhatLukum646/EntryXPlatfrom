@@ -319,14 +319,10 @@ def extract(name, data, vision=None):
         doc = Document(io.BytesIO(data))
         text = "\n".join("\n".join("| " + " | ".join(c.text for c in row.cells) + " |" for row in part.rows)
                          if isinstance(part, Table) else part.text for part in doc.iter_inner_content())
-    elif ext == "xlsx":
-        from openpyxl import load_workbook
-        book = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        try:
-            text = "\n".join("| " + " | ".join(str(c) if c is not None else "" for c in row) + " |"
-                             for sheet in book for row in sheet.iter_rows(values_only=True))
-        finally:
-            book.close()
+    elif ext in {"xls", "xlsx"}:
+        from sales_intake import spreadsheet_rows
+        text = "\n".join("| " + " | ".join(str(c) if c is not None else "" for c in row) + " |"
+                         for row in spreadsheet_rows(ext, data))
     elif ext in {"png", "jpg", "jpeg", "webp"}:
         text = vision.ocr(name, data) if vision else ""
     elif ext == "txt":

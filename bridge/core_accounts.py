@@ -300,7 +300,10 @@ class CoreAccounts:
                 prior = db.execute('SELECT account_id FROM previous_logins WHERE login=?',(preferred,)).fetchone()
             return next((p for p in people if p['login']==preferred or (prior and p['id']==prior[0])), None)
         owner = deal.get('ownerId')
-        return next((p for p in people if owner and p['twenty_member_id']==owner), None) or next(iter(people), None)
+        member = next((p for p in people if owner and p['twenty_member_id']==owner), None)
+        if role == 'manager' and (deal.get('stage') or '').startswith('SALES_'):
+            return member
+        return member or next(iter(people), None)
 
     def assign(self, task_id, deal_id, role, login, actor):
         person = next((p for p in self.list() if p['login']==login and p['active'] and role in p['roles']), None)
@@ -332,10 +335,11 @@ class CoreAccounts:
         assigned = self.assignment(task_id)
         return bool(assigned and assigned['active'] and assigned['login']==login and assigned['role'] in json.loads(assigned['roles']))
 
-    def visible_deal(self, deal_id, login):
+    def visible_deal(self, deal_id, login, *, include_manager=True):
         with self.connect() as db:
             account=db.execute('SELECT roles,deal_scope,active FROM core_accounts WHERE login=?',(login,)).fetchone()
             if account and json.loads(account['roles'])==['foreman']:
                 return bool(account['active'] and deal_id in json.loads(account['deal_scope'] or '[]'))
             rows=db.execute('SELECT a.role,u.roles,u.active FROM core_assignments a JOIN core_accounts u USING(login) WHERE a.deal_id=? AND a.login=?',(deal_id,login))
-            return any(row['active'] and row['role'] in json.loads(row['roles']) for row in rows)
+            return any(row['active'] and row['role'] in json.loads(row['roles'])
+                       and (include_manager or row['role'] != 'manager') for row in rows)

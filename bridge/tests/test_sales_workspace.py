@@ -63,6 +63,19 @@ class SalesWorkspaceTests(unittest.TestCase):
             self.flow.engine.answer(row[0],0,fields={})
         self.assertEqual(self.flow.crm.get('opportunities','sale')['stage'],'SALES_CALC')
 
+    def test_unreadable_quote_requires_explicit_manual_total_and_keeps_file(self):
+        data = base64.b64encode(b'unreadable test content').decode()
+        response = self.quote(name='offer.pdf', data=data)
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertTrue(response.json()['advisory'])
+        self.assertFalse(self.flow.book.quotes('sale'))
+        self.assertEqual(self.quote(name='offer.pdf', data=data, confirm_checks=True).status_code, 422)
+        confirmed = self.quote(name='offer.pdf', data=data, confirm_checks=True, manual_total='80000', currency='KZT')
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()['price'], '80000')
+        self.assertTrue(confirmed.json()['document'])
+        self.assertTrue(any(event[1] == 'doc_check_skipped' for event in self.flow.store.events('sale')))
+
     def test_factory_file_positions_and_mismatched_terms_are_kept(self):
         text = ('Коммерческое предложение. Срок изготовления: 40 дней.\n'
                 'Условия оплаты: 50% аванс\n'

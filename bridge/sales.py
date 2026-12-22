@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
+from sales_intake import SOURCE_KIND
 
 SALES_START = "SALES_NEW"
 
@@ -70,10 +71,10 @@ class NewSale(BaseModel):
 
 
 def first_card_fields(body: NewSale, process) -> dict:
-    """Поля новой сделки для карточки П1/1; тип дверей — по вариантам из процесса."""
+    """Поля новой сделки; тип дверей — по вариантам из процесса."""
     def find(node):
         if isinstance(node, dict):
-            if node.get("id") == "П1/1":
+            if node.get("id") == "П2/1":
                 return node
             node = list(node.values())
         if isinstance(node, list):
@@ -86,22 +87,25 @@ def first_card_fields(body: NewSale, process) -> dict:
     out = {}
     if body.doorType:
         choices = doors.get("choices") or ["Технические", "Квартирные"]
-        if body.doorType in ("Межкомнатные", "Входные", "Разные"):
-            out["salesRequirements"] = "Тип дверей — " + body.doorType
-        elif body.doorType not in choices:
+        door_type = "Квартирные" if body.doorType == "Входные" else body.doorType
+        if door_type not in (*choices, "Межкомнатные", "Разные"):
             raise HTTPException(422, "Тип дверей: выберите вариант из списка")
-        if body.doorType in choices:
-            out["techDoors"] = body.doorType == choices[0]
+        out["salesDoorType"] = door_type
+        if door_type in choices:
+            out["techDoors"] = door_type == choices[0]
     if body.channel:
-        out["salesRequirements"] = (out.get("salesRequirements", "") + "\nКанал — " + body.channel).strip()
+        out["salesLeadChannel"] = body.channel
     if body.doorsCount:
         out["doorsCount"] = str(body.doorsCount)
     link = (body.gisLink or "").strip()
     if link and not re.match(r"https?://\S+$", link):
         raise HTTPException(422, "Ссылка 2ГИС должна начинаться с https://")
     phone = (body.contactPhone or "").strip()
-    if phone and len(re.sub(r"\D", "", phone)) < 10:
-        raise HTTPException(422, "Телефон контакта: укажите номер полностью, например +7 701 123 45 67")
+    if phone:
+        digits = re.sub(r"\D", "", phone)
+        if len(digits) != 11 or digits[0] not in "78":
+            raise HTTPException(422, "Телефон контакта: укажите номер полностью, например +7 701 123 45 67")
+        phone = "+7" + digits[1:]
     for key, value in (("objectAddress", body.objectAddress), ("gisLink", link),
                        ("salesContactName", body.contactName), ("salesContactPhone", phone)):
         if (value or "").strip():
@@ -171,7 +175,17 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
         if not object_key(name) or name == "ЖК":
             raise HTTPException(422, "Введите название объекта")
         from engine import PROCESS
-        extra = first_card_fields(body, PROCESS)
+        intake = {}
+        if source:
+            from sales_intake import preview
+            intake = preview(*source, convert=False)
+            extracted = intake["fields"]
+            prefill = {key: extracted[key] for key in ("doorType", "objectAddress", "doorsCount")
+                       if key in extracted and not getattr(body, key)}
+            effective = NewSale.model_validate({**body.model_dump(), **prefill})
+        else:
+            effective = body
+        extra = first_card_fields(effective, PROCESS)
         if body.customerCompany.strip():
             extra['customerCompany'] = ' '.join(body.customerCompany.split())
         with lock:
@@ -182,12 +196,16 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
             if not body.customerCompany.strip():
                 raise HTTPException(422, "Укажите заказчика")
             owner = request.state.user
-            if (choices := managers(request)):  # админ создаёт сделку за менеджера: без выбора система не знает, чья она
+            if request.state.agents is None:
+                choices = managers(request)
                 chosen = next((m for m in choices if m["login"] == body.managerLogin), None)
                 if not chosen:
                     raise HTTPException(422, "Выберите менеджера, на которого заводим сделку")
                 owner = chosen["login"]
             extra["managerLogin"] = owner
+            accounts = getattr(engine, "accounts", None)
+            if accounts and not accounts.resolve("manager", extra):
+                raise HTTPException(422, "Выберите активного менеджера, которому можно назначить новую сделку")
             if source:
                 extra["salesTzSource"] = "От заказчика"
             deal = crm.create("opportunities", {"name": name, "stage": SALES_START, **extra})
@@ -197,7 +215,9 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
                 folder = files_dir / deal["id"]
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / (doc_id + "_source." + filename[-5:].lower().split(".")[-1])).write_bytes(data)
-                engine.store.add_doc(doc_id, deal["id"], "", "Источник ТЗ", filename, len(data), "manager")
+                engine.store.add_doc(doc_id, deal["id"], "", SOURCE_KIND, filename, len(data), "manager")
+                from sales_book import book_of
+                book_of(engine).add(deal["id"], "intake", intake["fields"])
             deal = {**deal, **extra}
             engine.on_deal(deal)
         return {"id": deal["id"], "url": "/app?agent=manager#deal=" + deal["id"]}

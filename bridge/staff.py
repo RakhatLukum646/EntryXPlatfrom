@@ -188,7 +188,18 @@ def configure_staff(app, auth, engine, crm, process):
             person=auth.accounts.assign(task_id,row[1],row[4],change.login,actor)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
-        if person['twenty_member_id']:
+        if row[4] == 'manager' and row[2].startswith('SALES_'):
+            import re
+            crm.update('opportunities', row[1], {'managerLogin': person['login']})
+            patch = {'assigneeId': person['twenty_member_id']}
+            for sibling in engine.store.open_task_ids():
+                current = engine.store.task_row(sibling)
+                if current and current[1] == row[1] and current[4] == 'manager' and current[2].startswith('SALES_'):
+                    auth.accounts.assign(sibling, row[1], 'manager', person['login'], actor)
+                    task = crm.get('tasks', sibling) or {}
+                    title = re.sub(r'^\[[^\]]*\]\s*', '', task.get('title') or '')
+                    crm.update('tasks', sibling, {**patch, **({'title': f"[{person['name']}] {title}"[:200]} if title else {})})
+        elif person['twenty_member_id']:
             crm.update('tasks',task_id,{'assigneeId':person['twenty_member_id']})
         engine.store.log(row[1],'assignment',f"{auth.users[actor]['name']} назначил {person['name']} ({change.login}), карточка {row[5]}")
         return {'item':auth.accounts.assignment(task_id)}

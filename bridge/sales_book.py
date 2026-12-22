@@ -154,14 +154,19 @@ class SalesBook:
     def verify(self, kind, name, data, deal, total=None):
         from doc_check import classify
         from delivery_docs import total as read_total
-        read = self.read(name, data)
+        try:
+            read = self.read(name, data)
+        except ValueError:
+            if kind == 'sales_tz' and name.lower().endswith(('.xls', '.xlsx')):
+                raise ValueError('Не удалось прочитать ТЗ из Excel. Проверьте, открывается ли файл и защищён ли он паролем.') from None
+            raise
         text = read['text']; lower = text.lower().replace('ё', 'е')
         if kind in ('sales_contract_draft', 'contract', 'sales_our_signed'):
             good = classify(text, read.get('summary') or {}) == 'contract'
         elif kind in ('sales_spec_draft', 'spec', 'sales_factory_spec'):
             good = classify(text, read.get('summary') or {}) == 'spec'
         else:
-            words = {'sales_tz': r'техническ\w*\s+задан|требован\w*\s+заказчика',
+            words = {'sales_tz': r'техническ\w*\s+задан|требован\w*\s+заказчика|\bтз\b',
                      'sales_factory_quotes': r'коммерческ\w*\s+предложен|просч[её]т|расч[её]т|спецификац|сч[её]т\s+на\s+оплату',
                      'sales_offer': r'коммерческ\w*\s+предложен|\bкп\b', 'sales_calc': r'калькуляц|себестоимост'}
             good = bool(re.search(words.get(kind, r'(?!)'), lower))
@@ -566,10 +571,11 @@ class SalesBook:
             link = urlparse(values.get('gisLink') or '')
             if link.scheme != 'https' or not (link.hostname in ('2gis.kz', '2gis.ru', 'go.2gis.com') or (link.hostname or '').endswith('.2gis.kz')):
                 raise ValueError('Укажите действительную HTTPS-ссылку на объект в 2ГИС.')
-            phone = re.sub(r'\D', '', values.get('salesContactPhone') or '')
-            if len(phone) != 11 or phone[0] not in ('7', '8'):
-                raise ValueError('Укажите телефон контакта: +7 и ещё 10 цифр.')
-            values.update(salesContactPhone='+7' + phone[1:], salesContact=values['salesContactName'] + ', +7' + phone[1:])
+            contact = ', '.join(part for part in (deal.get('salesContactName'), deal.get('salesContactPhone')) if part)
+            if contact:
+                values['salesContact'] = contact
+        if key == 'П2/1' and option.get('save') and deal.get('salesDoorType') not in ('Межкомнатные', 'Разные'):
+            values['salesDoorType'] = 'Технические' if values['techDoors'] else 'Квартирные'
         if key == 'П3/1':
             received = [q for q in self.quotes(deal_id) if q['status'] == 'received']
             alternatives = {' '.join(q['factory'].casefold().split()) for q in received}
@@ -633,47 +639,73 @@ class SalesBook:
                         raise ValueError('Не удалось прочитать ранее загруженный файл. Выберите его заново.')
                     verify_files.append((doc['name'], path.read_bytes(), kind))
         reviewed_amounts = {}
+        from core_context import Advisory, advisory_ok, identity
+
+        def issue(message):
+            if not advisory_ok.get():
+                raise Advisory(message)
+            self.store.log(deal_id, 'doc_check_skipped', f'{identity.get() or step["role"]}: {message}'[:900])
+
+        signature_ok = True
         for name, data, kind in verify_files:
             if kind.startswith('sales_') and kind not in ('sales_render', 'sales_design') or key == 'П7/6' and kind in ('contract', 'spec'):
                 expected = None
                 if kind in ('sales_offer', 'sales_contract_draft', 'sales_our_signed', 'contract') and key not in ('П7/1', 'П5/1'):
                     version = self.version(deal_id)
                     expected = version['contract'] if version else None
-                read, amount = self.verify(kind, name, data, deal, expected)
+                try:
+                    read, amount = self.verify(kind, name, data, deal, expected)
+                except ValueError as exc:
+                    issue(str(exc))
+                    if kind in ('contract', 'spec', 'sales_our_signed'):
+                        signature_ok = False
+                    continue
                 if key == 'П4/1' and kind == 'sales_factory_spec':
-                    self.verify_factory_spec(deal, read, amount)
+                    try:
+                        self.verify_factory_spec(deal, read, amount)
+                    except ValueError as exc:
+                        issue(str(exc))
                 if key == 'П5/1' and kind == 'sales_offer':
                     from doc_table import meta
                     found_date = (read.get('summary') or {}).get('date') or meta(read['text']).get('date')
                     if found_date and datetime.strptime(found_date, '%d.%m.%Y').date().isoformat() != values.get('salesOfferDate'):
-                        raise ValueError(f"В файле дата КП {found_date}, в поле {values.get('salesOfferDate')}. Исправьте дату.")
+                        issue(f"В файле дата КП {found_date}, в поле {values.get('salesOfferDate')}.")
                     version = self.version(deal_id)
                     if amount is None:
-                        raise ValueError(f"Не нашёл итог КП в файле. Последний расчёт: {kzt(version['contract'])}. "
-                                         'Укажите итог в документе и загрузите его снова.')
+                        issue(f"Не нашёл итог КП в файле. Последний расчёт: {kzt(version['contract'])}.")
                     if amount is not None and abs(D(str(amount)) - D(str(version['contract']))) > D('.02'):
-                        raise ValueError(f"В КП вижу {kzt(amount)}, в последнем расчёте {kzt(version['contract'])}. Исправьте сумму.")
+                        issue(f"В КП вижу {kzt(amount)}, в последнем расчёте {kzt(version['contract'])}.")
                 if key == 'П7/1' and kind in ('sales_contract_draft', 'sales_spec_draft'):
                     if amount is None:
-                        raise ValueError(f'Не удалось определить итоговую сумму файла «{name}». Проверьте документ перед согласованием.')
-                    reviewed_amounts[kind] = D(str(amount)).quantize(D('.01'), rounding=ROUND_HALF_UP)
+                        issue(f'Не удалось определить итоговую сумму файла «{name}».')
+                    else:
+                        reviewed_amounts[kind] = D(str(amount)).quantize(D('.01'), rounding=ROUND_HALF_UP)
         if key == 'П7/1' and option.get('save'):
-            contract = reviewed_amounts['sales_contract_draft']
-            spec = reviewed_amounts['sales_spec_draft']
+            contract = reviewed_amounts.get('sales_contract_draft')
+            spec = reviewed_amounts.get('sales_spec_draft')
             offer = self.latest(deal_id, 'offer')
             if not offer or offer.get('total') is None:
                 raise ValueError('Нет последнего КП с подтверждённой суммой. Сначала отправьте КП заказчику.')
             offer_total = D(str(offer['total'])).quantize(D('.01'), rounding=ROUND_HALF_UP)
-            if spec != contract:
-                raise ValueError(f'Спецификация {kzt(spec)} ≠ договор {kzt(contract)}. Исправьте документы перед согласованием.')
-            if contract != offer_total:
-                raise ValueError(f'Договор {kzt(contract)} ≠ последнее КП {kzt(offer_total)}. Исправьте документы перед согласованием.')
+            if spec is not None and contract is not None and spec != contract:
+                issue(f'Спецификация {kzt(spec)} ≠ договор {kzt(contract)}.')
+            if contract is not None and contract != offer_total:
+                issue(f'Договор {kzt(contract)} ≠ последнее КП {kzt(offer_total)}.')
         if key in ('П7/1', 'П7/6'):
             from doc_check import contract_facts, PERCENT, advance_terms
             from delivery_docs import contract_values
             contract = next((f for f in verify_files if f[2] == ('contract' if key == 'П7/6' else 'sales_contract_draft')), None)
-            if contract:
-                text = self.read(contract[0], contract[1])['text']
+            def text_of(document):
+                if not document:
+                    return ''
+                try:
+                    return self.read(document[0], document[1])['text']
+                except ValueError as exc:
+                    issue(str(exc))
+                    return ''
+
+            text = text_of(contract)
+            if text:
                 from doc_table import meta
                 try:
                     signed_on = datetime.strptime(meta(text).get('date') or '', '%d.%m.%Y').date()
@@ -681,32 +713,36 @@ class SalesBook:
                     signed_on = None
                 facts = contract_facts(text, signed_on).get('prefill', {})
                 if key == 'П7/6' and facts.get('paymentDays') and str(values.get('paymentDays') or '') != str(facts['paymentDays']):
-                    raise ValueError(f"В договоре оплата через {facts['paymentDays']} дней после поставки, в поле — {values.get('paymentDays')}. Исправьте поле.")
+                    issue(f"В договоре оплата через {facts['paymentDays']} дней после поставки, в поле — {values.get('paymentDays')}.")
+                    facts.pop('paymentDays')
                 if key == 'П7/6' and advance_terms(text) and facts.get('needCustomerAdvance') and values.get('needCustomerAdvance') != (facts['needCustomerAdvance'] == 'Нужен'):
-                    raise ValueError('Условие аванса в карточке отличается от договора. Проверьте поле «Аванс заказчика».')
+                    issue('Условие аванса в карточке отличается от договора.')
+                    facts.pop('needCustomerAdvance')
                 values.update({k: v for k, v in facts.items() if k in ('customerAdvanceDue', 'paymentDays', 'ourCompany')})
-                if advance_terms(text):
+                if advance_terms(text) and 'needCustomerAdvance' in facts:
                     values['needCustomerAdvance'] = facts.get('needCustomerAdvance') == 'Нужен'
                 values.update(contract_values(text))
                 pct = next((PERCENT.search(s) for s in advance_terms(text) if PERCENT.search(s)), None)
                 if pct and self.version(deal_id):
                     percent = number(pct[1])
                     if percent > 100:
-                        raise ValueError('Процент аванса в договоре больше 100%. Проверьте документ.')
-                    values['customerAdvanceSum'] = money(D(self.version(deal_id)['contract']) * percent / 100)
+                        issue('Процент аванса в договоре больше 100%.')
+                    else:
+                        values['customerAdvanceSum'] = money(D(self.version(deal_id)['contract']) * percent / 100)
             if key == 'П7/1':
                 from doc_check import door_kind
                 contract_kind = door_kind(text) if contract else None
                 specification = next((f for f in verify_files if f[2] == 'sales_spec_draft'), None)
                 if specification and not contract_kind:
-                    spec_kind = door_kind(self.read(specification[0], specification[1])['text'])
+                    spec_kind = door_kind(text_of(specification))
                     if spec_kind:
                         values['techDoors'] = spec_kind == 'Технические'
         if key in ('П7/1','П7/5','П7/6') and option.get('save'):
             from p7 import evaluate,digest_rows
-            result=evaluate(self,deal,key,values,verify_files,files_dir,submitted=True)
+            result = evaluate(self, deal, key, values, verify_files, files_dir, submitted=True,
+                              allow_unread=advisory_ok.get(), signatures_verified=signature_ok)
             if result['blocked']:
-                raise ValueError('Нельзя отправить: '+', '.join(result['blocked'])+'. Исправьте документ или согласуйте допустимый риск.')
+                issue('Замечания при проверке: ' + ', '.join(result['blocked']) + '.')
             if key=='П7/1':
                 previous=self.latest(deal_id,'p7_package') or {}
                 sections={role:digest_rows(result,indices) for role,indices in [('П7/2',[4,7]),('П7/3',[1,2,3]),('П7/4',[9])]}

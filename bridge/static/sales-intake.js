@@ -4,7 +4,7 @@ const salesIntake = (() => {
   const form = el('new-deal-form'), dialog = el('new-deal-dialog'), source = el('deal-source');
   const clip = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2457ed" stroke-width="2"><path d="M20 10 10 20a6 6 0 0 1-8-8L12 2a4 4 0 0 1 6 6L8 18a2 2 0 0 1-3-3l9-9"/></svg>';
   el('sale-icon').innerHTML = clip;
-  const types = ['Технические','Межкомнатные','Входные','Разные'];
+  const types = ['Технические','Межкомнатные','Квартирные','Разные'];
   const channels = ['Звонок','WhatsApp','Тендер','Повторный'];
   function choices(id,key,items) {
     for (const item of items) {
@@ -15,15 +15,22 @@ const salesIntake = (() => {
   }
   choices('deal-types','doorType',types);
   choices('deal-channels','channel',channels);
-  // Админ заводит сделку за менеджера: список приходит только ему, у менеджера поле остаётся скрытым.
-  fetch('/api/sales/managers').then(r=>r.ok?r.json():[]).then(list=>{
-    if(!list.length)return;
+  fetch('/api/whoami').then(r=>r.ok?r.json():null).then(async user=>{
+    if(!user)return;
     const row=el('deal-manager-row'),pick=row.querySelector('select');
-    pick.innerHTML='<option value="">Выберите менеджера</option>'+list.map(m=>'<option value="'+esc(m.login)+'">'+esc(m.name)+'</option>').join('');
-    pick.required=true;row.hidden=false;
+    row.hidden=false;
+    if (!user.admin) {
+      pick.replaceChildren(new Option(user.name, user.login, true, true));
+      pick.disabled = true;
+      return;
+    }
+    pick.replaceChildren(new Option('Выберите менеджера', ''));
+    pick.required=true;
+    const r=await fetch('/api/sales/managers');
+    if(r.ok)pick.append(...(await r.json()).map(m=>new Option(m.name,m.login)));
   }).catch(()=>{});
   const data = () => Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
-  let file, reading, sending, chat, turns, note, error, known = [], generation = 0;
+  let file, reading, sending, chat, turns, note, error, spec, known = [], generation = 0;
   const question = d => !d.name?'Как называется ЖК или объект?':!d.customerCompany?'Кто заказчик?':'';
   const norm = x => (x||'').toLowerCase().replace(/^жк\s+/,'').replace(/[^а-яёa-z0-9]/g,'');
   function warning(d) {
@@ -39,7 +46,11 @@ const salesIntake = (() => {
     el('sale-warning').hidden = !el('sale-warning').innerHTML;
     el('new-deal-send').disabled = !!(question(data()) || sending || reading);
     el('new-deal-send').textContent = sending?'Создаю…':'Создать сделку';
-    el('sale-file').textContent = file ? file.name+' · '+note : 'Ассистент сам заполнит поля ниже';
+    const quantity = data().doorsCount;
+    const specCount = spec?.fields?.doorsCount;
+    const mismatch = quantity && specCount && Number(quantity) !== Number(specCount)
+      ? ` · В форме ${quantity} шт., в ТЗ ${specCount} шт. Проверьте количество.` : '';
+    el('sale-file').textContent = file ? file.name+' · '+note+mismatch : 'PDF, Word или Excel до 25 МБ';
     el('new-deal-error').hidden = !error;
     el('new-deal-error').textContent = error || '';
     if(chat && !dialog.open && S.scr==='achat'){S.followSend=true;renderPhone();}
@@ -58,7 +69,7 @@ const salesIntake = (() => {
   }
   function reset() {
     generation++;
-    form.reset(); source.value=''; file=null; chat=false; turns=[]; reading=false; note=''; error='';
+    form.reset(); source.value=''; file=null; spec=null; chat=false; turns=[]; reading=false; note=''; error='';
   }
   function open(edit=false) {
     if(sending)return;
@@ -118,14 +129,16 @@ const salesIntake = (() => {
   source.onchange=async()=>{
     const selected=source.files[0];if(!selected||sending)return;
     if(!dialog.open&&!chat){reset();chat=true;suggest(generation);}
-    file=selected;source.value='';reading=true;error='';note='Разбираю спецификацию…';refresh();
+    file=selected;spec=null;source.value='';reading=true;error='';note='Разбираю спецификацию…';refresh();
     const body=new FormData();body.append('file',selected);
     try {
       const result=await request('preview',{body});
       if(file!==selected)return;
       const current=data();
       fill(Object.fromEntries(Object.entries(result.fields).filter(([k])=>!current[k])));
-      note=result.converted?'СмартПТО · проверьте поля':'Без подтверждения СмартПТО · проверьте поля вручную';
+      spec=result;
+      const facts=result.fields;
+      note=result.warning || ['ТЗ',facts.doorType,facts.doorsCount && facts.doorsCount+' шт.',result.size].filter(Boolean).join(' · ');
     }catch(e){if(file===selected){error=e.message;file=null;}}
     finally{if(!file||file===selected){reading=false;refresh();}}
   };

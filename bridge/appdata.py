@@ -214,6 +214,12 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     sales_book = __import__('sales_book').book_of(views.engine) if step.get('sales_workspace') or show_discount else None
     offer_history = []
     approvals = []
+    intake = sales_book.latest(row[1], "intake") if sales_book and step.get("id") in ("П1/1", "П2/1") else None
+    source_tz = None
+    if step.get("id") == "П2/1":
+        from sales_intake import SOURCE_KIND
+        sources = store.docs(row[1], SOURCE_KIND)
+        source_tz = doc_out(sources[-1]) if sources else None
     if step.get('sales_workspace') and step.get('id') in ('П6/1', 'П7/5'):
         documents = {d['id']: d for d in store.docs(row[1])}
         versions = {v['id']: v for v in sales_book.records(row[1], 'calculation')}
@@ -247,6 +253,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "request_form": views.engine.requests.uses_form(row[0]),
         "sales_workspace": bool(step.get('sales_workspace')),
         "step_id": step.get('id'),
+        "source_tz": source_tz,
+        "intake_quantity": (intake or {}).get("doorsCount"),
+        "intake_current_quantity": deal.get("doorsCount") if intake else None,
         "sales_offers": offer_history,
         "sales_approvals": approvals,
         "return_note": {'person': returned.group(1), 'reason': returned.group(2)} if returned else None,
@@ -272,7 +281,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                       **({"source": source} if source == "hardware" else {})}
         if mode in ("mark", "list", "fact", "hardware", "hardware_list") else None,
         "attach": [{"kind": k, "label": DOC_TYPES.get(k, k),
-                    "required": step.get('id') == 'П2/1' and k == 'sales_render' and whole.get('techDoors') is False}
+                    "required": step.get('id') == 'П2/1' and k == 'sales_render'
+                    and suggested.get('techDoors') == 'Квартирные'}
                    for k in step.get("optional_docs") or []],
         "mine": [doc_out(d) for d in store.docs(row[1]) if d["task_id"] == row[0]],
         "signers": [{"person": PROCESS["roles"][r]["person"], "done": r in signed} for r in step.get("signers") or []],

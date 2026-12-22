@@ -3,6 +3,7 @@
 import re
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import twenty
@@ -186,6 +187,114 @@ class OtherRolesAreClosed(Base):
 
 
 class NewDealFromChat(Base):
+    def test_manager_passes_p1_and_p2_with_original_excel(self):
+        import base64
+        from io import BytesIO
+        import json
+        from uuid import uuid4
+        from zipfile import ZipFile
+        from openpyxl import Workbook
+
+        legacy = (Path(__file__).parent / 'fixtures' / 'sales-spec.xls').read_bytes()
+        workbook = Workbook()
+        for line in ('ТЗ на технические двери', 'ЖК Учебный — 107 шт', 'Адрес объекта: Алматы, Абая 1', '2050×960'):
+            workbook.active.append([line])
+        standard, strict = BytesIO(), BytesIO()
+        workbook.save(standard)
+        with ZipFile(standard) as old, ZipFile(strict, 'w') as new:
+            for name in old.namelist():
+                data = old.read(name)
+                data = data.replace(b'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+                                    b'http://purl.oclc.org/ooxml/spreadsheetml/main')
+                data = data.replace(b'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+                                    b'http://purl.oclc.org/ooxml/officeDocument/relationships')
+                new.writestr(name, data)
+        rows = {}
+
+        def create(kind, body):
+            key = str(uuid4())
+            rows.setdefault(kind, {})[key] = {'id': key, **body}
+            return rows[kind][key]
+
+        def update(kind, key, body):
+            record = rows.get(kind, {}).get(key)
+            if record:
+                record.update(body)
+            return record
+
+        def list_rows(kind, params=None):
+            return list(rows.get(kind, {}).values())
+
+        procurement = 'procurement@entryx.kz'
+        app.auth.accounts.save(procurement, 'Юлия', ['yulia'], 'test', active=True, password=PASSWORD)
+        manager, other, admin = self.client(MANAGER), self.client(OTHER), self.client(ADMIN)
+        yulia = self.client(procurement)
+        with patch.object(app.crm, 'create', side_effect=create), patch.object(app.crm, 'update', side_effect=update), \
+             patch.object(app.crm, 'list', side_effect=list_rows), patch.object(app.crm, 'open_tasks', side_effect=lambda: list_rows('tasks')), \
+             patch.object(app.crm, 'get', side_effect=lambda kind, key: rows.get(kind, {}).get(key, {})), \
+             patch.object(app.crm, 'attach'), patch('sales_intake.converted_count', return_value=None):
+            for name, content in (('ТЗ.xls', legacy), ('ТЗ.xlsx', strict.getvalue())):
+                with self.subTest(name=name):
+                    files = {'file': (name, content)}
+                    preview = manager.post('/api/sales/preview', files=files)
+                    self.assertEqual(preview.status_code, 200, preview.text)
+                    self.assertEqual(preview.json()['fields']['doorsCount'], '107')
+                    self.assertEqual(preview.json()['size'], '2050×960')
+                    response = manager.post('/api/sales/with-source', files=files, data={'draft': json.dumps({
+                        'name': 'ЖК Проверка ' + name, 'customerCompany': 'ТОО Тест', 'doorsCount': 105,
+                        'contactName': 'Асхат', 'contactPhone': '87011234567', 'channel': 'Звонок',
+                    })})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    deal_id = response.json()['id']
+                    own = lambda client: [t for t in client.get('/api/me?agent=manager').json()['tasks'] if t['deal_id'] == deal_id]
+                    p1, = own(manager)
+                    self.assertFalse(own(other))
+                    self.assertEqual(p1['step_id'], 'П1/1')
+                    self.assertEqual(p1['person'], 'Данил')
+                    self.assertEqual(p1['intake_quantity'], '107')
+                    values = {f['key']: f['value'] for f in p1['fields']}
+                    self.assertEqual(set(values), {'objectAddress', 'gisLink'})
+                    self.assertEqual(rows['opportunities'][deal_id]['techDoors'], True)
+                    self.assertEqual(rows['opportunities'][deal_id]['salesContactPhone'], '+77011234567')
+                    self.assertEqual(values['objectAddress'], 'Алматы, Абая 1')
+                    response = manager.post('/api/answer', json={'agent': 'manager', 'task_id': p1['id'], 'opt': 0,
+                        'fields': {'gisLink': 'https://2gis.kz/almaty/geo/1'}})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    p2, = own(manager)
+                    self.assertFalse(own(other))
+                    self.assertEqual(p2['step_id'], 'П2/1')
+                    self.assertNotIn('techDoors', {f['key'] for f in p2['fields']})
+                    self.assertEqual(p2['source_tz']['name'], name)
+                    self.assertEqual(manager.get('/files/' + p2['source_tz']['id']).content, content)
+                    self.assertEqual(other.get('/files/' + p2['source_tz']['id']).status_code, 404)
+                    self.assertEqual({f['key']: f['value'] for f in p2['fields']}['salesTzSource'], 'От заказчика')
+                    check = manager.post('/api/check', json={
+                        'agent': 'manager', 'task_id': p2['id'], 'kind': 'sales_tz', 'name': name,
+                        'data': base64.b64encode(content).decode(),
+                    })
+                    self.assertTrue(check.json()['ok'], check.text)
+                    self.assertIn('В сделке 105 шт., в ТЗ 107 шт.', check.json()['message'])
+                    if name.endswith('.xlsx'):
+                        moved = admin.post('/api/admin/assignments/' + p2['id'], json={'login': OTHER})
+                        self.assertEqual(moved.status_code, 200, moved.text)
+                        self.assertFalse(own(manager))
+                        self.assertEqual(manager.get('/files/' + p2['source_tz']['id']).status_code, 404)
+                        self.assertEqual(own(other)[0]['person'], 'Гульбану')
+                        self.assertEqual(rows['opportunities'][deal_id]['managerLogin'], OTHER)
+                        moved = admin.post('/api/admin/assignments/' + p2['id'], json={'login': MANAGER})
+                        self.assertEqual(moved.status_code, 200, moved.text)
+                    response = manager.post('/api/answer', json={'agent': 'manager', 'task_id': p2['id'], 'opt': 0,
+                        'fields': {'salesRequestedProductionDays': '30'}})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(rows['opportunities'][deal_id]['stage'], 'SALES_CALC')
+                    self.assertEqual(rows['opportunities'][deal_id]['doorsCount'], '105')
+                    self.assertEqual(app.engine.store.docs(deal_id, 'sales_tz')[-1]['name'], name)
+                    p3, = [task for task in yulia.get('/api/me?agent=zakupka').json()['tasks'] if task['deal_id'] == deal_id]
+                    self.assertEqual(p3['step_id'], 'П3/1')
+                    self.assertEqual(p3['person'], 'Юлия')
+                    doc = next(doc for doc in p3['docs'] if doc['name'] == name)
+                    self.assertEqual(yulia.get('/files/' + doc['id']).content, content)
+
     def test_word_and_legacy_office_sources(self):
         import io
         import docx
@@ -202,7 +311,7 @@ class NewDealFromChat(Base):
         self.assertEqual(response.status_code, 200, response.text)
         fields = response.json()["fields"]
         self.assertEqual((fields["name"], fields["customerCompany"], fields["doorsCount"], fields["doorType"]),
-                         ("ЖК Нур", "ТОО Строй", "40", "Входные"))
+                         ("ЖК Нур", "ТОО Строй", "40", "Квартирные"))
         legacy = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 64
         for name in ("тз.doc", "смета.xls"):
             response = manager.post("/api/sales/preview", files={"file": (name, legacy)})
@@ -245,7 +354,8 @@ class NewDealFromChat(Base):
             fields = create.call_args.args[1]
             self.assertEqual(fields['managerLogin'],MANAGER)
             self.assertEqual(fields['doorsCount'],'16')
-            self.assertIn('Тендер',fields['salesRequirements'])
+            self.assertEqual(fields['salesLeadChannel'], 'Тендер')
+            self.assertIs(fields['techDoors'], False)
             self.assertEqual(fields['salesTzSource'],'От заказчика')
             start.assert_called_once()
             self.assertEqual(next((app.FILES_DIR/'draft-test').glob('*')).read_bytes(),buf.getvalue())
@@ -283,10 +393,10 @@ class NewDealFromChat(Base):
                 "gisLink": "https://2gis.kz/almaty/geo/1", "contactName": "Асхат", "contactPhone": "+7 701 123 45 67"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(updated, [])
-        self.assertEqual(made, [{"name":"ЖК Юсуп","stage":"SALES_NEW","managerLogin":MANAGER,"customerCompany":"ТОО Тест","techDoors": True, "objectAddress": "Алматы, Абая 1",
+        self.assertEqual(made, [{"name":"ЖК Юсуп","stage":"SALES_NEW","managerLogin":MANAGER,"customerCompany":"ТОО Тест","techDoors": True, "salesDoorType": "Технические", "objectAddress": "Алматы, Абая 1",
                                                  "gisLink": "https://2gis.kz/almaty/geo/1",
                                                  "salesContactName": "Асхат",
-                                                 "salesContactPhone": "+7 701 123 45 67"}])
+                                                 "salesContactPhone": "+77011234567"}])
 
 
 class CrmDeleteDeal(Base):

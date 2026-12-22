@@ -2,7 +2,7 @@
 // Форма «Новая сделка» для CRM. Те же поля и те же запросы, что у формы на главном экране моста:
 // сделка создаётся только кнопкой, на этапе П1, ответственный — тот, кто её создал.
 window.crmNewDeal = (() => {
-  const types = ["Технические", "Межкомнатные", "Входные", "Разные"];
+  const types = ["Технические", "Межкомнатные", "Квартирные", "Разные"];
   const channels = ["Звонок", "WhatsApp", "Тендер", "Повторный"];
   const text = (v) =>
     String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -11,7 +11,7 @@ window.crmNewDeal = (() => {
   const choices = (name, items) =>
     items.map((v) => `<label><input type="radio" name="${name}" value="${v}"><span>${v}</span></label>`).join("");
   const icon = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2457d6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg>';
-  let dlg, form, known, file, reading, sending, generation;
+  let dlg, form, known, file, reading, sending, generation, spec;
 
   function build() {
     dlg = document.createElement("dialog");
@@ -38,13 +38,19 @@ window.crmNewDeal = (() => {
 </form>`;
     document.body.append(dlg);
     form = dlg.querySelector("form");
-    // Админ заводит сделку за менеджера: список приходит только ему.
-    fetch("/api/sales/managers").then((r) => (r.ok ? r.json() : [])).then((list) => {
-      if (!list.length) return;
+    fetch("/api/whoami").then((r) => (r.ok ? r.json() : null)).then(async (user) => {
+      if (!user) return;
       const row = dlg.querySelector("#nd-manager"), pick = row.querySelector("select");
-      pick.append(new Option("Выберите менеджера", ""), ...list.map((m) => new Option(m.name, m.login)));
-      pick.required = true;
       row.hidden = false;
+      if (!user.admin) {
+        pick.replaceChildren(new Option(user.name, user.login, true, true));
+        pick.disabled = true;
+        return;
+      }
+      pick.replaceChildren(new Option("Выберите менеджера", ""));
+      pick.required = true;
+      const response = await fetch("/api/sales/managers");
+      if (response.ok) pick.append(...(await response.json()).map((m) => new Option(m.name, m.login)));
     }).catch(() => {});
     const source = dlg.querySelector("#nd-source");
     dlg.querySelector(".nd-close").onclick = () => dlg.close();
@@ -71,6 +77,13 @@ window.crmNewDeal = (() => {
     const button = dlg.querySelector(".nd-submit");
     button.disabled = !ready(d) || sending || reading;
     button.textContent = sending ? "Создаю…" : "Создать сделку";
+    if (spec && file) {
+      const facts = spec.fields;
+      const parts = [file.name, spec.warning || ["ТЗ", facts.doorType, facts.doorsCount && facts.doorsCount + " шт.", spec.size].filter(Boolean).join(" · ")];
+      if (facts.doorsCount && d.doorsCount && Number(d.doorsCount) !== Number(facts.doorsCount))
+        parts.push(`В форме ${d.doorsCount} шт., в ТЗ ${facts.doorsCount} шт. Проверьте количество.`);
+      set("#nd-file", parts.join(" · "));
+    }
   }
 
   async function suggest(id) {
@@ -105,6 +118,7 @@ window.crmNewDeal = (() => {
     input.value = "";
     if (!picked || sending) return;
     file = picked;
+    spec = null;
     reading = true;
     fail("");
     set("#nd-file", "Разбираю спецификацию…");
@@ -117,7 +131,7 @@ window.crmNewDeal = (() => {
       const current = data();
       for (const [k, v] of Object.entries(result.fields))
         if (v && !current[k] && form.elements.namedItem(k)) form.elements.namedItem(k).value = v;
-      set("#nd-file", picked.name + " · " + (result.converted ? "СмартПТО · проверьте поля" : "Без подтверждения СмартПТО · проверьте поля вручную"));
+      spec = result;
     } catch (e) {
       if (file === picked) { file = null; set("#nd-file", "Ассистент сам заполнит поля ниже"); fail(e.message); }
     } finally {
@@ -162,10 +176,10 @@ window.crmNewDeal = (() => {
     generation++;
     form.reset();
     known = [];
-    file = null;
+    file = spec = null;
     reading = sending = false;
     fail("");
-    set("#nd-file", "Ассистент сам заполнит поля ниже");
+    set("#nd-file", "PDF, Word или Excel до 25 МБ");
     suggest(generation);
     refresh();
     dlg.showModal();

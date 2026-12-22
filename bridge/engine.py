@@ -664,7 +664,14 @@ def step_of(row: tuple) -> dict | None:
         step = json.loads(spec)
         # У уже открытых задач сохранена прежняя версия формы.
         step_id = step.get("id")
-        if step_id == "П2/1":
+        if step_id == "П1/1":
+            current = STEP_CATALOG[step_id]
+            step.update(fields=current["fields"], ask=current["ask"])
+        elif step_id == "П2/1":
+            fields = step.get("fields") or []
+            if not any(field["key"] == "techDoors" for field in fields):
+                door_type = next(field for field in STEP_CATALOG[step_id]["fields"] if field["key"] == "techDoors")
+                step["fields"] = [door_type, *fields]
             optional = step.get("optional_docs") or []
             if "sales_render" not in optional:
                 step["optional_docs"] = [*optional, "sales_render"]
@@ -1371,7 +1378,7 @@ class Engine:
                 draft = Agents._template(step, deal)
         role = PROCESS["roles"][step["role"]]
         person = self.accounts.resolve(step['role'],deal) if getattr(self,'accounts',None) else None
-        person_name=(person or {}).get('name') or role['person']
+        person_name = (person or {}).get('name') or ('Не назначен' if getattr(self, 'accounts', None) else role['person'])
         # Задача фуры: текст про её груз и машину. Копии у остальных заказов фуры людям не показываются.
         by_name = "{managerName" in (step.get("ask") or "")
         truck = self.trucks.get(step.get("truck"))
@@ -1390,7 +1397,7 @@ class Engine:
             source = "агент Dify" if draft["by_agent"] else "шаблон процесса"
             body = (
                 f"**{BOT_MARK}** ({source})\n\n"
-                f"Роль: {role['person']} · {role['name']}  \nЭтап: {stage['label']} · карточка {step['card']}\n\n"
+                f"Роль: {person_name} · {role['name']}  \nЭтап: {stage['label']} · карточка {step['card']}\n\n"
                 f"{draft['body']}\n\n---\n"
                 f"{extra}Ответ — кнопкой варианта в чате агента («Что на мне сегодня») или отметкой задачи выполненной. "
                 f"{'Когда закрыты все задачи этапа, сделка перейдёт дальше.' if step.get('blocking', True) else 'Задача не держит переход этапа.'}"
@@ -1400,7 +1407,9 @@ class Engine:
             "bodyV2": {"markdown": body},
             "status": "TODO",
         }
-        member = (person or {}).get('twenty_member_id') or os.getenv(f"TWENTY_MEMBER_{step['role'].upper()}") or self.default_member
+        member = (person or {}).get('twenty_member_id')
+        if not member and not (getattr(self, 'accounts', None) and step['role'] == 'manager' and stage['key'].startswith('SALES_')):
+            member = os.getenv(f"TWENTY_MEMBER_{step['role'].upper()}") or self.default_member
         if member:
             payload["assigneeId"] = member
         if step.get("due_days"):
@@ -1432,6 +1441,10 @@ class Engine:
 
     def suggested(self, step: dict, deal: dict) -> dict:
         """Чем заполнить пустые поля карточки из сделки и её документов."""
+        if step.get("id") == "П2/1":
+            door_type = deal.get("salesDoorType")
+            if door_type in ("Технические", "Квартирные", "Межкомнатные"):
+                return {"techDoors": "Технические" if door_type == "Технические" else "Квартирные"}
         if step.get('autofill') == 'sales_customer_contract':
             return {k: deal[k] for k in ('customerAdvanceDue', 'paymentDays', 'ourCompany') if deal.get(k)}
         if step.get("autofill") == "carrier":
@@ -1588,11 +1601,16 @@ class Engine:
         optional = step.get("optional_docs") or []
         extra = [f for f in files if len(f) > 2 and f[2] in optional]
         files = [f for f in files if not (len(f) > 2 and f[2] in optional)]
-        if step.get('id') == 'П2/1' and opt.get('save') and deal.get('techDoors') is False:
-            if not any(f[2] == 'sales_render' for f in extra) and not any(
-                    d['task_id'] == task_id for d in self.store.docs(deal_id, 'sales_render')):
-                raise ValueError('Для квартирных дверей загрузите рендер.')
         kinds = upload_kinds(opt)
+        if step.get("id") == "П2/1" and kinds == ["sales_tz"] and not files:
+            from sales_intake import MAX_SOURCE, SOURCE_KIND
+            if fields.get("salesTzSource", deal.get("salesTzSource")) == "От заказчика":
+                sources = self.store.docs(deal_id, SOURCE_KIND)
+                path = self.doc_path(deal_id, SOURCE_KIND, files_dir) if sources else None
+                if path and not any(d["task_id"] == task_id for d in self.store.docs(deal_id, "sales_tz")):
+                    if path.stat().st_size > MAX_SOURCE:
+                        raise ValueError("ТЗ больше 25 МБ. Выберите файл меньшего размера.")
+                    files = [(sources[-1]["name"], path.read_bytes(), "sales_tz")]
         had = self.store.docs(deal_id) if kinds else []
         if len(kinds) == 1 and not files and not any(d["task_id"] == task_id for d in had):
             raise ValueError("Загрузите файл: без него задачу не закрыть.")
@@ -1612,6 +1630,10 @@ class Engine:
             missing = [('Требования заказчика' if f['key'] == 'salesRequirements' else f['label'])
                        for f in required_fields if not values[f['key']]]
             raise ValueError('Не заполнено: ' + ', '.join(missing) + '.' if step.get('sales_workspace') else 'Заполните все поля.')
+        if step.get("id") == "П2/1" and opt.get("save") and values.get("techDoors") == "Квартирные":
+            if not any(f[2] == "sales_render" for f in extra) and not any(
+                    d["task_id"] == task_id for d in self.store.docs(deal_id, "sales_render")):
+                raise ValueError("Для квартирных дверей загрузите рендер.")
         for key in opt.get("need") or []:  # поле, обязательное только для этой кнопки («Нет» → через сколько дней)
             if key in field_defs and not values.get(key):
                 raise ValueError(f"Заполните поле «{field_defs[key]['label']}».")

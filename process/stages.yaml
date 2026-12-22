@@ -62,6 +62,9 @@ flags:
 
 # Текстовые поля сделки, которые заполняют люди и бот.
 fields:
+  managerLogin: Логин менеджера
+  salesLeadChannel: Источник сделки
+  salesDoorType: Тип дверей при создании
   customerCompany: "Заказчик по договору"
   managerLogin: "Должностной логин менеджера"
   serviceHandoverDate: "Дата сдачи объекта после монтажа для сервиса"
@@ -305,23 +308,13 @@ stages:
         card: П1/1
         head: Продажи · П1
         title: Проверить карточку новой сделки
-        ask: '{deal}: проверьте тип дверей, адрес объекта, ссылку 2ГИС, имя и телефон контактного лица заказчика.'
+        ask: '{deal}: проверьте адрес объекта и ссылку 2ГИС.'
         fields:
-        - key: techDoors
-          label: Тип дверей
-          type: bool
-          choices:
-          - Технические
-          - Квартирные
         - key: objectAddress
           label: Адрес объекта
         - key: gisLink
           label: Ссылка 2ГИС
           link: true
-        - key: salesContactName
-          label: 'Контактное лицо заказчика: имя'
-        - key: salesContactPhone
-          label: Телефон контакта (+7…)
         options:
         - label: 'Карточка проверена: к подготовке ТЗ'
           save: true
@@ -337,6 +330,13 @@ stages:
         title: Подготовить ТЗ для просчёта
         ask: Заполните количество и срок. Приложите техническое задание (ТЗ). Для квартирных дверей приложите рендер.
         fields:
+        - key: techDoors
+          label: Тип дверей
+          type: bool
+          if_empty: true
+          choices:
+          - Технические
+          - Квартирные
         - key: salesTzSource
           label: Техническое задание
           type: select

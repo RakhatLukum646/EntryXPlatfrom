@@ -942,25 +942,24 @@ async def answer_api(request: Request) -> dict:
             advise(reviewer.validate, step, opts[idx], {**card_deal(row), **(body.get("fields") or {})},
                    files, body.get("checks") or [], task_id)
             if step.get('sales_workspace'):
-                from sales_book import book_of
                 for name, data, kind in files:
                     if kind not in ('sales_render', 'sales_design'):
-                        book_of(engine).read(name, data)  # OCR/model work before the shared workflow lock.
-            if step.get('id') in ('П7/5', 'П7/6') and opts[idx].get('save'):
+                        reviewer.read(name, data)  # Preload OCR; sales validates after acquiring the workflow lock.
+            if step.get('id') in ('П7/5', 'П7/6') and opts[idx].get('save') and not advisory_ok.get():
                 # Start both checks together, then wait outside the shared workflow lock.
                 # Otherwise the first click always fails while the first document is still being checked.
                 expected_kinds = ('sales_our_signed',) if step.get('id') == 'П7/5' else ('contract', 'spec')
                 signed = [(name, data) for name, data, kind in files if kind in expected_kinds]
                 if signed and not checker.seal_client:
-                    raise ValueError('Проверка подписей не подключена. Обратитесь к администратору.')
+                    raise Advisory('Проверка подписей не подключена.')
                 digests = [checker.start_seal(name, data, True)['sha'] for name, data in signed]
                 deadline = time.monotonic() + 50
                 for digest in digests:
                     state = checker.wait_seal(digest, deadline - time.monotonic())
                     if state.get('status') == 'failed':
-                        raise ValueError('Не удалось проверить подписи в документе. Попробуйте ещё раз; задача остаётся у вас.')
+                        raise Advisory('Не удалось проверить подписи в документе.')
                     if state.get('status') != 'done':
-                        raise ValueError('Проверка подписей ещё идёт. Подождите и повторите отправку с теми же файлами.')
+                        raise Advisory('Проверка подписей ещё идёт. Подождите или подтвердите отправку без результата проверки.')
         with lock:
             if engine.requests.uses_form(task_id):
                 raise ValueError(USE_FORM)
@@ -1181,6 +1180,27 @@ async def check_api(request: Request) -> dict:
             files.append((item.get("name") or "file", raw))
         return files
     files = supplied()
+    if body.get("kind") == "sales_tz" and (step_of(row) or {}).get("id") == "П2/1":
+        from sales_book import book_of
+        from sales_intake import preview
+
+        def review_tz():
+            deal = card_deal(row)
+            summaries = []
+            for name, data in files:
+                book_of(engine).verify("sales_tz", name, data, deal)
+                result = preview(name, data, convert=False)
+                facts = result["fields"]
+                parts = [facts.get("doorType"), f"{facts['doorsCount']} шт." if facts.get("doorsCount") else None,
+                         result.get("size")]
+                summaries.append(" · ".join(["ТЗ", *filter(None, parts)]))
+                if facts.get("doorsCount") and deal.get("doorsCount") and int(facts["doorsCount"]) != float(deal["doorsCount"]):
+                    summaries.append(f"В сделке {deal['doorsCount']} шт., в ТЗ {facts['doorsCount']} шт. Проверьте количество.")
+            return {"ok": True, "message": " ".join(summaries)}
+        try:
+            return await run_in_threadpool(review_tz)
+        except ValueError as exc:
+            return {"ok": False, "message": str(exc)}
     if body.get("kind") in delivery_docs.SLOTS:
         deal = await run_in_threadpool(card_deal, row)
         def review():

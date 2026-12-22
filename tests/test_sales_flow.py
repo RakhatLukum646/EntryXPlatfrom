@@ -18,7 +18,8 @@ class SalesFlowTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.crm = MemoryCRM({"id": "sale", "name": "Тест продаж", "stage": "SALES_NEW"})
+        self.crm = MemoryCRM({"id": "sale", "name": "Тест продаж", "stage": "SALES_NEW",
+                              "salesContactName": "Иван", "salesContactPhone": "+77000000000"})
         self.store = Store(Path(self.tmp.name) / "bridge.db")
         self.addCleanup(self.store.db.close)
         self.engine = Engine(self.crm, None, self.store)
@@ -45,8 +46,11 @@ class SalesFlowTests(unittest.TestCase):
         self.assertIsNotNone(row, screen)
         step = step_of(row)
         values = {}
+        deal = self.crm.get('opportunities', 'sale')
         for f in step.get("fields", []):
             if not f.get("required", True):
+                continue
+            if f["key"] == "techDoors" and (deal.get("techDoors") or self.engine.suggested(step, deal).get("techDoors")):
                 continue
             values[f["key"]] = (f["choices"][0] if f.get("choices") else
                                 date.today().isoformat() if f.get("type") == "date" else
@@ -55,7 +59,7 @@ class SalesFlowTests(unittest.TestCase):
         if screen == 'П7/5' and 'salesContractRegistry' not in (fields or {}):
             values['salesContractRegistry'] = '1'
         if screen == 'П1/1':
-            values.update(gisLink='https://2gis.kz/astana/geo/123456', salesContactName='Иван', salesContactPhone='+77000000000')
+            values['gisLink'] = 'https://2gis.kz/astana/geo/123456'
         if screen == 'П3/1':
             for factory in ('Завод А','Завод Б'):
                 self.book.add('sale','quote',{'quote_id':factory,'factory':factory,'lead_days':30,'terms':'Без аванса','status':'received','price':'100000','document':'fixture'})
@@ -96,6 +100,24 @@ class SalesFlowTests(unittest.TestCase):
         self.finish('П4/1', {"salesRevenue": "100000", "salesCost": "80000"})
         self.finish('П5/1')
         self.finish('П6/1')
+
+    def test_manager_can_confirm_unreadable_factory_spec_without_removing_the_check(self):
+        from core_context import Advisory, advisory_ok
+
+        self.to_compare()
+        with self.assertRaisesRegex(Advisory, 'Не удалось прочитать весь документ'):
+            self.finish('П4/1', file_texts={'sales_factory_spec': ' '})
+        self.assertIsNotNone(self.row('П4/1'))
+        self.assertFalse(self.store.docs('sale', 'sales_factory_spec'))
+        token = advisory_ok.set(True)
+        try:
+            self.finish('П4/1', file_texts={'sales_factory_spec': ' '})
+        finally:
+            advisory_ok.reset(token)
+        self.assertEqual(self.crm.get('opportunities', 'sale')['stage'], 'SALES_OFFER')
+        self.assertTrue(self.store.docs('sale', 'sales_factory_spec'))
+        self.assertTrue(any(kind == 'doc_check_skipped' and 'Не удалось прочитать' in text
+                            for _, kind, text in self.store.events('sale')))
 
     def test_complete_sale_goes_to_existing_sverka_with_same_deal_and_signed_docs(self):
         self.to_sign()
@@ -194,10 +216,12 @@ class SalesFlowTests(unittest.TestCase):
         self.assertIsNotNone(self.row('П2/1'))
 
     def test_customer_tz_comment_is_optional_but_apartment_render_is_required(self):
-        self.finish('П1/1', fields={'techDoors': 'Квартирные'})
+        self.crm.update('opportunities', 'sale', {'techDoors': False, 'salesDoorType': 'Квартирные'})
+        self.finish('П1/1')
         row = self.row('П2/1')
         legacy = json.loads(row[7])
         legacy.pop('optional_docs')
+        legacy['fields'] = [field for field in legacy['fields'] if field['key'] != 'techDoors']
         legacy['options'][0].pop('slot')
         self.store.db.execute('update task set spec=? where id=?', (json.dumps(legacy), row[0]))
         step = step_of(self.row('П2/1'))
@@ -216,14 +240,29 @@ class SalesFlowTests(unittest.TestCase):
         self.assertEqual({d['kind'] for d in self.store.docs('sale') if d['task_id'] == row[0]}, {'sales_tz', 'sales_render'})
 
     def test_optional_render_for_technical_doors_is_saved_with_tz(self):
-        self.finish('П1/1', fields={'techDoors': 'Технические'})
+        self.finish('П1/1')
         row = self.row('П2/1')
         self.engine.answer(row[0], 0, fields={
-            'salesTzSource': 'От заказчика', 'doorsCount': '10', 'salesRequestedProductionDays': '10'},
+            'techDoors': 'Технические', 'salesTzSource': 'От заказчика', 'doorsCount': '10', 'salesRequestedProductionDays': '10'},
             files=[('tz.txt', 'Техническое задание заказчика'.encode(), 'sales_tz'),
                    ('render.png', b'fixture', 'sales_render')],
             files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
         self.assertEqual({d['kind'] for d in self.store.docs('sale') if d['task_id'] == row[0]}, {'sales_tz', 'sales_render'})
+
+    def test_legacy_p1_asks_only_address_and_map_and_missing_door_type_moves_to_p2(self):
+        self.crm.update('opportunities', 'sale', {'salesContactName': '', 'salesContactPhone': ''})
+        row = self.row('П1/1')
+        saved = json.loads(row[7])
+        saved['fields'].append({'key': 'salesContactPhone', 'label': 'Телефон'})
+        self.store.db.execute('update task set spec=? where id=?', (json.dumps(saved), row[0]))
+        updated = step_of(self.row('П1/1'))
+        self.assertEqual([field['key'] for field in updated['fields']], ['objectAddress', 'gisLink'])
+        self.finish('П1/1')
+        self.assertIsNotNone(self.row('П2/1'))
+        with self.assertRaisesRegex(ValueError, 'Не заполнено: Тип дверей'):
+            self.finish('П2/1', fields={'techDoors': ''})
+        self.finish('П2/1', fields={'techDoors': 'Технические'})
+        self.assertTrue(self.crm.get('opportunities', 'sale')['techDoors'])
 
     def test_factory_spec_must_match_selected_factory_and_quote_amount(self):
         self.to_compare()
@@ -347,19 +386,31 @@ class SalesFlowTests(unittest.TestCase):
         self.assertEqual(self.crm.get('opportunities', 'sale')['stage'], 'SALES_SIGN')
 
     def test_contract_approval_rejects_spec_amount_different_from_contract(self):
+        from core_context import Advisory, advisory_ok
+
         self.to_sign()
         task_id = self.row('П7/1')[0]
         files = [
             ('contract.txt', 'Договор поставки № 1\nПоставщик ТОО ENTRYX и Покупатель ТОО Тест. Предмет договора: поставка дверей.\nСумма договора: 20 380 544,64 тенге.\nИтого 20 380 544,64'.encode(), 'sales_contract_draft'),
             ('spec.txt', 'Спецификация к договору. Итого 19 320 000'.encode(), 'sales_spec_draft'),
         ]
-        with self.assertRaisesRegex(ValueError, 'Спецификация 19 320 000 ₸ ≠ договор 20 380 544,64 ₸'):
+        with self.assertRaisesRegex(Advisory, 'Спецификация 19 320 000 ₸ ≠ договор 20 380 544,64 ₸'):
             self.engine.answer(task_id, 0, fields={'salesManagerReviewed': 'Изучил'}, files=files,
                                files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
         self.assertIsNotNone(self.row('П7/1'))
         self.assertFalse(self.store.docs('sale', 'sales_contract_draft'))
         self.assertFalse(self.store.docs('sale', 'sales_spec_draft'))
         self.assertIsNone(self.row('П7/2'))
+        token = advisory_ok.set(True)
+        try:
+            self.engine.answer(task_id, 0, fields={'salesManagerReviewed': 'Изучил'}, files=files,
+                               files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
+        finally:
+            advisory_ok.reset(token)
+        self.engine.on_task_done(task_id)
+        self.assertIsNotNone(self.row('П7/2'))
+        self.assertTrue(any(kind == 'doc_check_skipped' and '≠ договор' in text
+                            for _, kind, text in self.store.events('sale')))
 
     def test_contract_approval_rejects_matching_documents_different_from_last_offer(self):
         self.to_sign()

@@ -8,6 +8,7 @@ import os
 from datetime import datetime, timezone
 
 from chat_views import clean_title
+from core_context import task_person
 from engine import PROCESS, STAGES, Engine, step_of
 from twenty import Twenty
 
@@ -70,7 +71,8 @@ def tracker(crm: Twenty, engine: Engine) -> dict:
                 continue
             due = _parse(task.get("dueAt"))
             late = bool(due and due < now)
-            item = {**_person(role), "card": card, "title": clean_title(task.get("title")),
+            item = {**_person(role), "person": task_person(engine, task_id, role),
+                    "card": card, "title": clean_title(task.get("title")),
                     "due": due.date().isoformat() if due else None, "late": late,
                     "stage_label": STAGES[st]["label"] if st in STAGES else st}
             if blocking and st == key and wv == wave:
@@ -157,7 +159,7 @@ def all_tasks(crm: Twenty, engine: Engine) -> dict:
             since = since.replace(tzinfo=timezone.utc)
         _, wave, held = store.deal(deal_id)
         out.append({
-            **_person(role), "id": task_id, "card": card,
+            **_person(role), "person": task_person(engine, task_id, role), "id": task_id, "card": card,
             "title": step.get("title") or clean_title(task.get("title")),
             "deal_id": deal_id, "deal": deal.get("name"),
             "stage_label": STAGES[st]["label"] if st in STAGES else st,

@@ -581,15 +581,27 @@ def report(
 
 
 def evaluate(
-    book, deal, step, fields, files, root, *, decision=None, actor=None, submitted=False
+    book, deal, step, fields, files, root, *, decision=None, actor=None, submitted=False,
+    allow_unread=False, signatures_verified=True
 ):
     key = deal["id"]
+
+    def text_of(name, data):
+        try:
+            return book.read(name, data)["text"]
+        except ValueError as exc:
+            from core_context import Advisory
+            if not allow_unread:
+                if submitted:
+                    raise Advisory(str(exc)) from exc
+                raise
+            return ""
 
     def read(k):
         for name, data, kind in reversed(files):
             if kind == k:
                 sha = hashlib.sha256(data).hexdigest()
-                return book.read(name, data)["text"], sha
+                return text_of(name, data), sha
         docs = book.store.docs(key, k)
         if not docs or not root:
             return "", ""
@@ -598,7 +610,7 @@ def evaluate(
         if not p:
             return "", ""
         data = p.read_bytes()
-        return book.read(d["name"], data)["text"], hashlib.sha256(data).hexdigest()
+        return text_of(d["name"], data), hashlib.sha256(data).hexdigest()
 
     draft, h1 = read("sales_contract_draft")
     spec, h2 = read("sales_spec_draft")
@@ -645,7 +657,7 @@ def evaluate(
                             elif ok is None:
                                 ok = True
         if submitted:
-            ok = True
+            ok = signatures_verified
         elif len(signed) < len(SLOTS[step]):
             ok = None
     calc = book.version(key) or {}

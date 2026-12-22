@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from core_context import can_see_task
@@ -31,6 +31,8 @@ class QuoteInput(BaseModel):
     status: str = Field(pattern='^(received|waiting|no_response)$')
     name: str = Field(default='', max_length=250)
     data: str = Field(default='', max_length=36_000_000)
+    confirm_checks: bool = False
+    manual_total: str | None = Field(default=None, max_length=32)
 
 
 class Selection(BaseModel):
@@ -61,6 +63,7 @@ class OfferInput(BaseModel):
     issued: date
     name: str = Field(min_length=1, max_length=250)
     data: str = Field(max_length=36_000_000)
+    confirm_checks: bool = False
 
 
 def configure_workspace(app, crm, engine, lock):
@@ -142,10 +145,14 @@ def configure_workspace(app, crm, engine, lock):
     def quote_preview(value: QuotePreview, request: Request, task_id: str, agent: str):
         _, _, deal = context(request, task_id, agent, True, ('yulia',))
         try:
-            facts = read_quote(value.name, raw(value.data), deal)
-            return {**facts, 'supplier_keys': factory_names(facts['supplier']) if facts.get('supplier') else []}
+            content = raw(value.data)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+        try:
+            facts = read_quote(value.name, content, deal)
+            return {**facts, 'supplier_keys': factory_names(facts['supplier']) if facts.get('supplier') else []}
+        except ValueError as exc:
+            return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
 
     @app.post('/api/sales/workspace/discount/preview')
     def discount_preview(value: DiscountPreview, request: Request, task_id: str, agent: str):
@@ -221,9 +228,18 @@ def configure_workspace(app, crm, engine, lock):
             _, _, deal = context(request, task_id, agent, True, ('yulia',))
             facts = {}
             content = b''
+            read_failure = None
             if value.status == 'received':
                 content = raw(value.data)
-                facts = read_quote(value.name, content, deal)
+                try:
+                    facts = read_quote(value.name, content, deal)
+                except ValueError as exc:
+                    if not value.confirm_checks:
+                        return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
+                    from sales_book import number
+                    total = number(value.manual_total, 'Подтверждённый итог просчёта', .01)
+                    read_failure = f'Проверка файла пропущена вручную: {exc}'
+                    facts = {'price': str(total), 'currency': None, 'warnings': [read_failure]}
             with lock:
                 login, row, deal = context(request, task_id, agent, True, ('yulia',))
                 factory = value.factory.strip() or facts.get('supplier')
@@ -278,6 +294,8 @@ def configure_workspace(app, crm, engine, lock):
                     'price': str(price) if price is not None else None, 'currency': currency, 'document': document,
                     'positions': facts.get('positions') or [], 'warnings': warnings,
                     'remind_on': (date.today() + timedelta(days=3)).isoformat()}, login)
+                if read_failure:
+                    engine.store.log(deal['id'], 'doc_check_skipped', f'{login}: {value.name}. {read_failure}'[:900])
                 if old and deal.get('stage') == 'SALES_NEGOTIATE' and book.latest(deal['id'], 'selection') and (
                         book.latest(deal['id'], 'selection')['quote_id'] == identifier):
                     book.price_revision(deal, old, record)
@@ -342,9 +360,11 @@ def configure_workspace(app, crm, engine, lock):
         from sales import sales_fields
         try:
             context(request, task_id, agent, True, ('manager',))
-            book.read(value.name, raw(value.data))
+            content = raw(value.data)
+            if engine.document_reviewer:
+                engine.document_reviewer.read(value.name, content)
             with lock:
-                _, row, deal = context(request, task_id, agent, True, ('manager',))
+                login, row, deal = context(request, task_id, agent, True, ('manager',))
                 if row[2] != 'SALES_NEGOTIATE':
                     raise HTTPException(403, 'Эта кнопка для новой версии КП в переговорах')
                 version = book.version(deal['id'])
@@ -355,12 +375,16 @@ def configure_workspace(app, crm, engine, lock):
                     raise ValueError('Калькуляцию с низкой маржой должен согласовать Женя.')
                 fields = sales_fields({'sales_rule': 'offer'}, {'save': True}, {**deal, 'salesNeedsMarginApproval': False},
                                       {'salesOfferDate': value.issued.isoformat()}, date.today())
-                content = raw(value.data)
-                read, _ = book.verify('sales_offer', value.name, content, deal, version['contract'])
-                from doc_table import meta
-                found_date = (read.get('summary') or {}).get('date') or meta(read['text']).get('date')
-                if found_date and found_date != value.issued.strftime('%d.%m.%Y'):
-                    raise ValueError(f"В файле дата КП {found_date}, в поле {value.issued.strftime('%d.%m.%Y')}. Исправьте дату.")
+                try:
+                    read, _ = book.verify('sales_offer', value.name, content, deal, version['contract'])
+                    from doc_table import meta
+                    found_date = (read.get('summary') or {}).get('date') or meta(read['text']).get('date')
+                    if found_date and found_date != value.issued.strftime('%d.%m.%Y'):
+                        raise ValueError(f"В файле дата КП {found_date}, в поле {value.issued.strftime('%d.%m.%Y')}.")
+                except ValueError as exc:
+                    if not value.confirm_checks:
+                        return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
+                    engine.store.log(deal['id'], 'doc_check_skipped', f'{login}: {value.name}. {exc}'[:900])
                 directory, public = paths()
                 saved = engine.save_files(deal['id'], task_id, 'sales_offer', [(value.name, content)], 'manager', directory, public)
                 crm.update('opportunities', deal['id'], fields)
