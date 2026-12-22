@@ -57,7 +57,7 @@ function quoteHistory(box, quote) {
     return Number.isFinite(percent) ? (percent > 0 ? '+' : '') + fmt(percent) + '%' : '';
   };
   history.forEach((entry, index) => {
-    const parts = ['v' + (index + 1), date.format(new Date(entry.at)), fmt(entry.price) + ' ' + (entry.currency || '')];
+    const parts = ['v' + (index + 1), date.format(new Date(entry.at)), Number(entry.price) ? fmt(entry.price) + ' ' + (entry.currency || '') : 'цена не введена'];
     if (index) {
       const previous = delta(history[index - 1], entry);
       const first = delta(history[0], entry);
@@ -285,7 +285,8 @@ $('quote-file').onchange = async () => {
     if (input.files[0] === selected) quoteReviewPending = false;
   }
 };
-$('reset-quote').onclick=()=>{editQuote=null;$('quote-form').reset();clearQuoteReview();updateQuoteFields();};
+function resetQuote(){editQuote=null;$('quote-form').reset();clearQuoteReview();updateQuoteFields();}
+$('reset-quote').onclick=resetQuote;
 $('quote-form').onsubmit=e=>{
   e.preventDefault();
   const status=$('quote-status').value;
@@ -306,7 +307,7 @@ $('quote-form').onsubmit=e=>{
       payment_mode:$('payment-mode').value,terms:$('terms').value.trim(),status,
       ...(confirmed?{confirm_checks:true,manual_total:$('quote-manual-total').value||null,manual_quantity:Number($('quote-manual-quantity').value)||null}:{}),
       ...(status==='received'&&!later?await file($('quote-file')):{name:'',data:''})});
-    $('reset-quote').click();
+    resetQuote();
     await load(false);
   });
 };

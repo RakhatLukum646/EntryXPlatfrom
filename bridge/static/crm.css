@@ -1072,3 +1072,92 @@ dialog.nd::backdrop {
     white-space: nowrap;
   }
 }
+
+/* Телефон: таблица сделок — карточками, поля шага во всю ширину, кнопка перехода не сжимается. */
+@media (max-width: 700px) {
+  .crm-layout table:has(tr[data-go^="#deal/"]),
+  .crm-layout table:has(tr[data-go^="#deal/"]) tbody {
+    display: block !important;
+    width: 100% !important;
+  }
+  .crm-layout table:has(tr[data-go^="#deal/"]) tr:first-child {
+    display: none !important;
+  }
+  .crm-layout tr[data-go^="#deal/"] {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    gap: 4px 12px !important;
+    padding: 12px 14px !important;
+    border-bottom: 1px solid #ededea !important;
+  }
+  .crm-layout tr[data-go^="#deal/"] > td {
+    display: block !important;
+    grid-column: 1 / -1 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    min-width: 0 !important;
+    overflow-wrap: anywhere !important;
+    font-size: 14px !important;
+  }
+  .crm-layout tr[data-go^="#deal/"] > td:nth-child(1) {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+    font-weight: 600 !important;
+  }
+  .crm-layout tr[data-go^="#deal/"] > td:nth-child(3) {
+    grid-column: 2 !important;
+    grid-row: 1 !important;
+    text-align: right !important;
+  }
+  .crm-layout tr[data-go^="#deal/"] > td:nth-child(5) {
+    color: #8a8f98 !important;
+    font-size: 13px !important;
+  }
+  .crm-layout #steps .line {
+    padding-left: 14px !important;
+    padding-right: 14px !important;
+    gap: 10px !important;
+  }
+  .crm-layout #steps .line > div {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+  }
+  .crm-layout #steps .line > span {
+    flex: none !important;
+  }
+  .crm-layout #steps label > .row {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    gap: 8px !important;
+  }
+  .crm-layout #steps label > .row > input,
+  .crm-layout #steps label > .row > select {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: 100% !important;
+    font-size: 16px !important;
+  }
+  .crm-layout #steps label > .row > button {
+    flex: none !important;
+  }
+  .crm-layout #steps .row:has(> [data-action="advance"]) {
+    flex-wrap: wrap !important;
+  }
+  .crm-layout #steps [data-action="advance"] {
+    flex: 1 1 100% !important;
+    min-height: 48px !important;
+  }
+  .crm-layout .search-live {
+    text-overflow: ellipsis !important;
+  }
+  .crm-layout #steps div:has(> [data-action="editCreator"]) {
+    flex-wrap: wrap !important;
+  }
+  .crm-layout section:has(> #discussion-list) {
+    padding: 14px 16px !important;
+  }
+  .crm-layout section:has(> #discussion-list) > h2 {
+    margin: 0 0 6px !important;
+    font-size: 16px !important;
+  }
+}
