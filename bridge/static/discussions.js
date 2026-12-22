@@ -41,7 +41,17 @@ window.Discussions = (() => {
   #dx-room .dx-tags{max-height:112px;overflow:auto}
   #dx-room label:has(input[type=checkbox]){display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:10px}
   #dx-room label small{grid-column:2;margin:0}
-  @media(max-width:560px){#dx-room{height:100dvh;border-radius:0}.dx-pin .turn{padding:9px;font-size:12px}.dx-pin .dx-btn{padding:9px;font-size:12px}}`;
+  @media(max-width:560px){#dx-room{height:100dvh;border-radius:0}.dx-pin .turn{padding:9px;font-size:12px}.dx-pin .dx-btn{padding:9px;font-size:12px}
+  /* Поле сообщения на всю ширину, кнопки строкой ниже; 16px — чтобы iPhone не увеличивал экран при наборе. */
+  #dx-room input:not([type=checkbox]),#dx-room textarea,#dx-room select{font-size:16px}
+  #dx-room .dx-bottom{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+  #dx-room .dx-bottom .dx-line{flex-wrap:wrap;gap:8px}
+  #dx-room .dx-bottom textarea{order:-1;flex:1 0 100%}
+  #dx-room .dx-bottom button{min-width:44px;min-height:44px;text-align:center}
+  #dx-room .dx-bottom .dx-line .dx-primary{margin-left:auto;min-width:72px}
+  #dx-room .dx-bottom>.dx-primary{width:100%;min-height:48px;font-size:15px}
+  #dx-room .dx-scroll>b,#dx-room .dx-scroll>p{display:block;margin:16px 0 8px}
+  #dx-room .dx-scroll>b:first-child{margin-top:0}}`;
   document.head.append(style);
   const dlg = document.createElement('dialog');
   dlg.id='dx-room';

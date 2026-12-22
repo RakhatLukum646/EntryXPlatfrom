@@ -20,6 +20,9 @@ import doc_table
 SOURCE_KIND = "Источник ТЗ"
 MAX_SOURCE = doc_formats.MAX_FILE
 DOOR_TYPES = ("Технические", "Квартирные", "Межкомнатные", "Разные")
+# Конвертер только уточняет количество: человек не должен ждать его дольше нескольких секунд.
+CONVERTER_WAIT, CONVERTER_PAUSE = 8, 600
+_converter_down_until = 0.0
 
 
 def _zip_has(data, member):
@@ -130,20 +133,21 @@ def converted_count(name, data):
     if not os.getenv("SPECFLOW_API_KEY", "").strip():
         return None
     base = os.getenv("SPECFLOW_BASE_URL", "http://specflow-api:8000").rstrip("/").removesuffix("/api/v1")
-    with httpx.Client(base_url=base+"/api/v1/", trust_env=False, timeout=25,
+    with httpx.Client(base_url=base+"/api/v1/", trust_env=False, timeout=CONVERTER_WAIT,
                       headers={"X-SpecFlow-API-Key": os.environ["SPECFLOW_API_KEY"].strip()}) as api:
         job = api.post("convert", files={"spec_file": (name, data)},
                        headers={"Idempotency-Key": str(uuid4())}).raise_for_status().json()
         key = str(UUID(job["task_id"]))
-        for _ in range(35):
+        deadline = time.monotonic() + CONVERTER_WAIT
+        while True:
             status = api.get("status/"+key).raise_for_status().json()["state"]
             if status == "FAILURE":
                 return None
             if status == "SUCCESS":
                 break
+            if time.monotonic() >= deadline:
+                return None
             time.sleep(1)
-        else:
-            return None
         book = api.get("download/converted/"+key).raise_for_status().content
     wb = openpyxl.load_workbook(BytesIO(book), read_only=True)
     try:
@@ -246,11 +250,18 @@ def preview(name, data, *, convert=True, vision=None):
         details["warning"] = "Не удалось прочитать файл. Проверьте, открывается ли он и не защищён ли паролем."
     if details.get("warning"):
         details["warning"] += " Файл сохранится, данные можно ввести вручную."
-    try:
-        count = converted_count(name, data) if convert and name.lower().endswith((".pdf", ".xlsx")) else None
-    except Exception:
-        logging.warning("SpecFlow conversion unavailable")
-        count = None
+    global _converter_down_until
+    count = None
+    # Файл, который не прочитали мы сами (пароль, повреждён, пустой), конвертеру не отдаём.
+    if (convert and not details.get("warning") and name.lower().endswith((".pdf", ".xlsx"))
+            and time.monotonic() >= _converter_down_until):
+        try:
+            count = converted_count(name, data)
+        except httpx.TransportError:
+            _converter_down_until = time.monotonic() + CONVERTER_PAUSE
+            logging.warning("SpecFlow unreachable, skipping for %s s", CONVERTER_PAUSE)
+        except Exception:
+            logging.warning("SpecFlow conversion unavailable")
     if count:
         fields["doorsCount"] = count
     return {"fields": fields, "converted": bool(count), **details}

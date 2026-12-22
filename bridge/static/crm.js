@@ -68,7 +68,7 @@ let db,
   filters = {},
   chip = 0,
   q = "",
-  table = false,
+  table = matchMedia("(max-width: 700px)").matches, // на телефоне список читается лучше колонок
   group = "Всё",
   editing = false,
   feed = "Всё",

@@ -4,6 +4,8 @@ import sys
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 
@@ -98,6 +100,29 @@ class Formats(unittest.TestCase):
         with pymupdf.open(stream=data, filetype="pdf") as pdf:
             self.assertEqual([page.rect.width > page.rect.height for page in pdf], [True, False])
         self.assertIn("пустой", doc_formats.photo_problem(photos[0][1]))
+
+
+class Converter(unittest.TestCase):
+    def test_unreadable_file_is_not_sent_and_dead_converter_is_skipped(self):
+        import httpx
+        import sales_intake
+        with patch.object(sales_intake, "_converter_down_until", 0.0), \
+                patch.object(sales_intake, "converted_count", side_effect=httpx.ConnectTimeout("x")) as call:
+            preview("tz.xlsx", doc_formats.OLE + b"x" * 64)
+            call.assert_not_called()
+            preview("tz.xlsx", xlsx(SPEC))
+            self.assertEqual(preview("tz.xlsx", xlsx(SPEC))["fields"]["doorsCount"], "107")
+            call.assert_called_once()
+
+
+class NextStepName(unittest.TestCase):
+    def test_next_step_names_the_assigned_manager(self):
+        from engine import Engine
+        engine = Engine.__new__(Engine)
+        engine.accounts = SimpleNamespace(list=lambda: [{"login": "m@x.kz", "name": "Максим"}])
+        step = {"role": "manager", "card": "П2/1", "task": "Подготовить ТЗ."}
+        self.assertIn("Максим (П2/1)", engine.who([step], {"managerLogin": "m@x.kz"}))
+        self.assertNotIn("Максим", engine.who([step], {}))
 
 
 if __name__ == "__main__":

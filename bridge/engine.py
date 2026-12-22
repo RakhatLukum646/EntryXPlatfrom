@@ -2068,7 +2068,7 @@ class Engine:
             names = []
             for s in items:
                 title = (s.get("title") or s.get("task") or "").split(".")[0]
-                names.append(f"{title[:1].lower() + title[1:]} — {PROCESS['roles'][s['role']]['person']}")
+                names.append(f"{title[:1].lower() + title[1:]} — {self.person(deal, s['role'])}")
             return "Следующий шаг: " + "; ".join(names) + "."
         if step.get("blocking", True) and forecast.startswith(("Карточка", "На этом шаге", "Бот ", "Сделка останется",
                                                                "Шаг закрыт", "Это был")):
@@ -2345,12 +2345,19 @@ class Engine:
         self.store.set_deal(deal["id"], stage_key, 0)
         self.store.log(deal["id"], "stage", f"Сделка в «{STAGES[stage_key]['label']}» — {why}")
 
-    @staticmethod
-    def who(steps: list[dict]) -> str:
+    def person(self, deal: dict, role: str) -> str:
+        """Кто делает шаг роли в этой сделке: менеджер — тот, что назначен на сделку, а не имя роли."""
+        accounts = getattr(self, "accounts", None)
+        if role == "manager" and accounts and (login := deal.get("managerLogin")):
+            if name := next((p["name"] for p in accounts.list() if p["login"] == login), None):
+                return name
+        return PROCESS['roles'][role]['person']
+
+    def who(self, steps: list[dict], deal: dict) -> str:
         def short(task: str) -> str:
             first = task.split(".")[0]
             return first[:1].lower() + first[1:]
-        return "; ".join(f"{PROCESS['roles'][s['role']]['person']} ({s['card']}) — {short(s['task'])}" for s in steps)
+        return "; ".join(f"{self.person(deal, s['role'])} ({s['card']}) — {short(s['task'])}" for s in steps)
 
     def forecast(self, deal: dict, stage_key: str, wave: int, closing: str) -> str:
         """Что будет после закрытия задачи: кого ещё ждём или кому уходит карточка (без LLM)."""
@@ -2369,7 +2376,7 @@ class Engine:
         for w in stage.get("waves", [])[wave + 1:]:
             steps = [s for s in w if self.needed(deal, s)]
             if steps:
-                return "Карточка уходит дальше: " + self.who(steps) + "."
+                return "Карточка уходит дальше: " + self.who(steps, deal) + "."
         gate = stage.get("gate")
         if gate and self.flag(deal, gate.get("when")) and not self.flag(deal, gate["flag"]):
             return f"Шаг закрыт, но сделка встанет: {gate['message']}."
@@ -2382,4 +2389,4 @@ class Engine:
             return "Это был последний шаг процесса."
         first = next(([s for s in w if self.needed(deal, s)] for w in STAGES[nxt].get("waves", [])
                       if any(self.needed(deal, s) for s in w)), [])
-        return f"Бот переводит сделку на этап «{STAGES[nxt]['label']}»." + (f" Дальше: {self.who(first)}." if first else "")
+        return f"Бот переводит сделку на этап «{STAGES[nxt]['label']}»." + (f" Дальше: {self.who(first, deal)}." if first else "")
