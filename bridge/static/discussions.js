@@ -39,6 +39,8 @@ window.Discussions = (() => {
   #dx-room .dx-error{color:#b42318;padding:0 14px;background:white}
   #dx-room .dx-bottom button{padding:9px;flex:none}#dx-room .dx-bottom textarea{min-width:0}
   #dx-room .dx-tags{max-height:112px;overflow:auto}
+  #dx-room label:has(input[type=checkbox]){display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:10px}
+  #dx-room label small{grid-column:2;margin:0}
   @media(max-width:560px){#dx-room{height:100dvh;border-radius:0}.dx-pin .turn{padding:9px;font-size:12px}.dx-pin .dx-btn{padding:9px;font-size:12px}}`;
   document.head.append(style);
   const dlg = document.createElement('dialog');

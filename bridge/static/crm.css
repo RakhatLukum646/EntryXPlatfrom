@@ -1063,3 +1063,9 @@ dialog.nd::backdrop {
     border-radius: 24px 24px 0 0;
   }
 }
+
+@media (max-width: 600px) {
+  button[data-action="newDeal"] {
+    white-space: nowrap;
+  }
+}

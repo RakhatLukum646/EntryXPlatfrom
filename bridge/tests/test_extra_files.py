@@ -78,3 +78,20 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual(len(self.notices('other')),1)
         self.assertFalse(self.notices('owner'))
         self.assertEqual(self.store.open_task_ids(),['next'])
+
+    def test_content_reaches_assistant(self):
+        def wait():
+            self.notices.pool.submit(lambda: None).result()
+        def add(name, data, nonce, **extra):
+            return self.client.post('/api/step-extras/task', headers={'x-entryx':'extras'},
+                data=dict(action='add', nonce=nonce, **extra), files={'file':(name, data)}).json()['id']
+        self.assertEqual(self.notices.facts('deal'), [])
+        fid = add('memo.txt', 'Срок поставки 20 дней'.encode(), 'a', note='от заказчика')
+        add('plan.dwg', b'binary', 'b')
+        wait()
+        text = '\n'.join(self.notices.facts('deal'))
+        self.assertIn('«memo.txt» (комментарий: от заказчика): Срок поставки 20 дней', text)
+        self.assertIn('«plan.dwg»: текст не прочитан', text)
+        self.assertEqual(self.notices.facts('other-deal'), [])
+        self.post('delete', fid=fid)
+        self.assertNotIn('Срок поставки', '\n'.join(self.notices.facts('deal')))

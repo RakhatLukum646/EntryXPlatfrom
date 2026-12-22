@@ -506,6 +506,7 @@ def deal_facts(deal: dict) -> list[str]:
     from_pto = views.pto.result_ids(deal_id) if views.pto else set()
     names = [DOC_TYPES[k] + (" (последняя версия из сервиса ПТО)" if v in from_pto else "") for k, v in latest.items()]
     out.append("  загруженные документы: " + (", ".join(names) or "нет"))
+    out += extra_notices.facts(deal_id)
     # Что внутри документов (воркфлоу Dify doc-reader): последняя версия каждого типа и до 3 файлов из чата.
     shown = [(DOC_TYPES[k], i) for k, i in latest.items()]
     shown += [(f"файл «{d['name']}»", d["id"]) for d in docs if d["kind"] not in DOC_TYPES][-3:]
@@ -1375,7 +1376,7 @@ views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, eng
 assistant = Bot(crm, engine, views)
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
 from extra_files import configure_extras
-extra_notices = configure_extras(app, engine, auth, FILES_DIR)
+extra_notices = configure_extras(app, engine, auth, FILES_DIR, doc_reader.Vision.from_env())
 from discussions import configure_discussions
 configure_discussions(app, engine, crm, auth, DB_PATH, FILES_DIR, push_service, PROCESS["roles"])
 
