@@ -39,6 +39,75 @@ class CoreAccountTests(unittest.TestCase):
         self.assertNotIn(self.person,[r['login'] for r in reopened.list()])
         self.assertGreaterEqual(len(reopened.history(new)),2)
 
+    def test_created_deal_scope_and_assignment(self):
+        from threading import Lock
+        from fastapi import HTTPException
+        from sales import configure_sales, NewSale
+        from core_context import task_person
+        other = "manager2@entryx.kz"
+        a = self.account
+        a.save(self.person, "Данил", ["manager"], "admin", active=True, password="demo-password", deal_scope=["old"])
+        self.activate(other, name="Гульбану")
+        a.assign("previous", "old", "manager", self.person, "test")
+        ids = iter(["first", "second"])
+        crm = SimpleNamespace(list=lambda _: [], create=lambda kind, data: {"id": next(ids), **data})
+        def on_deal(deal):
+            owner = a.resolve("manager", deal)
+            self.assertEqual(owner["login"], self.person)
+            a.assign("task-" + deal["id"], deal["id"], "manager", owner["login"], "system")
+        engine = SimpleNamespace(accounts=a, on_deal=on_deal)
+        routes = []
+        app = SimpleNamespace(include_router=lambda router: routes.extend(router.routes))
+        with patch("sales_workspace.configure_workspace"):
+            configure_sales(app, crm, engine, Lock())
+        create = next(r.endpoint for r in routes if r.path == "/api/sales/deals")
+        manager = SimpleNamespace(state=SimpleNamespace(user=self.person, agents=["manager"]))
+        admin = SimpleNamespace(state=SimpleNamespace(user="admin", agents=None))
+        draft = NewSale(name="ЖК Отау", customerCompany="Тест", managerLogin=other)
+        create(draft, manager)
+        with self.assertRaises(HTTPException):
+            create(draft.model_copy(update={"managerLogin": ""}), admin)
+        create(draft.model_copy(update={"managerLogin": self.person}), admin)
+        a.include_created_deal(self.person, "first", "test")
+        scope = next(p["deal_scope"] for p in a.list() if p["login"] == self.person)
+        self.assertEqual(scope, ["old", "first", "second"])
+        self.assertEqual(a.visible_deal_ids(self.person), set(scope))
+        self.assertFalse(a.visible_deal_ids(other))
+        self.assertTrue(a.visible("task-first", self.person))
+        self.assertFalse(a.visible("task-first", other))
+        self.assertEqual(task_person(engine, "task-first", "manager"), "Данил")
+        self.assertEqual(task_person(engine, "absent", "manager"), "Не назначен")
+        self.assertIsNone(a.resolve("manager", {"id": "foreign", "managerLogin": self.person}))
+        a.include_created_deal(other, "foreign", other)
+        self.assertIsNone(next(p["deal_scope"] for p in a.list() if p["login"] == other))
+
+    def test_admin_repair_for_recorded_manager_only(self):
+        from staff import Assignment
+        from fastapi import HTTPException
+        from unittest.mock import Mock
+        self.account.save(self.person, "Данил", ["manager"], "admin", active=True,
+                          password="demo-password", deal_scope=["old"])
+        app = FastAPI()
+        store = Mock()
+        store.open_task_ids.return_value = ["open"]
+        store.task_row.return_value = ("open", "otau", "SALES_QUALIFY", 0, "manager", "П2/1")
+        crm = Mock()
+        deal = {"id": "otau", "managerLogin": "someone-else", "stage": "SALES_QUALIFY"}
+        crm.get.side_effect = lambda kind, key: deal if kind == "opportunities" else {}
+        configure_staff(app, self.auth, SimpleNamespace(store=store), crm, PROCESS)
+        assign = next(r.endpoint for r in app.routes if getattr(r, "path", "") == "/api/admin/assignments/{task_id}")
+        admin = SimpleNamespace(state=SimpleNamespace(user="admin"))
+        change = Assignment(login=self.person)
+        with self.assertRaises(HTTPException) as error:
+            assign("open", change, admin)
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertIsNone(self.account.assignment("open"))
+        deal["managerLogin"] = self.person
+        assign("open", change, admin)
+        self.assertTrue(self.account.visible("open", self.person))
+        self.assertEqual(self.account.visible_deal_ids(self.person), {"otau"})
+        self.assertIsNone(self.account.resolve("manager", {**deal, "id": "foreign"}))
+
     def test_manager_scope(self):
         self.account.save(self.person,'Данил',['manager'],'admin',active=True,password='initial-password',
                           deal_scope=['one','two'])

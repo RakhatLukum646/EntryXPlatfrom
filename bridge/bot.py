@@ -189,7 +189,7 @@ class Context:
             if row[6] and row[2] == key:
                 waits.append((row[4], clean_title(task.get("title"))))
             if due and due < self.today:
-                late.append(((self.today - due).days, row[4], clean_title(task.get("title"))))
+                late.append(((self.today - due).days, row[4], clean_title(task.get("title")), row[0]))
         held = store.deal(deal["id"])[2]
         problem = next((r for r in rows if (step_of(r) or {}).get("branch")), None)
         delivery = parse_day(deal.get("readyDate"))
@@ -198,10 +198,10 @@ class Context:
         elif held:
             risk, why = "stop", f"Сделка стоит: {held}"
         elif late:
-            days, role, title = max(late)
-            risk, why = "late", f"{title} · {person(role)}, просрочено на {days} дн."
+            days, role, title, tid = max(late)
+            risk, why = "late", f"{title} · {task_person(engine, tid, role)}, просрочено на {days} дн."
         elif problem:
-            risk, why = "lag", f"Решается проблема: {clean_title(self.tasks[problem[0]].get('title'))} · {person(problem[4])}"
+            risk, why = "lag", f"Решается проблема: {clean_title(self.tasks[problem[0]].get('title'))} · {task_person(engine, problem[0], problem[4])}"
         elif delivery and delivery < self.today and key not in ARRIVED:
             risk, why = "lag", f"Доставка по плану была {day_words(delivery)}"
         else:
@@ -209,7 +209,7 @@ class Context:
         return {"id": deal["id"], "deal": deal, "no": found[0].upper() if found else "", "name": short_name(name),
                 "stage": key, "label": STAGES[key]["label"], "state": state, "risk": risk, "why": why,
                 "doors": int(number(deal.get("doorsCount"))), "sum": amount, "factory": str(deal.get("factory") or "").strip(),
-                "manager": manager or person("manager"), "delivery": delivery, "waits": waits, "held": held or ""}
+                "manager": manager or ("Не назначен" if accounts else person("manager")), "delivery": delivery, "waits": waits, "held": held or ""}
 
     def orders(self, states: tuple = ("work",)) -> list[dict]:
         found = [self.order(i) for i in self.deals]

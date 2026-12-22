@@ -185,6 +185,12 @@ def configure_staff(app, auth, engine, crm, process):
         if not row or task_id not in engine.store.open_task_ids():
             raise HTTPException(404,'Открытая задача не найдена')
         try:
+            # Explicit admin repair only for the recorded owner of an unassigned sales task.
+            if row[4] == 'manager' and row[2].startswith('SALES_') and not auth.accounts.assignment(task_id):
+                deal = crm.get('opportunities', row[1]) or {}
+                if (deal.get('id') == row[1] and deal.get('stage') == row[2]
+                        and deal.get('managerLogin') == change.login):
+                    auth.accounts.include_created_deal(change.login, row[1], actor)
             person=auth.accounts.assign(task_id,row[1],row[4],change.login,actor)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc

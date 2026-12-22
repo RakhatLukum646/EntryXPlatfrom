@@ -211,6 +211,29 @@ def check_review(store, task_id):
         raise ValueError("Остались неразобранные расхождения СмартПТО")
 
 
+def creator_admin(request, auth):
+    return request.state.agents is None and not auth.users[request.state.user].get("service_role")
+
+
+def creator_choices(auth):
+    return [{"login": p["login"], "name": p["name"]} for p in auth.accounts.list()
+            if p["active"] and not p["archived"]]
+
+
+def set_creator(request, auth, store, did, body):
+    if not creator_admin(request, auth):
+        raise HTTPException(403, "Изменить создателя может только администратор")
+    task_id, revision = body.get("task"), body.get("revision")
+    if not isinstance(task_id, str) or type(revision) is not int or revision < 0 or revision >= 2**63:
+        raise HTTPException(422, "Проверьте задачу и версию записи")
+    choice = next((p for p in creator_choices(auth) if p["login"] == body.get("creator")), None)
+    if not choice:
+        raise HTTPException(422, "Выберите действующего сотрудника")
+    if not store.change_creator(did, task_id, revision, choice["login"], choice["name"], request.state.user):
+        raise HTTPException(409, "Задача изменилась или недоступна. Обновите страницу.")
+    return {"ok": True}
+
+
 def configure_crm(app, engine, crm, auth, lock, pto):
     store = engine.store
     db = store.db
@@ -289,7 +312,7 @@ def configure_crm(app, engine, crm, auth, lock, pto):
                     "spec": spec,
                     "person": assignment["name"]
                     if assignment
-                    else meta.get("person", role),
+                    else ("Не назначен" if accounts else meta.get("person", role)),
                 }
             )
         return result
@@ -476,7 +499,15 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             {**describe(t["spec"]), **{k: v for k, v in t.items() if k != "spec"}}
             for t in relevant
         ]
+        creators = store.task_creators(did)
+        edit_creator = creator_admin(request, auth)
+        if edit_creator:
+            data["creatorChoices"] = creator_choices(auth)
         for item, t in zip(data["steps"], relevant):
+            rev, creator, name = creators.get(t["id"], (0, None, "Не указан"))
+            item["creatorName"] = name
+            if edit_creator:
+                item.update(creatorLogin=creator, creatorRevision=rev)
             step = t["spec"]
             if t["mine"] and not t["done"]:
                 context = engine.trucks.view(d, step)
@@ -556,8 +587,14 @@ def configure_crm(app, engine, crm, auth, lock, pto):
     @app.get("/api/crm")
     def board(request: Request):
         items = []
+        accounts = getattr(engine, "accounts", None)
+        login = identity.get()
+        allowed = accounts.visible_deal_ids(login) if accounts and login is not None and request.state.agents is not None else None
         for d in crm.list("opportunities"):
             if d.get("stage") not in STAGES:
+                continue
+            # Skip task queries and JSON parsing for deals outside the account.
+            if allowed is not None and d["id"] not in allowed:
                 continue
             rows = tasks(request, d)
             if visible(request, d, rows):
@@ -673,6 +710,8 @@ def configure_crm(app, engine, crm, auth, lock, pto):
         action = body.get("action")
         with lock:
             deal, rows = get(request, deal_id)
+            if action == "creator":
+                return set_creator(request, auth, store, did, body)
             data = project(request, deal, rows)
             if action == "read":
                 latest = (

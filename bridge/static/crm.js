@@ -55,6 +55,12 @@ const tabs = (a, ls, k) =>
   `<div class="tabs">${ls.map(([id, label]) => btn(a, label, id, id === k ? "active" : "")).join("")}</div>`;
 const tiles = (a) =>
   `<div class="tiles">${a.map(([t, n, h, w]) => `<div class="tile ${w ? "warn" : ""}"><small>${esc(t)}</small><strong>${esc(n)}</strong><small>${esc(h)}</small></div>`).join("")}</div>`;
+// Storage can be disabled by browser privacy settings. CRM still works without it.
+const crmStorage = {
+  getItem(key) { try { return window.sessionStorage.getItem(key); } catch { return null; } },
+  setItem(key, value) { try { window.sessionStorage.setItem(key, value); } catch {} },
+  removeItem(key) { try { window.sessionStorage.removeItem(key); } catch {} },
+};
 let db,
   deal,
   svc,
@@ -497,6 +503,9 @@ function task(t, i) {
             : "Условие";
   const lag = t.done ? 0 : (t.late ?? days(today(), t.due));
   let html = `<div class="spread"><span class="${t.done ? "green" : lag > 0 ? "danger" : t.compare ? "orange" : ""}">${t.done ? "✓" : "○"} ${type} · <b>${esc(t.title)}</b> ${delay(lag)}</span><small>${role}</small></div>`;
+  html += `<div class="tools"><small>Создатель · <b>${esc(t.creatorName || "Не указан")}</b></small>${
+    deal.creatorChoices?.length ? btn("editCreator", "Изменить создателя", t.id) : ""
+  }</div>`;
   if (lag > 0)
     html += `<p class="danger">Ждём с ${esc(date(t.at))} · срок до ${esc(date(t.due))}</p>`;
   if (t.compare && !t.done)
@@ -951,8 +960,8 @@ function draw() {
   else if (deal) detail(deal);
   else board();
   layout.render();
-  if (deal && sessionStorage.getItem("crmFeed") === deal.id) {
-    sessionStorage.removeItem("crmFeed");
+  if (deal && crmStorage.getItem("crmFeed") === deal.id) {
+    crmStorage.removeItem("crmFeed");
     focusFeed();
   }
 }
@@ -966,8 +975,8 @@ async function load(reset = true) {
     : path || "execution";
   if (reset) {
     chip = 0;
-    q = sessionStorage.getItem("crmSearch") || "";
-    sessionStorage.removeItem("crmSearch");
+    q = crmStorage.getItem("crmSearch") || "";
+    crmStorage.removeItem("crmSearch");
     group = "Всё";
     editing = false;
     filters = {};
@@ -1093,11 +1102,25 @@ async function requestForm() {
 async function action(b) {
   const a = b.dataset.action,
     k = b.dataset.key;
+  if (a === "editCreator") {
+    const t = deal.steps.find((s) => s.id === k);
+    if (!t || !deal.creatorChoices) return;
+    const options = deal.creatorChoices.map((p) =>
+      `<option value="${esc(p.login)}"${p.login === t.creatorLogin ? " disabled" : ""}>${esc(p.name)} · ${esc(p.login)}</option>`
+    ).join("");
+    return modal(`<h2>Изменить создателя</h2><p>${esc(t.title)}</p>
+      <p>Сейчас · ${esc(t.creatorName)}</p>
+      <form id="changeCreator" data-task-id="${esc(t.id)}" data-deal-id="${esc(deal.id)}" data-revision="${t.creatorRevision}">
+        <label>Новый создатель<select name="creator" required><option value="">Выберите сотрудника</option>${options}</select></label>
+        <p>Исполнитель и права доступа останутся прежними.</p>
+        <button class="primary" type="submit">Сохранить</button>
+      </form>`);
+  }
   if (a === "openNotice") {
     dialog.close();
     if (deal?.id === k) focusFeed();
     else {
-      sessionStorage.setItem("crmFeed", k);
+      crmStorage.setItem("crmFeed", k);
       location.hash = "deal/" + k;
     }
     return;
@@ -1304,6 +1327,16 @@ document.addEventListener("submit", async (e) => {
   submit.disabled = true;
   try {
     const values = Object.fromEntries(new FormData(f));
+    if (f.id === "changeCreator") {
+      if (deal?.id !== f.dataset.dealId) throw Error("Сделка изменилась. Откройте задачу заново.");
+      await write(deal, "creator", {
+        task: f.dataset.taskId, revision: Number(f.dataset.revision), creator: values.creator,
+      });
+      dialog.close();
+      await load(false);
+      toast("Создатель изменён");
+      return;
+    }
     if (f.getAttribute("id") === "newRequest") {
       const r = await api("/api/service/requests", {
         kind: "apartment",
@@ -1382,7 +1415,7 @@ document.addEventListener("keydown", (e) => {
     $("#search")?.focus();
   }
   if (e.key === "Enter" && e.target.id === "search" && deal) {
-    sessionStorage.setItem("crmSearch", e.target.value);
+    crmStorage.setItem("crmSearch", e.target.value);
     location.hash = "execution";
   }
   if (e.key === "Enter" && e.target.matches("[role=button]")) e.target.click();

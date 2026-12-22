@@ -204,11 +204,14 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
                 owner = chosen["login"]
             extra["managerLogin"] = owner
             accounts = getattr(engine, "accounts", None)
-            if accounts and not accounts.resolve("manager", extra):
+            if accounts and not any(p["login"] == owner and p["active"] and not p["archived"]
+                                    and "manager" in p["roles"] for p in accounts.list()):
                 raise HTTPException(422, "Выберите активного менеджера, которому можно назначить новую сделку")
             if source:
                 extra["salesTzSource"] = "От заказчика"
             deal = crm.create("opportunities", {"name": name, "stage": SALES_START, **extra})
+            if accounts:
+                accounts.include_created_deal(owner, deal["id"], request.state.user)
             if source:
                 filename, data = source
                 doc_id = str(uuid4())

@@ -291,6 +291,24 @@ class CoreAccounts:
         with self.connect() as db:
             return [dict(row) for row in db.execute('SELECT login,actor,at,body FROM core_account_history WHERE login=? ORDER BY at DESC', (login,))]
 
+    def include_created_deal(self, login, deal_id, actor):
+        """Only after a successful create. Never expand access during sync or lookup."""
+        if not deal_id:
+            raise ValueError("Нет идентификатора новой сделки")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM core_accounts WHERE login=? AND active=1 AND archived=0",
+                             (login,)).fetchone()
+            if not row or "manager" not in json.loads(row["roles"]):
+                raise ValueError("Менеджер недоступен")
+            scope = json.loads(row["deal_scope"] or "[]")
+            if not scope or deal_id in scope:
+                return
+            db.execute("UPDATE core_accounts SET deal_scope=? WHERE login=?",
+                       (json.dumps([*scope, deal_id]), login))
+            db.execute("INSERT INTO core_account_history VALUES(?,?,?,?,?)",
+                       (str(uuid4()), login, actor, now(), json.dumps({"created_deal": deal_id})))
+
     def resolve(self, role, deal):
         people = [p for p in self.list() if p['active'] and role in p['roles']
                   and (not p.get('deal_scope') or deal.get('id') in p['deal_scope'])]
@@ -334,6 +352,19 @@ class CoreAccounts:
     def visible(self, task_id, login):
         assigned = self.assignment(task_id)
         return bool(assigned and assigned['active'] and assigned['login']==login and assigned['role'] in json.loads(assigned['roles']))
+
+    def visible_deal_ids(self, login):
+        """Board equivalent of visible_deal, one connection for all deals."""
+        with self.connect() as db:
+            account = db.execute("SELECT roles,deal_scope FROM core_accounts WHERE login=? AND active=1",
+                                 (login,)).fetchone()
+            if not account:
+                return set()
+            roles = json.loads(account["roles"])
+            if roles == ["foreman"]:
+                return set(json.loads(account["deal_scope"] or "[]"))
+            rows = db.execute("SELECT deal_id,role FROM core_assignments WHERE login=?", (login,))
+            return {row["deal_id"] for row in rows if row["role"] in roles}
 
     def visible_deal(self, deal_id, login, *, include_manager=True):
         with self.connect() as db:

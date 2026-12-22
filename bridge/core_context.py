@@ -1,5 +1,7 @@
 """Request identity also propagates into synchronous view helpers and worker threads."""
 from contextvars import ContextVar
+# Separate from access filtering: administrators also have a real author identity.
+task_actor = ContextVar("entryx_task_actor", default=None)
 identity = ContextVar('entryx_core_identity', default=None)
 # Проверки документов рекомендательные: человек видит замечание и может продолжить сам («Всё равно продолжить»).
 advisory_ok = ContextVar('entryx_advisory_ok', default=False)

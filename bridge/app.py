@@ -113,7 +113,7 @@ sync_pass = threading.Lock()  # обходы CRM идут по одному; з�
 app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=None)
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
-from core_context import identity as core_identity, can_see_task, can_see_deal, advisory_ok, Advisory
+from core_context import task_actor, identity as core_identity, can_see_task, can_see_deal, advisory_ok, Advisory
 import installation_switch
 from staff import configure_staff
 assign_staff_tasks = configure_staff(app,auth,engine,crm,PROCESS)
@@ -137,8 +137,12 @@ async def require_login(request: Request, call_next):
             login=auth.context_user(access,request.query_params.get('agent',''))
             if not login:return JSONResponse({'detail':'Контекст сотрудника недействителен'},status_code=403)
             token=core_identity.set(login)
-            try:return await call_next(request)
-            finally:core_identity.reset(token)
+            actor_token = task_actor.set((login, auth.users[login]["name"]))
+            try:
+                return await call_next(request)
+            finally:
+                task_actor.reset(actor_token)
+                core_identity.reset(token)
         return await call_next(request)
     login = auth.user(request.cookies.get(COOKIE))
     if not login:
@@ -188,6 +192,7 @@ async def require_login(request: Request, call_next):
     # Сотрудник видит только назначенное ему; у администратора ограничения по исполнителю нет.
     employee = bool(auth.users[login].get('account_id')) and agents is not None
     token=core_identity.set(login if employee else None)
+    actor_token = task_actor.set((login, auth.users[login]["name"]))
     try:
         if employee:
             identifiers=dict(request.query_params)
@@ -202,6 +207,7 @@ async def require_login(request: Request, call_next):
                 return JSONResponse({'detail':'Проект не найден'},status_code=404)
         return await call_next(request)
     finally:
+        task_actor.reset(actor_token)
         core_identity.reset(token)
 
 

@@ -318,6 +318,10 @@ class Store:
             create table if not exists deal(id text primary key, stage text, wave integer, held text);
             create table if not exists task(id text primary key, deal_id text, stage text, wave integer,
                 role text, card text, blocking integer, done integer default 0);
+            create table if not exists task_creator_history(
+                revision integer primary key autoincrement, task_id text not null, deal_id text not null,
+                creator text, display_name text not null, changed_by text, at text not null);
+            create index if not exists task_creator_by_deal on task_creator_history(deal_id,task_id,revision);
             create table if not exists event(id integer primary key autoincrement, deal_id text, at text,
                 kind text, text text);
             """
@@ -504,7 +508,31 @@ class Store:
                 (task_id, deal_id, stage, wave, step["role"], step["card"], int(step.get("blocking", True)), due,
                  json.dumps(step, ensure_ascii=False), datetime.now(timezone.utc).isoformat(timespec="seconds")),
             )
+            from core_context import task_actor
+            login, name = task_actor.get() or (None, "Система")
+            self.db.execute(
+                "INSERT INTO task_creator_history(task_id,deal_id,creator,display_name,changed_by,at) "
+                "SELECT ?,?,?,?,?,? WHERE NOT EXISTS "
+                "(SELECT 1 FROM task_creator_history WHERE deal_id=? AND task_id=?)",
+                (task_id, deal_id, login, name, login, datetime.now(timezone.utc).isoformat(), deal_id, task_id))
             self.db.commit()
+
+    def task_creators(self, deal_id):
+        rows = self.db.execute(
+            "SELECT task_id,revision,creator,display_name FROM task_creator_history "
+            "WHERE deal_id=? ORDER BY revision", (deal_id,))
+        return {tid: (rev, login, name) for tid, rev, login, name in rows}
+
+    def change_creator(self, deal_id, task_id, revision, login, name, actor):
+        # Check the deal and revision in the same statement as the write.
+        with self.lock, self.db:
+            result = self.db.execute(
+                "INSERT INTO task_creator_history(task_id,deal_id,creator,display_name,changed_by,at) "
+                "SELECT id,deal_id,?,?,?,? FROM task WHERE id=? AND deal_id=? AND "
+                "coalesce((SELECT max(revision) FROM task_creator_history WHERE task_id=? AND deal_id=?),0)=?",
+                (login, name, actor, datetime.now(timezone.utc).isoformat(),
+                 task_id, deal_id, task_id, deal_id, revision))
+            return result.rowcount == 1
 
     def wave_roles(self, deal_id: str, stage: str, wave: int, since: str | None) -> list[tuple[str, str]]:
         """(роль, карточка) задач этой волны, созданных после входа в этап. Старые строки без `at` — считаем созданными."""
