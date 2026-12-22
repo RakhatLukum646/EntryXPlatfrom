@@ -210,10 +210,11 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     whole = trucks.view(deal, step)  # задача фуры: машина, водитель и груз — из фуры
     suggested = views.engine.suggested(step, whole)
     shown = {**whole, **suggested}  # в справке карточки — и то, что бот подставил
-    sales_book = __import__('sales_book').book_of(views.engine) if step.get('sales_workspace') else None
+    show_discount = row[4] in ('manager', 'zhenya') and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE', 'SALES_SIGN')
+    sales_book = __import__('sales_book').book_of(views.engine) if step.get('sales_workspace') or show_discount else None
     offer_history = []
     approvals = []
-    if sales_book and step.get('id') in ('П6/1', 'П7/5'):
+    if step.get('sales_workspace') and step.get('id') in ('П6/1', 'П7/5'):
         documents = {d['id']: d for d in store.docs(row[1])}
         versions = {v['id']: v for v in sales_book.records(row[1], 'calculation')}
         for offer in sales_book.records(row[1], 'offer'):
@@ -222,7 +223,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                 'version': version.get('number'), 'at': offer['at'], 'amount': money(offer.get('total')),
                 'docs': [doc_out(documents[key]) for key in offer.get('documents', []) if key in documents],
             })
-    if sales_book and step.get('id') == 'П7/5':
+    if step.get('sales_workspace') and step.get('id') == 'П7/5':
         approvals = [
             {'person': task_person(views.engine, a['task_id'], a['role']), 'at': a['at'],
              'step': a['step'].get('id'), 'decision': a['label']}
@@ -282,7 +283,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         + (unload_summary(store, row[1], shown) if step.get("summary") == "unload" else [])
         + (loaders_before(row[1], views.crm.list("opportunities")) if step.get("loaders_history") else [])
         + ([i for i in sales_book.info(row[1], row[4])
-            if i['label'] not in {x['label'] for x in step.get('info') or []}] if sales_book else []),
+            if i['label'] not in {x['label'] for x in step.get('info') or []}] if step.get('sales_workspace') else [])
+        + (sales_book.discount_summary(row[1]) if show_discount else []),
         "mail": mail_preview(store, step, whole, row, views.engine),
         # Готовый текст, который человек копирует и отправляет сам (водителю).
         # Письмо заводу с порядком погрузки собирается из состава фуры.
@@ -305,6 +307,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
                   "mail": bool(o.get("mail")),
                   "sign": bool(o.get("sign")), "reason": bool(o.get("reason")),
                   "reason_label": o.get("reason_label") or "",
+                  "discount_request": o.get("then") == "sales_discount",
                   "loss_reasons": metrics.reasons(row[2]) if o.get("stage") in ("OTLOZHENA", "OTMENENA") else [],
                   "defer": o.get("stage") == "OTLOZHENA",
                   "claim": {"reasons":report_inputs.CLAIM_TYPES, "sources":report_inputs.SOURCES,

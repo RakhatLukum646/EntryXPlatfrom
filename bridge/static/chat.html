@@ -710,7 +710,7 @@ function v5HTML(t) {
   if (t.sales_offers?.length) h += `<div class="fcard"><b>История КП</b>${t.sales_offers.map(o => `<div><span>Версия ${esc(o.version || '—')} · ${esc(new Date(o.at).toLocaleString('ru-RU'))} · ${esc(o.amount)} ₸</span>${o.docs.length ? o.docs.map(docLink).join('') : '<span>Файл не найден</span>'}</div>`).join('')}</div>`;
   if (t.sales_approvals?.length) h += `<div class="fcard"><b>История согласования</b>${t.sales_approvals.map(a => `<div><span>${esc(a.step)} · ${esc(a.person)} · ${esc(new Date(a.at).toLocaleString('ru-RU'))}</span><b>${esc(a.decision)}</b></div>`).join('')}</div>`;
   if (t.truck) h += truckHTML(t, wait);
-  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Калькулятор','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор','П6/скидка':'Просчёты заводов',
+  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Калькулятор','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор','П6/скидка':'Просчёты заводов','П6/маржа':'Расчёт сделки',
     'П7/1':'Расчёт сделки','П7/2':'Расчёт сделки','П7/3':'Расчёт сделки','П7/4':'Расчёт сделки','П7/5':'Расчёт сделки'}[t.step_id];
   if (t.sales_workspace && salesLink) h += `<div class="btns"><a class="btn" data-sales-workspace="${esc(t.id)}" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">${salesLink}</a></div>`;
   if (t.positions) h += posHTML(t, wait);
@@ -731,7 +731,12 @@ function v5HTML(t) {
     }
     if (o.loss_reasons?.length) h += metricInput(t, "lossReason", "Причина", "text", o.loss_reasons.map(name => ({login:name, name})));
     if (o.defer) h += metricInput(t, "returnDate", "Дата возврата", "date") + metricInput(t, "returnOwner", "Ответственный", "text", t.return_owners);
-    h += `<label class="sr" for="rsn-${t.id}">${esc(o.reason_label || 'Что случилось')}</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="${esc(o.reason_label || 'Что случилось и что известно')}${o.keep && !t.branch ? '' : ' — уйдёт в задачу следующему'}">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
+    if (o.discount_request) {
+      h += '<div class="fld">' + metricInput(t, "discountBudget", "Бюджет заказчика, ₸ (необязательно)", "number")
+        + metricInput(t, "discountPercent", "Скидка от завода, %", "number")
+        + `<div class="btns"><button class="btn" data-discount-preview="${esc(t.id)}">Рассчитать скидку по бюджету</button></div><p class="hint">${esc(S.draft["discount-preview:" + t.id] || "")}</p></div>`;
+    }
+    h += `<label class="sr" for="rsn-${t.id}">${esc(o.reason_label || 'Что случилось')}</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="${esc(o.discount_request ? "Комментарий (необязательно)" : o.reason_label || 'Что случилось и что известно')}${o.keep && !t.branch ? '' : ' — уйдёт в задачу следующему'}">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
       <div class="btns"><button class="btn pri" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>Отправить</button><button class="btn" data-rsnx="${t.id}"${wait ? " disabled" : ""}>Отмена</button></div>`;
   } else {
     const up = t.opts.find(o => o.upload);
@@ -788,7 +793,7 @@ async function answer(t, i, files) {
   if (!o || S.picked[t.id]) return;
   const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: o.reason ? S.draft[`rsn:${t.id}:txt`] || "" : ""};
   for (const f of t.metric_fields || []) body.fields["metric:" + f.key] = S.draft["metric:" + t.id + ":" + f.key] || "";
-  for (const key of ["lossReason","returnDate","returnOwner","shiftReason","claimPosition","claimReason","claimSource","claimReview"]) {
+  for (const key of ["lossReason","returnDate","returnOwner","shiftReason","claimPosition","claimReason","claimSource","claimReview","discountBudget","discountPercent"]) {
     const value = S.draft["metric:" + t.id + ":" + key];
     if (value) body.fields[key] = value;
   }
@@ -1411,6 +1416,27 @@ document.addEventListener("click", e => {
   if (ds.more) { S.draft["open:" + ds.more] = !S.draft["open:" + ds.more]; renderPhone(); return; }
   if (ds.fresh) { salesIntake.reset(); store.set(convKey("a"), ""); loadChat("a", "new"); return; }
   if (ds.upload) { pickFiles(ds.deal, ds.upload); return; }
+  if (ds.discountPreview) {
+    const id = ds.discountPreview, agent = S.agent, key = "metric:" + id + ":discountBudget";
+    const budget = S.draft[key] || "";
+    const percentKey = "metric:" + id + ":discountPercent", previous = S.draft[percentKey];
+    t.disabled = true;
+    (async()=>{
+      try {
+        const query = new URLSearchParams({task_id:id, agent});
+        const response = await fetch("/api/sales/workspace/discount/preview?" + query,
+          {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({budget})});
+        const data = await response.json();
+        if (S.agent !== agent || (S.draft[key] || "") !== budget || S.draft[percentKey] !== previous) return;
+        if (!response.ok) throw Error(typeof data.detail === "string" ? data.detail : "Не удалось рассчитать скидку.");
+        S.draft[percentKey] = data.percent;
+        S.draft["discount-preview:" + id] = data.summary;
+        delete S.err[id];
+      } catch(error) { S.err[id] = error.message; }
+      finally { renderPhone(); }
+    })();
+    return;
+  }
   if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
   if (ds.slot) {
     const f = document.createElement("input"); f.type = "file";
@@ -1450,7 +1476,11 @@ document.addEventListener("change", e => {
     if (ds.truckCap) { S.draft[ds.k] = e.target.value; truckAct(ds.truckCap, "capacity", "", e.target.value); return; }
     if (ds.redraw) { S.draft[ds.k] = e.target.value; renderPhone(); return; }
     if (e.target.type === "date") showDateWarn(e.target);
-    const [kind, tid] = (e.target.dataset && e.target.dataset.k || "").split(":");
+    const [kind, tid, field] = (e.target.dataset && e.target.dataset.k || "").split(":");
+    if (kind === 'metric' && field === 'discountBudget' && e.target.value &&
+        !S.draft["metric:" + tid + ":discountPercent"]) {
+      document.querySelector(`[data-discount-preview="${CSS.escape(tid)}"]`)?.click();
+    }
     if (kind === 'fld') { S.draft[e.target.dataset.k] = e.target.value; scheduleTaskDraft(tid); }
     if (kind === "fld" && e.target.dataset.k.endsWith(":factoryReadyDate") && e.target.value &&
         S.err[tid] === "Укажите дату готовности по счёту завода.") {

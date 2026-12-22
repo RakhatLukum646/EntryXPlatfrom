@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core_context import can_see_task
 from engine import PROCESS, step_of
 from sales_book import book_of
+from sales_quote_reader import factory_key, factory_names, metadata, quote_ocr, structured_quote
 
 
 class QuoteInput(BaseModel):
@@ -23,6 +24,9 @@ class QuoteInput(BaseModel):
     revision: UUID | None = None
     factory: str = Field(min_length=1, max_length=200)
     lead_days: int | None = Field(default=None, ge=1, le=3650)
+    lead_kind: str = Field(default='calendar', pattern='^(calendar|business)$')
+    currency: str | None = Field(default=None, pattern='^(KZT|RUB|USD|EUR|CNY)$')
+    payment_mode: str = Field(default='custom', pattern='^(prepaid|postpaid|custom)$')
     terms: str = Field(default='', max_length=2000)
     status: str = Field(pattern='^(received|waiting|no_response)$')
     name: str = Field(default='', max_length=250)
@@ -35,11 +39,21 @@ class Selection(BaseModel):
     revision: UUID
 
 
+class QuotePreview(BaseModel):
+    name: str = Field(min_length=1, max_length=250)
+    data: str = Field(max_length=36_000_000)
+
+
+class DiscountPreview(BaseModel):
+    budget: str = Field(max_length=32)
+
+
 class Calculation(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: UUID
     base_version: UUID | None = None
     rows: list[dict] = Field(min_length=1, max_length=100)
+    common: dict[str, str | float] | None = None
 
 
 class OfferInput(BaseModel):
@@ -88,6 +102,61 @@ def configure_workspace(app, crm, engine, lock):
         path = Path(os.getenv('FILES_DIR') or Path(os.getenv('BRIDGE_DB') or Path(__file__).with_name('bridge.db')).parent / 'files')
         return path, os.getenv('BRIDGE_PUBLIC_URL', '').rstrip('/')
 
+    def read_quote(name, data, deal):
+        from sales_book import quote_facts
+        from delivery_docs import extract
+        suffix = Path(name).suffix.casefold()
+        try:
+            if suffix in {'.png', '.jpg', '.jpeg', '.webp', '.heic', '.heif'}:
+                read = {'text': quote_ocr(name, data, getattr(engine.document_reviewer, 'vision', None))}
+            else:
+                read = extract(name, data)
+                if suffix == '.pdf' and (read['unread'] or len(read['text'].strip()) < 20):
+                    read = {'text': quote_ocr(name, data, getattr(engine.document_reviewer, 'vision', None))}
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError('Не удалось прочитать просчёт. Попросите у завода текстовый PDF или Excel.') from exc
+        facts = quote_facts(read)
+        if suffix == '.txt':
+            _, price = book.verify('sales_factory_quotes', name, data, deal)
+            if price is None:
+                raise ValueError('Цена не распознана в просчёте. Загрузите файл с итоговой суммой.')
+            facts.update(price=str(price), quantity=sum(p['quantity'] for p in facts['positions']) or None,
+                         **metadata(read['text']))
+        else:
+            try:
+                facts.update(structured_quote(name, data, read['text']))
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError('Не удалось сверить документ. Проверьте файл или запросите новый просчёт.') from exc
+        quantity = facts.get('quantity')
+        planned = deal.get('doorsCount')
+        facts['warnings'] = []
+        if quantity and planned and quantity != float(planned):
+            facts['warnings'].append(f'В просчёте {quantity} шт, в ТЗ сделки {planned} шт. Проверьте.')
+        return facts
+
+    @app.post('/api/sales/workspace/quotes/preview')
+    def quote_preview(value: QuotePreview, request: Request, task_id: str, agent: str):
+        _, _, deal = context(request, task_id, agent, True, ('yulia',))
+        try:
+            facts = read_quote(value.name, raw(value.data), deal)
+            return {**facts, 'supplier_keys': factory_names(facts['supplier']) if facts.get('supplier') else []}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post('/api/sales/workspace/discount/preview')
+    def discount_preview(value: DiscountPreview, request: Request, task_id: str, agent: str):
+        _, row, deal = context(request, task_id, agent, True, ('manager',))
+        if (step_of(row) or {}).get('id') != 'П6/1':
+            raise HTTPException(403, 'Запрос скидки доступен в переговорах.')
+        try:
+            return book.discount_request(deal['id'], value.budget, suggest=True)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
     @app.get('/sales/workspace', include_in_schema=False)
     def page(request: Request, task_id: str, agent: str):
         context(request, task_id, agent)
@@ -102,8 +171,9 @@ def configure_workspace(app, crm, engine, lock):
                 quotes = [{k: v for k, v in q.items() if k != 'terms'} for q in quotes]
             selection = book.latest(deal['id'], 'selection')
             versions = book.records(deal['id'], 'calculation')
-            history = [{'quote_id': q['quote_id'], 'factory': q['factory'], 'price': q.get('price'), 'at': q['at']}
-                       for q in book.records(deal['id'], 'quote') if q.get('status') == 'received']
+            history = [{'quote_id': q['quote_id'], 'factory': q['factory'], 'price': q.get('price'),
+                        'currency': q.get('currency'), 'document': q.get('document'), 'at': q['at']}
+                       for q in book.quote_history(deal['id'])]
             selected = book.selection(deal['id'])
             latest = book.version(deal['id'])
             return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'),
@@ -111,6 +181,7 @@ def configure_workspace(app, crm, engine, lock):
                              'requested_days': deal.get('salesRequestedProductionDays')},
                     'task': {'id': row[0], 'step': (step_of(row) or {}).get('id'), 'role': row[4]},
                     'quotes': quotes, 'quote_history': history, 'selection': selection, 'versions': versions,
+                    'discount_history': book.discount_history(deal['id']) if row[4] in ('yulia', 'manager', 'zhenya') else [],
                     'calculation_stale': bool(selected and latest and latest.get('quote_revision') != selected['id']),
                     'can_quote': row[4] == 'yulia', 'can_calculate': row[4] == 'manager' and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE'),
                     'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',
@@ -147,45 +218,63 @@ def configure_workspace(app, crm, engine, lock):
     @app.post('/api/sales/workspace/quotes')
     def quote(value: QuoteInput, request: Request, task_id: str, agent: str):
         try:
-            context(request, task_id, agent, True, ('yulia',))
+            _, _, deal = context(request, task_id, agent, True, ('yulia',))
+            facts = {}
+            content = b''
             if value.status == 'received':
-                book.read(value.name, raw(value.data))
+                content = raw(value.data)
+                facts = read_quote(value.name, content, deal)
             with lock:
                 login, row, deal = context(request, task_id, agent, True, ('yulia',))
-                identifier = str(value.quote_id or uuid4())
-                if not value.factory.strip():
+                factory = value.factory.strip() or facts.get('supplier')
+                if not factory:
                     raise ValueError('Укажите завод.')
-                if value.status == 'received' and (not value.terms.strip() or value.lead_days is None):
+                terms = {'prepaid':'Предоплата', 'postpaid':'Постоплата'}.get(value.payment_mode)
+                terms = ' · '.join(filter(None, (terms, value.terms.strip())))
+                if value.status == 'received' and (not terms or value.lead_days is None):
                     raise ValueError('Для полученного просчёта укажите срок изготовления и условия оплаты.')
-                if not value.quote_id and any(' '.join(q['factory'].casefold().split()) == ' '.join(value.factory.casefold().split()) for q in book.quotes(deal['id'])):
-                    raise HTTPException(409, 'У этого завода уже есть строка. Обновите её вместо добавления новой.')
+                existing = next((q for q in book.quotes(deal['id']) if factory_key(q['factory']) == factory_key(factory)), None)
+                if value.quote_id and existing and existing['quote_id'] != str(value.quote_id):
+                    raise HTTPException(409, 'Это название уже используется в другом предложении завода.')
+                identifier = str(value.quote_id or (existing or {}).get('quote_id') or uuid4())
                 old = book.quote(deal['id'], identifier)
-                if old and old['id'] != str(value.revision):
+                if value.quote_id and old and old['id'] != str(value.revision):
                     raise HTTPException(409, 'Просчёт уже изменён. Обновите страницу.')
                 if value.quote_id and not old:
                     raise HTTPException(404, 'Предложение не найдено')
-                document, price, currency, facts = None, None, None, {}
+                document, price, currency = None, None, None
                 if value.status == 'received':
-                    content = raw(value.data)
-                    read, price = book.verify('sales_factory_quotes', value.name, content, deal)
-                    from sales_book import quote_facts
-                    facts = quote_facts(read)
-                    if price is None:
-                        raise ValueError('Цена не распознана в просчёте. Загрузите файл с итоговой суммой.')
+                    price = facts['price']
                     from sales_book import number
                     number(price, 'Цена из просчёта', .01)
-                    words = read['text'].lower()
-                    currency = next((key for key, pattern in [('CNY', r'\bcny\b|юан'), ('USD', r'\busd\b|доллар|\$'), ('EUR', r'\beur\b|евро|€'), ('RUB', r'\brub\b|рубл'), ('KZT', r'\bkzt\b|тенге|₸')] if re.search(pattern, words)), None)
+                    currency = facts['currency'] or value.currency
+                    if not currency:
+                        raise ValueError('Выберите валюту: в файле она не указана однозначно.')
                     directory, public = paths()
                     docs = engine.save_files(deal['id'], task_id, 'sales_factory_quotes', [(value.name, content)], 'yulia', directory, public)
                     document = docs[-1]['id']
-                warnings = []
+                warnings = list(facts.get('warnings', []))
+                if facts.get('supplier') and factory_key(facts['supplier']) != factory_key(factory):
+                    warnings.append(f'В файле поставщик {facts["supplier"]}, вы ввели «{factory}».')
                 if facts.get('file_lead_days') and facts['file_lead_days'] != value.lead_days:
                     warnings.append(f"В файле срок {facts['file_lead_days']} дней, введено {value.lead_days} дней.")
                 if facts.get('file_terms') and ' '.join(facts['file_terms'].lower().split()) != ' '.join(value.terms.lower().split()):
                     warnings.append('Условия оплаты в файле отличаются от введённых: ' + facts['file_terms'])
-                record = book.add(deal['id'], 'quote', {'quote_id': identifier, 'factory': value.factory.strip(),
-                    'lead_days': value.lead_days, 'terms': value.terms.strip(), 'status': value.status,
+                requested = (step_of(row) or {}).get('discount_request') or {}
+                if price and requested.get('quote_id') == identifier and currency and requested.get('currency') == currency:
+                    from decimal import Decimal
+                    delta = (1 - Decimal(price) / Decimal(requested['price'])) * 100
+                    warnings.append(f'Изменение цены: {delta:.2f}% снижения при запросе {requested["percent"]}%.'
+                                    if delta >= 0 else f'Цена выросла на {-delta:.2f}%. Запрошена скидка {requested["percent"]}%.')
+                from business_calendar import add_bank_days
+                from engine import BUSINESS_TZ
+                from datetime import datetime
+                today = datetime.now(BUSINESS_TZ).date()
+                days = value.lead_days
+                calendar_days = (add_bank_days(today, days) - today).days if days and value.lead_kind == 'business' else days
+                record = book.add(deal['id'], 'quote', {'quote_id': identifier, 'factory': factory,
+                    'lead_days': days, 'lead_kind': value.lead_kind, 'calendar_days': calendar_days,
+                    'terms': terms, 'terms_details': value.terms.strip(), 'payment_mode': value.payment_mode, 'status': value.status,
                     'price': str(price) if price is not None else None, 'currency': currency, 'document': document,
                     'positions': facts.get('positions') or [], 'warnings': warnings,
                     'remind_on': (date.today() + timedelta(days=3)).isoformat()}, login)
@@ -220,19 +309,21 @@ def configure_workspace(app, crm, engine, lock):
                     raise ValueError('Слишком много данных в калькуляции.')
                 latest = book.version(deal['id'])
                 retry = next((v for v in book.records(deal['id'], 'calculation') if v.get('request_id') == str(value.request_id)), None)
-                if retry and retry.get('inputs') != value.rows:
+                if retry and (retry.get('inputs') != value.rows or retry.get('common') != value.common):
                     raise ValueError('Этот запрос уже сохранён с другими данными.')
                 if retry and latest['id'] != retry['id']:
                     return retry  # An old network retry must not overwrite a later calculation in CRM.
                 if not retry and (latest or {}).get('id') != (str(value.base_version) if value.base_version else None):
                     raise HTTPException(409, 'Расчёт уже обновлён. Откройте последнюю версию.')
                 directory, public = paths()
-                result = book.save_version(deal, value.rows, str(value.request_id), login, directory, public, task_id)
+                result = book.save_version(deal, value.rows, str(value.request_id), login, directory, public, task_id,
+                                           value.common)
                 approval = book.latest(deal['id'], 'margin_approval')
                 crm.update('opportunities', deal['id'], {'salesRevenue': result['revenue'], 'salesCost': result['cost'],
                     'salesMargin': result['margin'], 'salesNeedsMarginApproval': result['needs_approval'],
                     'salesMarginApproved': bool(approval and approval['version'] == result['id'])})
                 book.margin_revision({**deal, 'salesRevenue': result['revenue'], 'salesCost': result['cost'], 'salesMargin': result['margin']}, result)
+                book.close_price_recalculation(deal, result)
                 return result
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -242,7 +333,7 @@ def configure_workspace(app, crm, engine, lock):
         from sales_book import calculate
         context(request, task_id, agent, True, ('manager',))
         try:
-            return calculate(value.rows)
+            return calculate(value.rows, value.common)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
@@ -274,6 +365,7 @@ def configure_workspace(app, crm, engine, lock):
                 saved = engine.save_files(deal['id'], task_id, 'sales_offer', [(value.name, content)], 'manager', directory, public)
                 crm.update('opportunities', deal['id'], fields)
                 book.after({'id': 'П5/1'}, {'save': True}, {**deal, **fields}, task_id, saved)
+                book.close_price_recalculation(deal, version)
                 return {'ok': True}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None

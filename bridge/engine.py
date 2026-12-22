@@ -678,6 +678,10 @@ def step_of(row: tuple) -> dict | None:
             ]
         elif step_id == "П6/скидка" and role == "yulia":
             step["sales_workspace"] = True
+            options = step.get("options") or []
+            decline = next(option for option in PROCESS["branches"]["sales_discount"]["options"]
+                           if option.get("sales_discount_declined"))
+            step["options"] = [option for option in options if not option.get("sales_discount_declined")] + [decline]
         elif step_id == "1/6":
             fields = step.get("fields", [])
             if fields and not any(f["key"] == "invoiceNumber" for f in fields):
@@ -1527,6 +1531,11 @@ class Engine:
         # Что человек написал текстом в чате — под полями формы: форма уже показывала эти значения.
         draft = {k: v for k, v in self.store.draft(task_id).items() if not k.startswith('__')}
         fields = {**draft, **{k: v for k, v in (fields or {}).items() if str(v).strip() or k not in draft}}
+        discount = None
+        if opt.get("then") == "sales_discount":
+            from sales_book import book_of
+            discount = book_of(self).discount_request(deal_id, fields.get("discountBudget"), fields.get("discountPercent"))
+            reason = discount["summary"] + (f" Комментарий: {reason.strip()}" if reason and reason.strip() else "")
         closure = metrics.outcome(self, stage_key, opt.get("stage"), reason, fields)
         additional = report_inputs.clean(step, opt, fields)
         if additional.get("review") and not any(
@@ -1805,7 +1814,9 @@ class Engine:
             reason = f"{reason.rstrip('. ')}. {field_defs[key]['label']}: {fill('{' + key + '}', deal)}"
         if sales_book:
             sales_book.after(step, opt, deal, task_id, saved, files_dir, public_url)
-        res = self.apply_option(task_id, idx, reason, "\n\n".join(lines), closure=closure)
+        res = self.apply_option(task_id, idx, reason, "\n\n".join(lines), closure=closure, discount=discount)
+        if opt.get("sales_discount_declined"):
+            sales_book.discount_declined(deal, task_id, reason, step.get("discount_request") or {})
         metrics.record(self.store, deal_id, "response", task_id, step=step.get("id"),
                        branch=step.get("branch"), returned=bool(opt.get("back")),
                        single=not (files or reason or checks or values), signed=bool(opt.get("sign")),
@@ -2056,7 +2067,7 @@ class Engine:
             self.store.log(deal_id, "info", f"Задача «{task.get('title') or name}» снята — {why}")
 
     def apply_option(self, task_id: str, idx: int, reason: str | None = None, note_md: str = "", *,
-                     closure: dict | None = None) -> dict:
+                     closure: dict | None = None, discount: dict | None = None) -> dict:
         """Человек выбрал вариант ответа: флаги в сделку, задача ветки, итог в задачу, задача закрыта.
 
         Переход по волнам делает обычная синхронизация: она увидит закрытую задачу в CRM.
@@ -2100,6 +2111,9 @@ class Engine:
             waiting=any(json.loads(s or '{}').get('branch')==key for (s,) in self.store.db.execute('select spec from task where deal_id=? and done=0',(deal_id,)).fetchall())
             if waiting or cur_stage not in STAGES:continue
             created = {**BRANCHES[key], 'branch':key}
+            if key == 'sales_discount' and discount:
+                created['discount_request'] = discount
+                created['ask'] = f'{created["ask"]} {reason}'
             if key in ("claim","claim_delivery","claim_escalate"):
                 created["claim_origin"] = (step_of(row) or {}).get("claim_origin") or task_id
             if key == 'money_decide' and self.trucks.shares_truck(deal_id):

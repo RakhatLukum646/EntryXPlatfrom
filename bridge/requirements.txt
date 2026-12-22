@@ -9,3 +9,4 @@ python-docx==1.2.0
 python-multipart==0.0.34
 psycopg[binary]==3.3.3
 Jinja2==3.1.6
+pillow-heif==1.9.0

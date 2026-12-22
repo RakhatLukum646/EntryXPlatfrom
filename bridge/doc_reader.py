@@ -121,7 +121,46 @@ class Vision:
             raise RuntimeError(f"Google Vision: {res['error'].get('message')}")
         return res
 
-    def ocr(self, name: str, data: bytes) -> str:
+    @staticmethod
+    def _text(response, layout):
+        annotation = response.get("fullTextAnnotation") or {}
+        plain = annotation.get("text") or ""
+        if not layout:
+            return plain
+        lines = []
+        for page in annotation.get("pages") or []:
+            words = []
+            for block in page.get("blocks") or []:
+                for paragraph in block.get("paragraphs") or []:
+                    for word in paragraph.get("words") or []:
+                        corners = (word.get("boundingBox") or {}).get("vertices") or []
+                        if len(corners) != 4:
+                            continue
+                        x, y = [v.get("x", 0) for v in corners], [v.get("y", 0) for v in corners]
+                        token = "".join(symbol["text"] for symbol in word.get("symbols") or [])
+                        words.append(((min(y) + max(y)) / 2, min(x), max(x), max(y) - min(y), token))
+            if not words:
+                continue
+            from statistics import median
+            height = max(2, median(word[3] for word in words))
+            groups = []
+            for word in sorted(words):
+                if not groups or abs(word[0] - groups[-1][0][0]) > height * .65:
+                    groups.append([])
+                groups[-1].append(word)
+            for group in groups:
+                cells, previous = [], None
+                for _, left, right, _, token in sorted(group, key=lambda w: w[1]):
+                    if previous is None or left - previous > height * 1.2:
+                        cells.append(token)
+                    else:
+                        cells[-1] += " " + token
+                    previous = right
+                lines.append("| " + " | ".join(cells) + " |")
+            lines.append("")
+        return plain + "\n\n" + "\n".join(lines)
+
+    def ocr(self, name: str, data: bytes, *, layout=False) -> str:
         content = base64.b64encode(data).decode()
         feature = [{"type": "DOCUMENT_TEXT_DETECTION"}]
         hints = {"languageHints": ["ru", "kk", "en"]}
@@ -129,7 +168,7 @@ class Vision:
             if ext_of(name) in IMAGES:
                 res = self._post(http, "images:annotate",
                                  {"image": {"content": content}, "features": feature, "imageContext": hints})
-                return (res.get("fullTextAnnotation") or {}).get("text") or ""
+                return self._text(res, layout)
             pages, first, total = [], 1, None
             while first <= min(total or first, MAX_OCR_PAGES):
                 last = min(first + VISION_PAGES_PER_CALL - 1, total or first + VISION_PAGES_PER_CALL - 1, MAX_OCR_PAGES)
@@ -143,7 +182,7 @@ class Vision:
                 for n, page in zip(batch, res.get("responses") or []):
                     if page.get("error"):
                         raise RuntimeError(f"Google Vision, стр. {n}: {page['error'].get('message')}")
-                    pages.append(f"--- страница {n} ---\n" + ((page.get("fullTextAnnotation") or {}).get("text") or ""))
+                    pages.append(f"--- страница {n} ---\n" + self._text(page, layout))
                 first = last + 1
             if total > MAX_OCR_PAGES:
                 pages.append(f"--- распознаны первые {MAX_OCR_PAGES} страниц из {total} ---")

@@ -551,7 +551,7 @@ stages:
         - label: Попросить Юлию узнать скидку у завода
           keep: true
           reason: true
-          reason_label: Какую скидку запросить у завода
+          reason_label: Комментарий (необязательно)
           then: sales_discount
           normal_action: true
           reply: Юлия получила отдельную задачу запросить скидку. Переговоры продолжаются.
@@ -2720,6 +2720,13 @@ branches:
     options:
     - label: Новый просчёт передан Данилу
       group: 'Юлия обновила просчёт завода: Данилу нужно пересчитать цену'
+    - label: Завод не дал скидку
+      sales_discount_declined: true
+      reason: true
+      reason_label: Комментарий завода
+      normal_action: true
+      group: 'Юлия: завод не дал скидку. Продолжаем переговоры по текущему просчёту.'
+      reply: Завод не дал скидку. Данил увидит ответ в сделке.
 
   advance_remind: {role: manager, card: "1б", due_days: 1, opts: advance_remind, task: "Аванс не оплачен в срок. Напомнить заказчику об авансе (почта или WhatsApp) и внести его ответ."}
   advance_check:  {role: buh, card: "1б", due_days: 1, opts: advance_pay, head: "Шаг 1 · Запуск", title: "Проверить оплату аванса в выписке", ask: "{deal}: заказчик говорит, что оплатил аванс. Найдите оплату в выписке и загрузите платёжку.", docs: [customer_invoice], task: "Заказчик говорит, что оплатил аванс. Найти оплату в выписке и поставить отметку."}

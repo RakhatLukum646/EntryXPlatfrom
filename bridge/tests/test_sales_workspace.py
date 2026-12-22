@@ -1,5 +1,6 @@
 import base64
 import copy
+import io
 import json
 import sys
 import threading
@@ -77,12 +78,55 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.assertEqual(quote['price'], '14520000')
         self.assertEqual([p['quantity'] for p in quote['positions']], [120, 30])
         self.assertEqual([p['factory_price'] for p in quote['positions']], ['88000', '132000'])
-        self.assertEqual(len(quote['warnings']), 2)
+        self.assertEqual(len(quote['warnings']), 3)
+        self.assertTrue(any('в ТЗ сделки' in warning for warning in quote['warnings']))
+
+    def test_gladium_short_name_preserves_quote_history(self):
+        text = 'Коммерческое предложение.\nПоставщик: ООО «Гладиум-Сервис»\nИтого 80 000 тенге.'
+        data = base64.b64encode(text.encode()).decode()
+        preview = self.client.post(self.url('/quotes/preview'), json={'name': 'offer.txt', 'data': data})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertIn('гладиум', preview.json()['supplier_keys'])
+        first = self.quote('Гладиум', data=data)
+        second = self.quote('ООО «Гладиум-Сервис»', data=data)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(first.json()['quote_id'], second.json()['quote_id'])
+        self.assertFalse(any('поставщик' in warning for warning in first.json()['warnings']))
+        self.assertEqual(len(self.flow.book.quote_history('sale')), 2)
+        different = self.quote('Лидер', data=data)
+        self.assertTrue(any('поставщик' in warning for warning in different.json()['warnings']))
+
+    def test_manager_and_zhenya_see_factory_discount_in_sales_cards(self):
+        from types import SimpleNamespace
+        from appdata import card_of
+        from engine import step_of
+
+        self.ready()
+        p4 = self.flow.row('П4/1')
+        self.flow.finish('П4/1')
+        self.flow.finish('П5/1')
+        p6 = self.flow.row('П6/1')
+        self.flow.finish('П6/1')
+        p7 = self.flow.row('П7/1')
+        self.flow.finish('П7/1')
+        zhenya = self.flow.row('П7/3')
+        quote = self.flow.book.selection('sale')
+        self.flow.book.add('sale', 'quote', {**quote, 'price': '77600'})
+        views = SimpleNamespace(engine=self.flow.engine, crm=self.flow.crm, pto=None)
+        deal = self.flow.crm.get('opportunities', 'sale')
+        for row in (p4, p6, p7, zhenya):
+            card = card_of(views, step_of(row), deal, row)
+            self.assertIn('−3% (80 000 → 77 600 KZT)', [item['value'] for item in card['info']])
+        self.flow.book.add('sale', 'quote', {**quote, 'price': '1000', 'currency': 'RUB'})
+        card = card_of(views, step_of(zhenya), deal, zhenya)
+        self.assertIn('Валюта изменилась: KZT → RUB', [item['value'] for item in card['info']])
+        self.assertFalse(any(item['label'].startswith('Скидка завода') for item in card['info']))
 
     def test_new_selected_factory_price_creates_manager_recalculation_task(self):
         selected = self.ready()
         self.flow.finish('П4/1'); self.flow.finish('П5/1')
-        self.flow.finish('П6/1', option=3, reason='Запросить скидку')
+        self.flow.finish('П6/1', option=3, fields={'discountPercent':'5'})
         discount = self.flow.row('П6/скидка')
         legacy = json.loads(discount[7])
         legacy.pop('sales_workspace')
@@ -93,10 +137,126 @@ class SalesWorkspaceTests(unittest.TestCase):
             'lead_days': 30, 'terms': 'Без аванса', 'status': 'received', 'name': 'updated.txt',
             'data': base64.b64encode('Коммерческое предложение. Итого 78 000 тенге.'.encode()).decode()})
         self.assertEqual(update.status_code, 200, update.text)
-        self.assertIsNotNone(self.flow.row('П6/цена'))
+        recalculation = self.flow.row('П6/цена')
+        self.assertIsNotNone(recalculation)
         state = self.client.get(self.url('', 'П6/1', 'manager')).json()
         self.assertTrue(state['calculation_stale'])
         self.assertEqual(len([q for q in state['quote_history'] if q['quote_id'] == selected['quote_id']]), 2)
+
+        self.flow.book.poll(self.flow.crm.get('opportunities', 'sale'))
+        self.assertIsNotNone(self.flow.row('П6/цена'))
+        version = self.client.post(self.url('/calculations', 'П6/1', 'manager'), json={
+            'request_id': str(uuid4()), 'base_version': state['versions'][-1]['id'],
+            'rows': [self.row_input(factory_price=7800, delivery=5000)],
+        })
+        self.assertEqual(version.status_code, 200, version.text)
+        self.assertEqual(self.flow.crm.get('tasks', recalculation[0])['status'], 'DONE')
+        self.assertIsNone(self.flow.row('П6/цена'))
+        self.assertIsNotNone(self.flow.row('П6/1'))
+
+    def test_discount_can_be_declined_on_an_existing_task_without_new_quote(self):
+        self.ready()
+        self.flow.finish('П4/1')
+        self.flow.finish('П5/1')
+        selected = self.flow.book.selection('sale')
+        self.flow.finish('П6/1', option=3, fields={'discountPercent':'5'})
+        task = self.flow.row('П6/скидка')
+        legacy = json.loads(task[7])
+        legacy['options'] = legacy['options'][:1]
+        self.flow.store.db.execute('update task set spec=? where id=?', (json.dumps(legacy), task[0]))
+        with self.assertRaisesRegex(ValueError, 'Комментарий завода'):
+            self.flow.finish('П6/скидка', option=1)
+        result = self.flow.finish('П6/скидка', option=1, reason='Цена уже минимальная')
+        self.assertIn('Завод не дал скидку', result['reply'])
+        self.assertIsNone(self.flow.row('П6/скидка'))
+        self.assertIsNone(self.flow.row('П6/цена'))
+        self.assertEqual(self.flow.book.selection('sale')['id'], selected['id'])
+        self.assertEqual(self.flow.crm.get('opportunities', 'sale')['stage'], 'SALES_NEGOTIATE')
+        self.assertEqual(self.flow.book.latest('sale', 'discount_response')['status'], 'declined')
+        history = self.client.get(self.url('', 'П6/1', 'manager')).json()['discount_history']
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]['quote_id'], selected['quote_id'])
+        self.assertEqual(history[0]['percent'], '5')
+        self.assertEqual(history[0]['comment'], 'Цена уже минимальная')
+        self.assertTrue(history[0]['at'])
+
+    def test_excel_preview_reconciles_each_sheet_and_requires_currency(self):
+        from openpyxl import Workbook
+        wb = Workbook()
+        wb.remove(wb.active)
+        for index in range(5):
+            sheet = wb.create_sheet(str(index))
+            padding = [None] * index
+            sheet.append(['Технические двери','Помещение','Размер','Кол-во в шт',*padding,'Цена','Итого'])
+            sheet.append(['ДТ-1', f'Блок {index}', '900×2100', 2,*padding,500,1000])
+            sheet.append([None]* (5 + index) + [1000])
+        output = io.BytesIO()
+        wb.save(output)
+        upload = {'name':'quote.xlsx','data':base64.b64encode(output.getvalue()).decode()}
+        preview = self.client.post(self.url('/quotes/preview'), json=upload)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual((preview.json()['price'], preview.json()['quantity']), ('5000', 10))
+        self.assertIn('Блок 4', preview.json()['positions'][-1]['name'])
+        self.assertIsNone(preview.json()['currency'])
+        payload = {**upload,'factory':'Лидер','lead_days':5,'lead_kind':'business','payment_mode':'postpaid','status':'received'}
+        self.assertEqual(self.client.post(self.url('/quotes'), json=payload).status_code, 422)
+        first = self.client.post(self.url('/quotes'), json={**payload,'currency':'RUB'})
+        self.assertEqual(first.status_code, 200, first.text)
+        second = self.client.post(self.url('/quotes'), json={**payload,'factory':'ООО «Лидер»','currency':'RUB'})
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(first.json()['quote_id'], second.json()['quote_id'])
+        wb['4']['J3'] = 999
+        output = io.BytesIO()
+        wb.save(output)
+        broken = {**upload, 'data':base64.b64encode(output.getvalue()).decode()}
+        result = self.client.post(self.url('/quotes/preview'), json=broken)
+        self.assertEqual(result.status_code, 422, result.text)
+
+    def test_quote_reader_combines_tables_and_rejects_missing_page(self):
+        from sales_quote_reader import structured_quote
+        header = '| № | Наименование | Кол-во | Ед. | Цена | Сумма |\n'
+        first = header + '| 1 | ДТ-1 | 6 | шт | 8000 | 48000 |\n'
+        second = '| 2 EI60 | 2 | EI60 | 4 | шт | 9000 | 36000 | |\n'
+        total = '\nВсего к оплате: 84 000 руб.\nВсего наименований 2'
+        quote = structured_quote('quote.pdf', b'', first + '\n' + second + total)
+        self.assertEqual((quote['quantity'], quote['price'], quote['currency']), (10, '84000', 'RUB'))
+        with self.assertRaisesRegex(ValueError, '84000.*48000'):
+            structured_quote('quote.pdf', b'', first + total)
+
+    def test_heic_is_converted_before_sending_to_existing_ocr(self):
+        from PIL import Image
+        from pillow_heif import register_heif_opener
+        from sales_quote_reader import quote_ocr
+        register_heif_opener()
+        data = io.BytesIO()
+        Image.new('RGB', (64, 64)).save(data, format='HEIF')
+        with patch('doc_reader.Vision.ocr', return_value='Прочитано') as ocr:
+            from doc_reader import Vision
+            self.assertEqual(quote_ocr('photo.heic', data.getvalue(), Vision('test')), 'Прочитано')
+            args = ocr.call_args
+            self.assertEqual(args.args[0], 'quote.jpg')
+            self.assertTrue(args.args[1].startswith(b'\xff\xd8'))
+            self.assertTrue(args.kwargs['layout'])
+
+    def test_common_total_delivery_is_spread_once_and_manual_cost_is_preserved(self):
+        rows = [self.row_input(quantity=4), self.row_input(quantity=6, markup=30, manual=['markup'])]
+        result = calculate(rows, {'delivery_mode':'total','delivery':50000,'markup':20})
+        self.assertEqual([r['delivery_per_unit'] for r in result['rows']], ['5000.00','5000.00'])
+        self.assertEqual(result['rows'][1]['input']['markup'], 30)
+
+    def test_budget_proposes_discount_with_existing_delivery_and_markup(self):
+        self.ready()
+        self.flow.finish('П4/1')
+        self.flow.finish('П5/1')
+        version = self.flow.book.version('sale')
+        budget = str(int(float(version['contract'])) - 5000)
+        preview = self.client.post(self.url('/discount/preview','П6/1','manager'), json={'budget':budget})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        details = preview.json()
+        self.assertGreater(float(details['percent']), 0)
+        self.assertLess(float(details['target']), float(details['price']))
+        self.flow.finish('П6/1', fields={'discountBudget':budget,'discountPercent':details['percent']}, option=3)
+        self.assertEqual(json.loads(self.flow.row('П6/скидка')[7])['discount_request']['target'], details['target'])
 
     def test_quotes_read_only_for_manager_and_terms_are_hidden(self):
         self.quote(); self.flow.finish('П3/1')
@@ -141,7 +301,7 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.ready();self.flow.finish('П4/1');self.flow.finish('П5/1');self.flow.finish('П6/1')
         self.flow.finish('П7/1',option=1,reason='Торг')
         main=self.flow.row('П6/1')[0]
-        result=self.flow.finish('П6/1',option=3,reason='Нужна скидка 5%')
+        result=self.flow.finish('П6/1',option=3,fields={'discountPercent':'5'})
         self.assertTrue(result['kept'])
         self.assertEqual(self.flow.row('П6/1')[0],main)
         self.assertIsNotNone(self.flow.row('П6/скидка'))

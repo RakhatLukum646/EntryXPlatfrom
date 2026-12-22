@@ -50,9 +50,26 @@ def kzt(value):
     return (formatted[:-3] if formatted.endswith(',00') else formatted) + ' ₸'
 
 
-def calculate(rows):
+COMMON_COSTS = ('rate', 'markup', 'delivery_mode', 'delivery', 'installation', 'other', 'commission')
+
+
+def calculate(rows, common=None):
     if not 1 <= len(rows) <= 100:
         raise ValueError('В калькуляторе должно быть от 1 до 100 позиций.')
+    if common:
+        total_quantity = sum(number(row.get('quantity'), 'Количество', 1) for row in rows)
+        defaults = dict(common)
+        if defaults.get('delivery_mode') == 'total':
+            defaults['delivery'] = str(number(defaults.get('delivery', 0), 'Доставка') / total_quantity)
+            defaults['delivery_mode'] = 'unit'
+        effective = []
+        for row in rows:
+            manual = row.get('manual') or []
+            if not isinstance(manual, list) or any(field not in COMMON_COSTS for field in manual):
+                raise ValueError('Некорректные ручные настройки позиции.')
+            effective.append({**row, **{key: defaults[key] for key in COMMON_COSTS
+                                      if key in defaults and key not in manual}})
+        rows = effective
     out = []
     vat = number(os.getenv('SALES_VAT_PERCENT', '16'), 'НДС') / 100
     for row in rows:
@@ -240,6 +257,51 @@ class SalesBook:
     def quote(self, deal_id, identifier):
         return next((q for q in self.quotes(deal_id) if q['quote_id'] == identifier), None)
 
+    def quote_history(self, deal_id):
+        return [q for q in self.records(deal_id, 'quote') if q.get('status') == 'received']
+
+    def discount_summary(self, deal_id):
+        from engine import money
+
+        by_factory = {}
+        for quote in self.quote_history(deal_id):
+            by_factory.setdefault(quote['quote_id'], []).append(quote)
+        rows = []
+        for versions in by_factory.values():
+            if len(versions) < 2:
+                continue
+            previous, current = versions[-2:]
+            currency = current.get('currency')
+            if not currency or not previous.get('currency'):
+                continue
+            if previous['currency'] != currency:
+                rows.append({'label': f"Просчёт · {current['factory']}",
+                             'value': f"Валюта изменилась: {previous['currency']} → {currency}", 'link': False})
+                continue
+            if not previous.get('price') or not current.get('price') or D(previous['price']) <= 0:
+                continue
+            base, price = D(previous['price']), D(current['price'])
+            percent = (price / base - 1) * 100
+            label = 'Скидка завода' if percent < 0 else 'Цена завода'
+            change = f'{percent:+.2f}'.rstrip('0').rstrip('.').replace('-', '−').replace('.', ',') if percent else '0'
+            value = f"{change}% ({money(base)} → {money(price)} {currency})"
+            rows.append({'label': f"{label} · {current['factory']}",
+                         'value': value, 'link': False})
+        return rows
+
+    def discount_history(self, deal_id):
+        result = []
+        for event in self.records(deal_id, 'discount_response'):
+            if event.get('status') != 'declined':
+                continue
+            if not event.get('quote_id'):
+                row = self.store.task_row(event['task_id'])
+                request = (json.loads(row[7]).get('discount_request') or {}) if row and row[7] else {}
+                event.update(quote_id=request.get('quote_id'), percent=request.get('percent'))
+            if event.get('quote_id'):
+                result.append({key: event.get(key) for key in ('quote_id', 'percent', 'comment', 'at')})
+        return result
+
     def selection(self, deal_id):
         selected = self.latest(deal_id, 'selection')
         return self.quote(deal_id, selected['quote_id']) if selected else None
@@ -258,10 +320,16 @@ class SalesBook:
             if version.get('delivery_warning'):
                 rows.append({'label': 'Доставка', 'value': '0 ₸ — маржа завышена', 'link': False})
         if quote:
+            lead = str(quote['lead_days'])
+            if quote.get('lead_kind') == 'business':
+                lead = f"{lead} рабочих ≈ {quote['calendar_days']} календарных"
             rows += [{'label': 'Завод', 'value': quote['factory'], 'link': False},
-                     {'label': 'Срок завода, дней', 'value': str(quote['lead_days']), 'link': False}]
+                     {'label': 'Срок завода, дней', 'value': lead, 'link': False}]
             if role in ('yulia', 'zhenya', 'madina'):
                 rows.append({'label': 'Условия оплаты завода', 'value': quote['terms'], 'link': False})
+            if role in ('manager', 'yulia', 'zhenya'):
+                rows.extend({'label': 'Просчёт завода', 'value': warning, 'link': False}
+                            for warning in quote.get('warnings') or [])
         if role == 'samal':
             deal = self.crm.get('opportunities', deal_id) or {}
             amount = deal.get('customerContractSum') or (version or {}).get('contract')
@@ -304,11 +372,15 @@ class SalesBook:
 
     def price_revision(self, deal, old, current):
         """A changed selected factory quote reaches the manager without waiting for a poll."""
-        if current.get('status') != 'received' or old.get('price') == current.get('price'):
+        if current.get('status') != 'received' or (old.get('price'), old.get('currency')) == (current.get('price'), current.get('currency')):
             return
         from engine import STAGES
-        before = kzt(old['price']) if old.get('price') else 'не указана'
-        after = kzt(current['price']) if current.get('price') else 'не указана'
+        def display(quote):
+            if not quote.get('price'):
+                return 'не указана'
+            currency = quote.get('currency')
+            return kzt(quote['price']) if currency == 'KZT' else f"{money(D(quote['price']))} {currency or ''}".strip()
+        before, after = display(old), display(current)
         self.store.log(deal['id'], 'answer', f"{current['factory']}: новая цена {before} → {after}. Калькуляция устарела.")
         if any((self.store.task_row(t)[1] == deal['id'] and
                 json.loads(self.store.task_row(t)[7] or '{}').get('id') == 'П6/цена')
@@ -322,6 +394,60 @@ class SalesBook:
                 'options': [{'label': 'Расчёт обновлён'}]}
         self.engine.create_tasks(deal, STAGES[deal['stage']], self.store.deal(deal['id'])[1], [step])
 
+    def discount_request(self, deal_id, budget=None, percent=None, *, suggest=False):
+        quote, version = self.selection(deal_id), self.version(deal_id)
+        if not quote or not quote.get('price') or not version or version['quote_revision'] != quote['id']:
+            raise ValueError('Сначала сохраните актуальный расчёт с выбранным заводом.')
+        budget = number(budget, 'Бюджет заказчика', D('.01')) if budget not in (None, '') else None
+        price = number(quote['price'], 'Цена завода', D('.01'))
+        required = None
+        if budget is not None:
+            def total_at(discount):
+                factor = 1 - discount / 100
+                rows = [{**row, 'factory_price':str(max(D('.01'), number(row['factory_price']) * factor))}
+                        for row in version['inputs']]
+                return D(calculate(rows, version.get('common'))['contract'])
+            if budget >= D(version['contract']):
+                required = D(0)
+            elif total_at(D('99.99')) <= budget:
+                low, high = 0, 9999
+                while low < high:
+                    middle = (low + high) // 2
+                    if total_at(D(middle) / 100) <= budget:
+                        high = middle
+                    else:
+                        low = middle + 1
+                required = D(high) / 100
+            elif suggest:
+                raise ValueError('При текущих расходах бюджет недостижим даже с максимальной скидкой.')
+        if suggest and percent in (None, '') and required is None:
+            raise ValueError('Укажите бюджет заказчика.')
+        chosen = number(percent, 'Скидка от завода', D('.01')) if percent not in (None, '') else required
+        if chosen is None or (not suggest and chosen <= 0) or chosen >= 100:
+            raise ValueError('Укажите скидку от завода больше 0 и меньше 100%.')
+        target = money(price * (1 - chosen / 100))
+        currency = quote.get('currency')
+        def format_price(value):
+            return kzt(value) if currency in (None, 'KZT') else f'{money(D(str(value)))} {currency}'
+        summary = f'{quote["factory"]}: текущая цена {format_price(price)}, запросить {chosen.normalize():f}%, цель {format_price(target)}.'
+        if budget is not None:
+            summary += f' Бюджет заказчика {kzt(budget)}.'
+        return {'quote_id': quote['quote_id'], 'price': str(price), 'currency': currency,
+                'percent': str(chosen), 'target': target, 'budget': str(budget) if budget else None,
+                'summary': summary}
+
+    def discount_declined(self, deal, task_id, comment, request):
+        from engine import STAGES
+        self.add(deal['id'], 'discount_response', {
+            'status': 'declined', 'task_id': task_id, 'comment': comment,
+            'quote_id': request.get('quote_id'), 'percent': request.get('percent'),
+        })
+        title = 'Завод не дал скидку'
+        step = {'id': 'П6/отказ-завода/' + task_id, 'card': 'П6/отказ-завода', 'role': 'manager',
+                'blocking': False, 'title': title, 'task': title, 'head': 'Продажи · скидка завода',
+                'ask': f'{title}. Комментарий Юлии: {comment}', 'options': [{'label': 'Ознакомился'}]}
+        self.engine.create_tasks(deal, STAGES['SALES_NEGOTIATE'], self.store.deal(deal['id'])[1], [step])
+
     def close_revision_notices(self, deal_id, signed_at):
         if not signed_at:
             return
@@ -333,8 +459,30 @@ class SalesBook:
             self.store.mark_done(tid)
             self.store.log(deal_id, "info", "Уведомление об изменении договора закрыто после подписания")
 
+    def close_price_recalculation(self, deal, version=None):
+        if deal.get('stage') != 'SALES_NEGOTIATE':
+            return
+        deal_id = deal['id']
+        tasks = self.store.db.execute(
+            "SELECT id,at FROM task WHERE deal_id=? AND card='П6/цена' AND done=0 AND blocking=0",
+            (deal_id,)).fetchall()
+        if not tasks:
+            return
+        quote = self.selection(deal_id)
+        version = version or self.version(deal_id)
+        if not quote or not version or version.get('quote_revision') != quote['id']:
+            return
+        saved_at = datetime.fromisoformat(version['at'])
+        for task_id, opened_at in tasks:
+            if saved_at < datetime.fromisoformat(opened_at):
+                continue
+            self.crm.update('tasks', task_id, {'status': 'DONE'})
+            self.store.mark_done(task_id)
+            self.store.log(deal_id, 'info', f"Пересчёт после новой цены завода завершён. Сохранена калькуляция v{version['number']}.")
+
     def poll(self, deal):
         from engine import STAGES, BUSINESS_TZ
+        self.close_price_recalculation(deal)
         today = datetime.now(BUSINESS_TZ).date().isoformat()
         contract=self.latest(deal['id'],'contract_register')
         if contract and contract.get('state')=='signed' and deal.get('stage') in STAGES:
@@ -383,15 +531,15 @@ class SalesBook:
             self.engine.create_tasks(deal, STAGES[deal['stage']], self.store.deal(deal['id'])[1], [step])
             self.add(deal['id'], 'quote_reminder', {'quote_revision': quote['id']})
 
-    def save_version(self, deal, rows, request_id, actor, files_dir, public_url, task_id):
+    def save_version(self, deal, rows, request_id, actor, files_dir, public_url, task_id, common=None):
         if old := next((v for v in self.records(deal['id'], 'calculation') if v.get('request_id') == request_id), None):
-            if old.get('inputs') != rows:
+            if old.get('inputs') != rows or old.get('common') != common:
                 raise ValueError('Этот запрос уже сохранён с другими данными. Обновите страницу.')
             return old
         quote = self.selection(deal['id'])
         if not quote or quote['status'] != 'received':
             raise ValueError('Сначала выберите полученный просчёт завода.')
-        result = calculate(rows)
+        result = calculate(rows, common)
         count = len(self.records(deal['id'], 'calculation')) + 1
         # A real Excel artifact is generated from the same server calculation; no second manual input.
         from openpyxl import Workbook
@@ -405,7 +553,7 @@ class SalesBook:
             sheet.append(['Внимание', 'Доставка не учтена — маржа завышена'])
         output = io.BytesIO(); workbook.save(output)
         docs = self.engine.save_files(deal['id'], task_id, 'sales_calc', [(f'Калькуляция v{count}.xlsx', output.getvalue())], 'manager', files_dir, public_url)
-        return self.add(deal['id'], 'calculation', {**result, 'number': count, 'inputs': rows, 'quote_id': quote['quote_id'],
+        return self.add(deal['id'], 'calculation', {**result, 'number': count, 'inputs': rows, 'common': common, 'quote_id': quote['quote_id'],
                         'quote_revision': quote['id'], 'request_id': request_id, 'document': docs[-1]['id']}, actor)
 
     def prepare(self, step, option, deal, values, files, task_id, checks, files_dir=None):
@@ -440,9 +588,11 @@ class SalesBook:
             if (values.get('salesSignMethod') == 'Внешняя ЭДО') != (values.get('salesOriginals') == 'Подписано через ЭДО'):
                 raise ValueError('Для ЭДО выберите «Подписано через ЭДО»; для бумажного договора укажите состояние оригиналов.')
             values['salesPaperOriginals'] = values.get('salesSignMethod') == 'Бумажное подписание' and values.get('salesOriginals') != 'Оригиналы сданы юристу'
-        if key == 'П6/скидка':
+        if key == 'П6/скидка' and not option.get('sales_discount_declined'):
             since = self.store.db.execute('SELECT at FROM task WHERE id=?', (task_id,)).fetchone()[0]
-            if not any(q['status'] == 'received' and q['at'] >= since for q in self.quotes(deal_id)):
+            requested = step.get('discount_request') or {}
+            if not any(q['status'] == 'received' and q['at'] >= since and
+                       (not requested or requested['quote_id'] == q['quote_id']) for q in self.quotes(deal_id)):
                 raise ValueError('Обновите просчёт завода в рабочем столе перед передачей менеджеру.')
         if key == 'П6/цена':
             quote, version = self.selection(deal_id), self.version(deal_id)
@@ -457,7 +607,7 @@ class SalesBook:
             approved = self.latest(deal_id, 'margin_approval')
             if key != 'П4/1' and version['needs_approval'] and (not approved or approved['version'] != version['id']):
                 raise ValueError('Текущую версию калькуляции должен согласовать Женя.')
-            values.update(factory=quote['factory'], salesFactoryLeadDays=str(quote['lead_days']), salesFactoryTerms=quote['terms'],
+            values.update(factory=quote['factory'], salesFactoryLeadDays=str(quote.get('calendar_days') or quote['lead_days']), salesFactoryTerms=quote['terms'],
                           salesRevenue=version['revenue'], salesCost=version['cost'], salesMargin=version['margin'],
                           salesNeedsMarginApproval=version['needs_approval'], salesMarginApproved=bool(approved and approved['version'] == version['id']))
             if key == 'П6/1':
