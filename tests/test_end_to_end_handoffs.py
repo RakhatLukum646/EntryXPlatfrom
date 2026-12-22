@@ -145,6 +145,8 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
                 files = [("storage.mp4", b"video", "storage_video")]
             if screen == "П7/5":
                 values['salesContractRegistry'] = '1'
+            if screen == "П7/6":
+                values.update(salesChiefIsContact="Нет", siteChiefName="Иван", siteChiefPhone="+77000000000")
             if step.get("positions") == "fact":  # «по факту» = сколько в накладной
                 values = {**values, **{f"fact:{i}": r["qty"] for i, r in enumerate(reviewer.positions(row[1]))}}
             if step.get("document_review"):
