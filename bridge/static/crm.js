@@ -485,7 +485,7 @@ function documents(d) {
     if (list)
       html += `<details ${s.key === d.stage ? "open" : ""}><summary class="line">${esc(s.label)}</summary>${list}</details>`;
   }
-  return `<section class="box"><div class="spread"><h2>Документы <span class="badge">${n} из ${m}</span></h2>${btn("addDoc", "＋ Добавить")}</div>${html}${d.docs
+  return `<section class="box"><div class="spread"><h2>Документы <span class="badge">${n} из ${m}</span></h2>${btn("addDoc", "＋ Добавить")}</div><div id="discussion-docs"></div>${StepExtras.slot(d.id)}${html}${d.docs
     .filter((f) => !used.has(f.id))
     .map((f) => `<p class="line">${doclink(f)} · ${esc(date(f.at))}</p>`)
     .join("")}</section>`;
@@ -531,6 +531,7 @@ function task(t, i) {
           `<label class="drop">${esc(db.types[k] || k)} · Перетащите или выберите файл<input type="file" data-kind="${esc(k)}"></label>`,
       )
       .join("");
+    if (t.files.length) html += StepExtras.slot(deal.id,t.id);
     html += t.checks
       .map(
         (c) =>
@@ -707,7 +708,7 @@ function detail(d) {
  <div class="body"><section class="strip ${slow(d) ? "late" : ""}"><div><label>Этап</label><b>${esc(s.label)}</b> ${i >= 0 ? "· " + (i + 1) + " из " + ss.length : ""}</div><div><label>Сейчас на ком</label>${avatar(d.person)} ${esc(d.person || "—")} · ${esc(d.action)}</div><div class="${slow(d) ? "danger" : ""}"><label>Срок</label>${d.due ? "до " + esc(date(d.due)) : "—"} ${delay(d.late) || (s.days && d.start ? "· день " + (1 + Math.max(0, days(today(), d.start))) + " из " + s.days : "")}</div><div><label>Дальше</label>${esc(next)}</div>${btn("stages", "Все этапы ▾")}</section>
  <div id="stages" hidden><div class="tags box">${ss.map((v, j) => `<span class="${j < i ? "past" : j === i ? "primary" : ""} ${conditional(v.key) ? "conditional" : ""}">${esc(v.label)}${conditional(v.key) ? " · если нужно" : ""}</span>`).join("")}</div></div>
  ${slow(d) ? `<div class="alert"><h2>Сделка тормозит ${delay(d.late)}</h2><p>${esc(d.held || d.action)}</p><div class="row">${btn("remind", "Напомнить @" + d.person)}${btn("history", "Написать в ленту")}</div></div>` : ""}
- <div class="grid"><div>${fields(d)}${documents(d)}${checklist(d)}</div><aside>${participants(d)}${timeline(d)}</aside></div></div>`;
+ <div class="grid"><div>${fields(d)}${documents(d)}<section class="box"><h2>Обсуждения</h2><div id="discussion-list"></div></section>${checklist(d)}</div><aside>${participants(d)}${timeline(d)}</aside></div></div>`;
   compare(d);
 }
 const serviceMode = location.pathname === "/service/crm";
@@ -960,6 +961,10 @@ function draw() {
   else if (deal) detail(deal);
   else board();
   layout.render();
+  if (deal && !serviceMode) {
+    StepExtras.refresh(deal.id);
+    window.Discussions?.crm(deal.id);
+  }
   if (deal && crmStorage.getItem("crmFeed") === deal.id) {
     crmStorage.removeItem("crmFeed");
     focusFeed();

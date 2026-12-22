@@ -17,6 +17,7 @@ class Connection:
     agent: str = ''
     visible: bool = False
     updated: float = 0
+    login: str = ''
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def send(self, message):
@@ -54,10 +55,12 @@ class RealtimeHub:
         if future is not None and not future.done() and connection.visible:
             future.set_result(True)
 
-    async def broadcast(self, payloads, installation=None):
+    async def broadcast(self, payloads, installation=None, login=None):
         waiters = []
         try:
             for connection in list(self.clients.values()):
+                if login and connection.login != login:
+                    continue
                 if not connection.visible or not connection.installation or time.monotonic() - connection.updated > 65:
                     continue
                 if installation is not None and installation != connection.installation:
@@ -102,5 +105,5 @@ class RealtimeHub:
 
     def offer(self, job):
         import json
-        acked = self._call(self.broadcast({job['agent']: json.loads(job['payload'])}, installation=job['device_id']))
+        acked = self._call(self.broadcast({job['agent']: json.loads(job['payload'])}, installation=job['device_id'], login=job.get('login')))
         return (job['device_id'], job['agent']) in acked

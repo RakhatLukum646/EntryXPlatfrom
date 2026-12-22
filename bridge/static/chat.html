@@ -157,6 +157,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <script src="/logistics.js?v=2"></script>
 <script src="/sales-intake.js?v=2"></script>
 <script src="/bot.js?v=3"></script>
+<script src="/discussions.js"></script><script src="/step-extras.js"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -362,7 +363,7 @@ function markRead() {
   if (JSON.stringify(m) !== was) saveMarks(m);
 }
 function tabbarHTML() {
-  const nt = S.me ? S.me.tasks.length : 0, nb = (S.me ? S.me.projects.reduce((n, p) => n + unreadG(p), 0) : 0) + unreadA();
+  const nt = S.me ? S.me.tasks.length : 0, nb = (S.me ? S.me.projects.reduce((n, p) => n + unreadG(p), 0) : 0) + unreadA() + Discussions.count() + (S.inbox?.extra_notices || []).filter(n=>!n.read).length;
   return `<nav class="tabbar" aria-label="Разделы"><button class="tab${S.scr === "today" ? " on" : ""}" data-go="today">${ic("today", 24, 1.8)}<span>Сегодня</span>${nt ? `<span class="badge" aria-label="Ждут действия: ${nt}">${nt}</span>` : ""}</button><button class="tab${S.scr === "notif" ? " on" : ""}" data-go="notif">${ic("bell", 24, 1.8)}<span>Уведомления</span>${nb ? `<span class="badge" aria-label="Непрочитано: ${nb}">${nb}</span>` : ""}</button></nav>`;
 }
 function todayHTML() {
@@ -423,8 +424,19 @@ function notifHTML() {
   };
   const byNews = list => [...list].sort((x, y) => lastAt(y) - lastAt(x));
   const live = byNews(projects.filter(p => !p.closed)), arch = byNews(projects.filter(p => p.closed));
-  let h = `<div class="body"><h1 class="big-t">Уведомления</h1>
+  let h = `<div class="body"><h1 class="big-t">Уведомления</h1>${Discussions.tabs()}`;
+  if (Discussions.tab === 1) return h + Discussions.list() + '</div>' + tabbarHTML();
+  if (Discussions.tab === 0) {
+  h += `
   <button class="as-row" data-go="achat"><span class="as-ic">${ic("spark", 22, 2)}</span><span class="pr-t"><b>Ассистент</b><span>${esc(prev || "Спросите про любой проект")}</span></span>${badge(unreadA())}</button>`;
+  const extras = S.inbox?.extra_notices || [];
+  const unreadExtras=extras.filter(n=>!n.read);
+  if(unreadExtras.length) {
+    fetch("/api/step-extra-read",{method:"POST",headers:{"X-Entryx":"extras","Content-Type":"application/json"},
+      body:JSON.stringify(unreadExtras.map(n=>n.id))}).then(r=>{if(r.ok)unreadExtras.forEach(n=>n.read=true);}).catch(()=>{});
+  }
+  if(extras.length) h += '<div class="cap">Дополнительные файлы</div>'+extras.map(n=>
+    `<a class="td-item" href="#deal=${encodeURIComponent(n.deal)}"><span class="td-t">${esc(n.text)} · ${esc(listTime(n.at, now))}</span></a>`).join('');
   const advances = S.inbox?.advance_notices || [];
   if (advances.length) {
     h += '<div class="cap">Заявки на аванс</div><div class="td-list">' + advances.map(n =>
@@ -432,7 +444,9 @@ function notifHTML() {
     ).join("") + '</div>';
   }
   const due = dueHTML(now);
-  h += due + (due && live.length ? '<div class="cap">Проекты</div>' : "") + live.map(grow).join("");
+  h += due + Discussions.list();
+  }
+  h += '<div class="cap">Лента ЖК</div>' + live.map(grow).join("");
   if (arch.length) h += `<div class="cap">Архив · ${arch.length}</div>` + arch.map(grow).join("");
   if (!projects.length) h += `<div class="td-list"><div class="td-empty"><b>${me ? "Проектов пока нет" : "Загружаю проекты…"}</b>${me ? "<span>Группа появится, когда по проекту будет ваша задача.</span>" : ""}</div></div>`;
   return h + `<div style="height:12px"></div></div>${tabbarHTML()}`;
@@ -447,10 +461,11 @@ function groupHTML() {
     : g.held ? `сделка стоит — ${g.held}`
     : lower1(p.stage) + (cur ? ` — ${cur.person}: ${lower1(cur.title)}` : "");
   let out = "", prev = null;
-  for (const e of p.feed) {
+  for (const e of [...p.feed,...Discussions.events(p)].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))) {
     const at = new Date(e.at).getTime();
     if (prev === null || ddiff(at, prev) !== 0) out += `<div class="dpill">${esc(relDay(at, now))}</div>`;
     prev = at;
+    if (e.dx) {out += Discussions.card(e); continue;}
     out += `<div class="g-row"><span class="g-av bot">${ic("spark", 15, 2.2)}</span><div class="g-card${e.prob ? " prob" : ""}"><span class="g-lab">Entryx AI · ${e.prob ? "проблема" : "статус"}</span><b>${esc(e.title)}</b>${e.text ? `<span class="g-tx">${linked(e.text)}</span>` : ""}${e.files.length ? `<div class="g-files">${e.files.map(docLink).join("")}</div>` : ""}${e.next ? `<span class="g-nx">${ic("pin", 13)}<span><b>Дальше</b> · ${esc(e.next)}</span></span>` : ""}</div></div>`;
   }
   return `${head}<button class="gpin" data-pid="${p.id}" title="Открыть задачи и ход сделки">${ic("pin", 16)}<span class="t"><b>Сейчас:</b> ${esc(pin)}</span><span class="n">${p.phase + 1} из ${me.phases.length}</span></button>
@@ -765,6 +780,7 @@ function v5HTML(t) {
         fieldVal(t, t.fields.find(f => f.key === 'techDoors')) === 'Квартирные');
       h += `<div class="doc-list"><button class="btn up" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${upText(s.label + (required ? ' (обязательно)' : ' (необязательно)'), f ? f.name : "")}</button></div>`;
     }
+    if ((up && up.slots.length) || t.attach?.length) h += StepExtras.slot(t.deal_id || S.pid,t.id);
     // Договор и спецификация в одной карточке про разные двери (квартирные / технические) — сказать до отправки.
     const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
     if (dc && ds && dc !== ds) h += `<span class="hint bad">В договоре ${esc(dc.toLowerCase())} двери, а в спецификации ${esc(ds.toLowerCase())}. Проверьте, те ли это документы.</span>`;
@@ -775,6 +791,7 @@ function v5HTML(t) {
       ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
       : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait || (o.i === 0 && reviewBlocked && !t.sales_workspace) ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
     else if (t.docs.length && t.open) h += `<div class="btns"><a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a></div>`;
+    if (up && !up.slots.length && !t.attach?.length) h += StepExtras.slot(t.deal_id || S.pid,t.id);
     if (up && !up.slots.length) h += '<span class="hint">или перетащите файл в чат</span>';
   }
   if (wait) h += `<span class="hint">«${esc(wait)}» — отправляю…</span>`;
@@ -788,7 +805,7 @@ function logHTML(a, moved) {
   let h = `<div class="m task is-done"><div class="tk-top"><span class="pill done">${ic("check", 12, 3)}${a.kept ? "Записано" : "Сделано"} · ${esc(relDay(at, now).toLowerCase())}, ${hm(at)}</span><span class="tk-meta">${esc(a.head)}</span></div><p class="tk-ask">${esc(a.ask || a.title)}</p></div>`;
   const mine = a.files.length ? `<div class="bub doc-bub">${a.files.map(docLink).join("")}</div>`
     : `<div class="bub">${esc(a.label)}${a.reason ? "\n" + esc(a.reason) : ""}</div>`;
-  h += `<div class="m me">${mine}</div>`;
+  h += `<div class="m me">${mine}</div>` + StepExtras.slot(S.pid,a.task_id);
   let bot = a.reply ? `<p>${esc(a.reply)}</p>` : "";
   if (a.request) bot += requestSentHTML(a.request);
   if (a.signers && a.signers.length) bot += sgHTML(a.signers);
@@ -960,6 +977,7 @@ function taskHTML(t) {
   const pj = projectOf(t.deal_id), docs = ((pj && pj.uploads) || []).filter(x => x.task_id === t.id);
   if (docs.length) h += `<div class="doc-list">${docs.map(docLink).join("")}</div>`;
   if (!d && needsDoc(t)) h += `<div class="btns"><button class="btn up" data-upload="${t.id}" data-deal="${t.deal_id}"${S.sending[t.id] ? " disabled" : ""}>${ic("up", 18)}${S.sending[t.id] ? "Сохраняю…" : docs.length ? "Добавить ещё" : "Загрузить документ"}</button></div>`;
+  if (needsDoc(t)) h += StepExtras.slot(t.deal_id || S.pid,t.id);
   if (!d) {
     const wait = S.picked[t.id];
     h += `<div class="btns">${t.options.map(o => `<button class="btn${o.pri ? " pri" : ""}" data-opt="${t.id}" data-q="${esc(o.cmd)}" data-l="${esc(o.label)}"${wait ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}</div>`;
@@ -1091,7 +1109,9 @@ function pchatHTML() {
   // Закреплённая плашка со списком шагов заменена одной кнопкой (правка Юсупа): по нажатию — к текущему шагу в чате.
   // Ход сделки целиком остаётся за кнопкой в шапке.
   const progOpen = !!S.prog;
-  const turn = p && !p.closed ? `<button class="turn turn-one" data-prog="1">${ic("pin", 15)}<span><b>Текущий шаг</b></span></button>${progOpen ? progHTML(p) : ""}` : p && progOpen ? progHTML(p) : "";
+  const currentTasks = tasksOf(S.pid);
+  const currentTask = currentTasks.find(t=>t.id===S.draft['active:'+S.pid]) || currentTasks.find(t=>t.holds) || currentTasks[0];
+  const turn = p && !p.closed ? `<div class="dx-pin"><button class="turn turn-one" data-prog="1">${ic("pin", 15)}<span><b>Текущий шаг</b></span></button>${Discussions.pin(currentTask,p)}</div>${currentTasks.length>1?`<select class="dx-step" aria-label="Шаг для обсуждения"><option disabled>Выберите шаг</option>${currentTasks.map(t=>`<option value="${esc(t.id)}" ${t.id===currentTask.id?'selected':''}>${esc(t.title)}</option>`).join('')}</select>`:''}${progOpen ? progHTML(p) : ""}` : p && progOpen ? progHTML(p) : "";
   const open = tasksOf(S.pid), ids = new Set(open.map(t => t.id));
   let chat = "";
   if (p) {
@@ -1151,6 +1171,7 @@ function renderPhone() {
   const inner = S.scr === "notif" ? notifHTML() : S.scr === "grp" ? groupHTML() : S.scr === "pchat" ? pchatHTML() : S.scr === "achat" ? achatHTML() : todayHTML();
   document.body.classList.toggle('today-view',S.scr==='today');
   host.innerHTML = inner;
+  for(const id of new Set([...host.querySelectorAll('[data-xdeal]')].map(el=>el.dataset.xdeal))) StepExtras.refresh(id);
   const nb = host.querySelector(".body"), sc = S.scroll[key], isChat = S.scr === "pchat" || S.scr === "achat" || S.scr === "grp";
   // Вглубь (в сделку) экран выезжает справа, назад к списку — слева.
   if (S.key && !same && !calm()) S.go = {key, cls: isChat || S.scr === "notif" ? "go-in" : "go-back", at: performance.now()};
@@ -1210,6 +1231,7 @@ async function loadInbox() {
     const d = await r.json();
     if (agent !== S.agent) return; // пока грузили, переключили роль
     const changed = JSON.stringify(d.items) !== JSON.stringify(S.inbox?.items)
+      || JSON.stringify(d.extra_notices) !== JSON.stringify(S.inbox?.extra_notices)
       || JSON.stringify(d.advance_notices) !== JSON.stringify(S.inbox?.advance_notices);
     S.inbox = d;
     if (changed && S.scr === "notif") renderPhone();
@@ -1570,6 +1592,18 @@ $("screen").addEventListener("touchend", e => {
   if (dx > 80 && dy < dx / 2 && fast) { if(S.scr==="today") location.hash="home"; else back(); }
 }, {passive: true});
 
+document.addEventListener('change', e=>{
+  if(!e.target.matches('.dx-step'))return;
+  S.draft['active:'+S.pid]=e.target.value;
+  S.focus=e.target.value;
+  S.focusLit=false;
+  renderPhone();
+});
+Discussions.init(()=>{if(S.me)renderPhone();}, room=>{
+  S.draft['active:'+room.deal]=room.task;
+  S.focus=room.task;
+  go('pchat',room.deal);
+});
 (async function boot() {
   try {
     const response=await fetch('/api/agents');

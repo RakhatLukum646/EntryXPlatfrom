@@ -27,6 +27,10 @@ def can_see_deal(engine, deal_id):
     login, accounts = identity.get(), getattr(engine,'accounts',None)
     if login is None or accounts is None:
         return True
+    return account_can_see_deal(engine, accounts, deal_id, login)
+
+
+def account_can_see_deal(engine, accounts, deal_id, login):
     if not accounts.visible_deal(deal_id, login):
         return False
     stage, _, _ = engine.store.deal(deal_id)

@@ -604,6 +604,7 @@ def inbox_page() -> FileResponse:
 def inbox_api(request: Request, agent: str = "manager") -> dict:
     check_agent(request, agent)
     data = inbox(crm, engine, agent)
+    data['extra_notices'] = extra_notices(request.state.user)
     data['advance_notices'] = advance_store.notices(request.state.user, agent)
     return data
 
@@ -1373,6 +1374,11 @@ def status(request: Request):
 views = ChatViews(crm, engine, kick(sync_once), lambda agent: hot_count(crm, engine, agent))
 assistant = Bot(crm, engine, views)
 pto = views.pto = Pto(engine, Client.from_env(), FILES_DIR, PUBLIC_URL)
+from extra_files import configure_extras
+extra_notices = configure_extras(app, engine, auth, FILES_DIR)
+from discussions import configure_discussions
+configure_discussions(app, engine, crm, auth, DB_PATH, FILES_DIR, push_service, PROCESS["roles"])
+
 from crm_ui import configure_crm
 configure_crm(app,engine,crm,auth,lock,pto)
 reader = doc_reader.Reader(engine.store, doc_reader.Client.from_env(), FILES_DIR, doc_reader.Vision.from_env())

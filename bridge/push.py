@@ -130,6 +130,7 @@ def configure_push(app, crm, engine, db_path: Path, auth=None):
                         break
                     if not isinstance(message.get('visible'), bool):
                         raise ValueError('Invalid visibility')
+                    connection.login = login
                     hub.state(connection, installation, agent, message['visible'])
                     await connection.send({'type': 'state', 'agent': agent})
                 elif message.get('type') == 'ack':

@@ -317,6 +317,7 @@ const layout = (() => {
     const base = "deal.2.1.0.1",
       panel = block(base),
       list = get(panel, "1.0");
+    panel.append(old.querySelector("#discussion-docs"),old.querySelector("[data-xdeal]"));
     put(panel, "0.0", "Документы");
     put(panel, "0.1.0", old.querySelector(".badge").textContent);
     bind(get(panel, "0.1.1"), old.querySelector("button"), "Добавить");
@@ -509,7 +510,7 @@ const layout = (() => {
     paint(side, "deal.2.1.1");
     left.children[0].replaceWith(properties(left.children[0]));
     left.children[1].replaceWith(documentsPanel(left.children[1]));
-    checklistPanel(left.children[2]);
+    checklistPanel(left.children[3]);
     [...side.children].forEach(sidebar);
     area.append(grid);
     return [top, area];

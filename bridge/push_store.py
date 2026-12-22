@@ -96,6 +96,25 @@ class PushStore:
                 db.execute('INSERT INTO push_job(device_id,event_key,agent,payload,available_at) VALUES(?,?,?,?,?)',
                            (device['id'], key, device['agent'], json.dumps(payload), now))
 
+    def queue_discussion(self, notice, login):
+        from datetime import datetime
+        created = datetime.fromisoformat(notice['at']).timestamp()
+        key = hashlib.sha256(f"discussion:{notice['seq']}:{notice['uid']}".encode()).hexdigest()
+        now = time.time()
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            devices = db.execute("SELECT id,agent FROM push_device WHERE login=? AND subscribed_at<=?",
+                                 (login, created)).fetchall()
+            for device in devices:
+                if not db.execute('INSERT OR IGNORE INTO push_seen VALUES(?,?,?)',
+                                  (device['id'], key, now)).rowcount:
+                    continue
+                payload = {'agent':device['agent'], 'kind':'discussion', 'deal_id':notice['deal'],
+                           'notification_id':key, 'recipient':notice['uid'], 'title':'EntryX · Обсуждения',
+                           'body':'Есть обновления в обсуждении сделки'}
+                db.execute('INSERT INTO push_job(device_id,event_key,agent,payload,available_at) VALUES(?,?,?,?,?)',
+                           (device['id'], key, device['agent'], json.dumps(payload), now))
+
     def remove(self, device_id: str, token: str):
         with self.db() as db:
             db.execute('DELETE FROM push_device WHERE id=? AND token=?', (device_id, token))

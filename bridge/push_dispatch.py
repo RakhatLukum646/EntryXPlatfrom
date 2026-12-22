@@ -20,6 +20,8 @@ class PushService:
         self.wake_event = threading.Event()
         self.thread = None
         self.advances = None
+        self.flush_discussions = None
+        self.discussion_allowed = lambda login, payload: False
         self.advance_eligible = lambda login, agent: False
 
     def wake(self):
@@ -28,6 +30,8 @@ class PushService:
     def tick(self):
         if self.sender is None and self.realtime is None:
             return
+        if self.flush_discussions:
+            self.flush_discussions()
         if self.advances is not None and self.sender is not None:
             while not self.stop_event.is_set():
                 notices = self.advances.pending_notices()
@@ -52,6 +56,9 @@ class PushService:
             if job is None:
                 break
             payload = json.loads(job['payload'])
+            if payload['kind'] == 'discussion' and not self.discussion_allowed(job['login'], payload):
+                self.store.delivered(job)
+                continue
             if payload['kind'] == 'advance' and not self.advance_eligible(job['login'], job['agent']):
                 self.store.delivered(job)
                 continue

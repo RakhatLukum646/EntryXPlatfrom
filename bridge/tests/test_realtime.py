@@ -27,6 +27,12 @@ class RealtimeTests(unittest.IsolatedAsyncioTestCase):
         hub.state(connection, device, agent, visible)
         return connection
 
+    async def test_personal_notification_requires_same_login_even_on_same_device(self):
+        self.connect('phone').login = 'alice'
+        self.connect('phone').login = 'bob'
+        await self.hub.broadcast({'manager': self.payload}, installation='phone', login='alice')
+        self.assertEqual(len(self.messages), 1)
+
     async def test_visible_browser_ack_suppresses_only_its_own_device(self):
         self.connect('phone')
         self.connect('desktop', visible=False)
