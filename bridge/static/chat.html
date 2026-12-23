@@ -9,7 +9,7 @@
 <!-- Шрифт как в макете: Inter (в app.css он только назван — без загрузки iPhone показывал системный). -->
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="/app.css?v=bot-3">
+<link rel="stylesheet" href="/app.css?v=notif-4">
 <style>
   /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px — экран «режется», нужен зум-аут. */
   .cin input, .askbar input, .rsn, .fld-r input { font-size: 16px; }
@@ -164,7 +164,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <script src="/logistics.js?v=2"></script>
 <script src="/sales-intake.js?v=3"></script>
 <script src="/bot.js?v=3"></script>
-<script src="/discussions.js?v=3"></script><script src="/step-extras.js"></script>
+<script src="/discussions.js?v=4"></script><script src="/step-extras.js"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -434,7 +434,7 @@ function notifHTML() {
   };
   const byNews = list => [...list].sort((x, y) => lastAt(y) - lastAt(x));
   const live = byNews(projects.filter(p => !p.closed)), arch = byNews(projects.filter(p => p.closed));
-  let h = `<div class="body"><h1 class="big-t">Уведомления</h1>${Discussions.tabs()}`;
+  let h = `<div class="body notifications"><div class="notif-head"><h1 class="big-t">Уведомления</h1>${Discussions.tabs()}</div>`;
   if (Discussions.tab === 1) return h + Discussions.list() + '</div>' + tabbarHTML();
   if (Discussions.tab === 0) {
   h += `
@@ -1186,7 +1186,7 @@ const LIVE = ".body .m, .body .task > *, .body .doc-list > *";
 const liveKey = el => `${(el.closest("[id]") || {}).id || ""}|${el.tagName}|${el.className}|${el.textContent.slice(0, 80)}`;
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 function renderPhone() {
-  const host = $("screen"), old = host.querySelector(".body"), key = S.scr + ":" + (S.pid || "");
+  const host = $("screen"), old = host.querySelector(".body"), key = S.scr + ":" + (S.scr === "notif" ? Discussions.tab : S.pid || "");
   const same = key === S.key, seen = same ? new Set(Array.from(host.querySelectorAll(LIVE), liveKey)) : null;
   if (old && S.key && !S.followSend) S.scroll[S.key] = {top: old.scrollTop, bottom: old.scrollHeight - old.scrollTop - old.clientHeight < 80};
   S.followSend = false;

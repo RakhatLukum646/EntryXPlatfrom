@@ -38,7 +38,7 @@ window.Discussions = (() => {
   .dx-row>span:nth-child(2),.dx-person div,.dx-context div,#dx-room .dx-head b,#dx-room [data-dx=step] span,.dx-menu button span{flex:1;overflow-wrap:anywhere;min-width:0}
   .dx-row span:last-child{text-align:right;flex:none}
   .dx-row small,#dx-room small,.dx-file small{display:block;font-weight:400;font-size:13px;color:#5f6368;margin-top:3px}
-  .dx-row i,.dx-tabs i,.dx-event i{display:inline-block;background:#6d3fd1;color:white;border-radius:20px;font:600 12px system-ui;padding:2px 6px;margin:3px 0 0 4px}
+  .dx-row i,.dx-notice i,.dx-tabs i,.dx-event i{display:inline-block;background:#6d3fd1;color:white;border-radius:20px;font:600 12px system-ui;padding:2px 6px;margin:3px 0 0 4px}
   .dx-mark,.dx-avatar{flex:none;display:grid;place-items:center;width:38px;height:38px;color:white;border-radius:50%;font-size:15px;font-weight:600}
   .dx-mark{color:#6d3fd1;background:#f1ebfe}.dx-done .dx-mark{background:#e8f6ec;color:#15803d}
   .dx-event{display:grid;gap:7px;background:#f1ebfe;color:#3c4043;padding:15px;border-radius:16px;margin:8px 12px;overflow-wrap:anywhere;line-height:1.45;font-size:14px}
@@ -104,8 +104,17 @@ window.Discussions = (() => {
   const link = f => `<a class="dx-file" href="${base}/files/${encodeURIComponent(f.file||f.id)}">${icon.doc}<span>${esc(f.filename)}<small>${esc(f.filename.split('.').pop().toUpperCase())} · ${f.bytes>=1048576?(f.bytes/1048576).toLocaleString('ru',{maximumFractionDigits:1})+' МБ':Math.ceil(f.bytes/1024)+' КБ'} · v${esc(f.version)}</small></span></a>`;
   const stamp=at=>new Date(at).toDateString()===new Date().toDateString()?time(at):day(at);
   const row = d => `<button type="button" class="dx-row ${d.resolved?'dx-done':''}" data-room="${d.id}"><span class="dx-mark">${d.resolved?icon.check:icon.chat}</span><span>${esc(d.project)}<small>Шаг «${esc(d.title)}»</small></span><span><small>${stamp(d.updated)}</small>${d.unread?`<i>${d.unread}</i>`:''}</span></button>`;
+  // Use the same columns as the project feed. CRM keeps its own compact rows.
+  function notificationRow(d){
+    return `<button type="button" class="gr-row dx-notice ${d.resolved?'dx-done':''}" data-room="${esc(d.id)}">
+      <span class="sq dx-mark">${d.resolved?icon.check:icon.chat}</span>
+      <span class="gr-t">
+        <span class="gr-1"><b>${esc(d.project)}</b><span>${stamp(d.updated)}</span></span>
+        <span class="gr-3"><span>Шаг «${esc(d.title)}»</span>${d.unread?`<i>${esc(d.unread)}</i>`:''}</span>
+      </span></button>`;
+  }
   function list(){
-    const group=(title,items)=>items.length?`<div class="cap">${title} · ${items.length}</div>`+items.map(row).join(''):'';
+    const group=(title,items)=>items.length?`<div class="cap">${title} · ${items.length}</div>`+items.map(notificationRow).join(''):'';
     if(tab===1)return rooms.length?group('Открытые',rooms.filter(d=>!d.resolved))+group('Решённые',rooms.filter(d=>d.resolved)):'<div class="cap">Обсуждений пока нет</div>';
     return group('Обсуждения',rooms.filter(d=>!d.resolved||d.unread));
   }
