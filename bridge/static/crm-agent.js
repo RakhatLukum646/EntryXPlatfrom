@@ -49,6 +49,7 @@
 .task{display:flex;align-items:center;gap:12px;padding:13px 16px;border-radius:14px;background:var(--card);margin-bottom:8px;cursor:pointer}
 .task:hover{background:#EDEDE9}
 .dot{width:8px;height:8px;border-radius:4px;flex-shrink:0}
+.project-mark{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
 .task .tx{flex:1}.task .tx s{text-decoration:none;display:block;font-size:12.5px;color:var(--mut)}.task .tx b{font-size:15px}
 .sec{font-size:12.5px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;margin:4px 0 8px}
 .proj{display:flex;align-items:center;gap:12px;padding:9px 6px;border-radius:12px;cursor:pointer}
@@ -191,19 +192,19 @@ button{border:0;background:none;padding:0}
     const projects=(mobile?.projects||[]).filter(p=>!p.closed||tasks.some(t=>t.deal_id===p.id));
     return {tasks,projects};
   }
-  const lag=id=>serviceMode?svc.rows.find(r=>r.id===id)?.late:db?.items?.find(r=>r.id===id)?.late;
+  const projectColor=value=>/^#[0-9a-f]{6}$/i.test(value)?value:'var(--ink)';
   function dashboard(){
     const {tasks,projects}=data();
-    const hot=t=>Boolean(t.hot||t.holds||lag(t.deal_id)>0);
+    const hot=t=>Boolean(t.hot);
     const href=t=>t.errand?'/app?agent='+encodeURIComponent(agent)+'#today':(serviceMode?'/service#':'#deal/')+encodeURIComponent(t.deal_id);
     const list=tasks.sort((a,b)=>Number(hot(b))-Number(hot(a))).map(t=>{
-      const color=hot(t)?'red':/сегодня|сроч/i.test(t.due)?'or':'blue';
-      return `<a class="task" href="${href(t)}"><span class="dot" style="${t.draft&&!hot(t)?'border:1px solid var(--faint)':'background:var(--'+color+')'}"></span><div class="tx"><s>${esc(t.deal)} · ${hot(t)?'тормозит':esc(t.due||'в работе')}</s><b>${esc(t.title)}</b></div>›</a>`;
+      const color=hot(t)?'#D92D20':'var(--blue)';
+      return `<a class="task" href="${href(t)}"><span class="dot" style="${t.draft&&!hot(t)?'border:1px solid var(--faint)':'background:'+color}"></span><div class="tx"><s>${t.color?`<i class="project-mark" style="background:${projectColor(t.color)}"></i>`:''}${esc(t.deal)} · ${esc(t.due||(hot(t)?'Просрочено':'в работе'))}</s><b>${esc(t.title)}</b></div>›</a>`;
     }).join('');
     const right=projects.map(p=>{
-      const late=lag(p.id)>0||tasks.some(t=>t.deal_id===p.id&&hot(t)), count=unread(p);
-      const style=late?'style="background:var(--red)"':'';
-      return `<a class="proj" href="${href({deal_id:p.id})}"><i ${style}>${esc(p.letter||p.name[0])}</i><div class="tx"><b>${esc(p.name)}</b><s>${esc(p.feed?.at(-1)?.title||p.events?.at(-1)?.text||p.turn||p.stage)}</s></div>${count?`<span class="cnt" ${style}>${count}</span>`:''}</a>`;
+      const count=unread(p);
+      const style=`style="background:${projectColor(p.color)}"`;
+      return `<a class="proj" href="${href({deal_id:p.id})}"><i ${style}>${esc(p.letter||p.name[0])}</i><div class="tx"><b>${esc(p.name)}</b><s>${esc(p.feed?.at(-1)?.title||p.events?.at(-1)?.text||p.turn||p.stage)}</s></div>${count?`<span class="cnt">${count}</span>`:''}</a>`;
     }).join('');
     return `<div class="today"><div><div class="thead"><div><s>${new Date().toLocaleDateString('ru',{weekday:'long',day:'numeric',month:'long'})} · ${counted(tasks.length,'дело','дела','дел')}</s><h2>Сегодня</h2></div>${!serviceMode&&db?.create?btn('new','＋ Сделка','btn p'):''}</div>${list||esc(notice||'На сегодня всё')}</div><div><div class="sec">${serviceMode?'Мои заявки':'Мои проекты'}</div>${right||esc(notice||'Нет активных проектов')}</div></div>`;
   }
