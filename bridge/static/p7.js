@@ -42,7 +42,6 @@ window.p7Render=render;
 async function review(x,decision,refer,annex){
  if(!x.isConnected)return;
  const {id,agent,step}=x.dataset,box=x.closest('[data-activity],[data-task]')||x.parentElement;
- const btn=box.querySelector('[data-ans][data-i="0"],[data-action="answer"][data-key="0"]');
  const fields={},inputs={};
  for(let k of ['salesContractRegistry','paymentDays','ourCompany']){
   let input=box.querySelector('[data-field="'+k+'"],[data-k="fld:'+id+':'+k+'"]');
@@ -54,7 +53,6 @@ async function review(x,decision,refer,annex){
  let token=JSON.stringify([id,fields,...files.map(([k,f])=>[k,refs.get(f)||refs.set(f,++seq).get(f)])]);
  const draw=d=>{
   render(x,d);
-  if(btn)btn.disabled=!!d.blocked.length;
   for(let [k,i] of Object.entries(inputs)){
    let value=d.facts[k==='salesContractRegistry'?'customerContractNumber':k];
    if(value&&!i.value){i.value=value;if(chat)S.draft[i.dataset.k]=value}
@@ -62,7 +60,6 @@ async function review(x,decision,refer,annex){
   }
  };
  if(!decision&&refer===undefined&&cache.has(token))return draw(cache.get(token));
- if(btn)btn.disabled=true;
  x.textContent='Проверка ИИ…';x._token=token;
  try{
   const body={agent,task_id:id,fields,decision,refer,annex:annex?await (chat?readB64(annex):fileData(annex,'p7_annex')):undefined,files:await Promise.all(files.map(async([kind,f])=>({...await (chat?readB64(f):fileData(f,kind)),kind})))};

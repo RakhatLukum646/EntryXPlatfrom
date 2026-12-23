@@ -60,6 +60,8 @@ def object_key(value):
 def normalize_phone(value):
     """8701… и +7701… — один номер; храним как +7XXXXXXXXXX."""
     digits = re.sub(r"\D", "", value)
+    if len(digits) == 10:
+        return "+7" + digits
     if len(digits) != 11 or digits[0] not in "78":
         raise ValueError("Телефон контакта: укажите номер полностью, например +7 701 123 45 67")
     return "+7" + digits[1:]
@@ -214,21 +216,21 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
             extracted = intake["fields"]
             if body.tzAnswer == "no":
                 source, extracted = None, {}
-            prefill = {key: extracted[key] for key in ("doorType", "objectAddress", "doorsCount")
+            prefill = {key: extracted[key] for key in ("doorType", "objectAddress", "doorsCount", "customerCompany")
                        if key in extracted and not getattr(body, key)}
             effective = NewSale.model_validate({**body.model_dump(), **prefill})
         else:
             effective = body
         extra = first_card_fields(effective, PROCESS)
-        if body.customerCompany.strip():
-            extra['customerCompany'] = ' '.join(body.customerCompany.split())
+        if effective.customerCompany.strip():
+            extra['customerCompany'] = ' '.join(effective.customerCompany.split())
         with lock:
             if hasattr(crm, 'refresh'):
                 crm.refresh('opportunities')
             if not body.confirmedDuplicate and (found := duplicates(name)):
                 first = found[0]
                 raise HTTPException(409, f"Похоже, сделка «{first['name']}» уже есть ({first['stage']}, {first['manager']}).")
-            if not body.customerCompany.strip():
+            if not effective.customerCompany.strip():
                 raise HTTPException(422, "Укажите заказчика")
             owner = request.state.user
             if request.state.agents is None:
@@ -242,7 +244,8 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
             if accounts and not any(p["login"] == owner and p["active"] and not p["archived"]
                                     and "manager" in p["roles"] for p in accounts.list()):
                 raise HTTPException(422, "Выберите активного менеджера, которому можно назначить новую сделку")
-            if source:
+            customer_tz = source and intake.get("documentKind") != "contract"
+            if customer_tz:
                 extra["salesTzSource"] = "От заказчика"
             deal = crm.create("opportunities", {"name": name, "stage": body.startStage, **extra})
             if accounts:
@@ -253,7 +256,8 @@ def configure_sales(app, crm, engine, lock, files_dir=None):
                 folder = files_dir / deal["id"]
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / (doc_id + "_source." + filename[-5:].lower().split(".")[-1])).write_bytes(data)
-                engine.store.add_doc(doc_id, deal["id"], "", SOURCE_KIND, filename, len(data), "manager")
+                engine.store.add_doc(doc_id, deal["id"], "", SOURCE_KIND if customer_tz else "other",
+                                     filename, len(data), "manager")
                 from sales_book import book_of
                 book_of(engine).add(deal["id"], "intake", intake["fields"])
                 if body.tzAnswer == "yes" and intake.get("question"):

@@ -312,6 +312,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "crews": crew_options(shown, views.crm.list("opportunities")) if step.get("crew_history") else [],
         "open": step.get("open") or ("Открыть" if any(o.get("sign") for o in opts) else ""),
         "opts": [{"i": i, "label": o["label"], "upload": bool(o.get("upload")), "save": bool(o.get("save")),
+                  "need": o.get("need") or [],
                   # Несколько документов одной кнопкой: у каждого своя кнопка выбора файла в карточке.
                   # `slot: true` — один документ тоже своей кнопкой выбора («Счёт на аванс» рядом с ответом завода).
                   "slots": [{"kind": k, "label": DOC_TYPES.get(k, k), "multiple": bool(o.get("multi_files"))} for k in upload_kinds(o)]
@@ -358,7 +359,8 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
             continue
         out.append({
             "task_id": a["task_id"], "at": a["at"], "title": title,
-            "head": step.get("head") or (f"Шаг {step['card']}" if step.get("card") else ""),
+            "head": re.sub(r"^Продажи · П[1-7]$", "Продажи", step.get("head") or "")
+                    or (f"Шаг {step['card']}" if step.get("card") else ""),
             "ask": fill(step.get("ask") or "", {
                 **views.engine.trucks.view(deal, step),
                 **({"managerName": task_person(views.engine, a["task_id"], a["role"])}

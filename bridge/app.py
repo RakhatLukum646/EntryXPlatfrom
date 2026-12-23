@@ -636,6 +636,11 @@ def chat_page(request: Request):
 
 
 
+@app.get("/form-validation.js", include_in_schema=False)
+def form_validation_js() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("static") / "form-validation.js", media_type="text/javascript")
+
+
 @app.get("/file-viewer.js", include_in_schema=False)
 def file_viewer_js() -> FileResponse:
     return FileResponse(Path(__file__).with_name("static") / "file-viewer.js", media_type="text/javascript",
@@ -1393,7 +1398,7 @@ async def pto_api(request: Request) -> dict:
 
 
 @app.get("/files/{doc_id}", include_in_schema=False)
-def file_api(doc_id: str, request: Request) -> FileResponse:
+def file_api(doc_id: str, request: Request, preview: str = ""):
     doc = engine.store.doc(doc_id)
     if doc and not can_see_deal(engine,doc['deal_id']):
         raise HTTPException(404,'Файл не найден')
@@ -1406,6 +1411,37 @@ def file_api(doc_id: str, request: Request) -> FileResponse:
         if not installation_switch.ENABLED:
             raise HTTPException(404, 'Файл не найден')
         installation_access(request, engine, doc['deal_id'])
+    if preview == 'excel':
+        from io import BytesIO
+        from openpyxl import load_workbook
+        import doc_formats
+
+        if doc_formats.ext_of(doc['name']) not in ('xlsx', 'xls', 'xlsm', 'ods', 'csv'):
+            raise HTTPException(415, "Предпросмотр доступен для таблиц")
+        try:
+            if path.stat().st_size > MAX_FILE:
+                raise ValueError("Файл слишком большой для предпросмотра")
+            data = path.read_bytes()
+            doc_formats.inspect(doc['name'], data)
+            _, data = doc_formats.readable_copy(doc['name'], data)
+            workbook = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
+            try:
+                sheets = []
+                limited = len(workbook.worksheets) > 10
+                for sheet in workbook.worksheets[:10]:
+                    rows = [[str(cell)[:500] if cell is not None else "" for cell in row]
+                            for row in sheet.iter_rows(max_row=min(sheet.max_row or 151, 151),
+                                                       max_col=min(sheet.max_column or 25, 25), values_only=True)]
+                    limited |= any(any(row[24:]) for row in rows) or any(any(row) for row in rows[150:])
+                    limited |= (sheet.max_row or 0) > 150 or (sheet.max_column or 0) > 24
+                    sheets.append({"name": sheet.title, "rows": [row[:24] for row in rows[:150]]})
+            finally:
+                workbook.close()
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, (doc_formats.Unreadable, ValueError)) else "Таблица не открылась"
+            raise HTTPException(422, detail) from exc
+        return JSONResponse({"sheets": sheets, "limited": limited}, headers={"Cache-Control": "private, no-store"})
+    if doc['kind'].startswith('install_'):
         return FileResponse(path, filename=doc["name"], media_type="application/octet-stream",
                             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
     if doc['kind'] == 'pto_result' and path.suffix.lower() == '.xlsx':

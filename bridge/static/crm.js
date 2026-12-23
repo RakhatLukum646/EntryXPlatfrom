@@ -1034,6 +1034,16 @@ async function fileData(file, kind) {
 async function answer(t, box, j) {
   const o = t.options[j],
     files = [];
+  EntryxValidation.clear(box);
+  const reasonInput = box.querySelector("textarea");
+  const issues = [];
+  if (o.reason && !reasonInput?.value.trim()) issues.push([reasonInput, "Укажите причину."]);
+  for (const el of box.querySelectorAll("[data-field]")) {
+    const field = t.inputs.find(item => item.key === el.dataset.field);
+    if (!el.value.trim() && (el.hasAttribute("data-inline") && t.compare && j === 0 ||
+        o.save && field?.required && !field.value)) issues.push([el, "Заполните это поле."]);
+  }
+  if (EntryxValidation.show(issues)) return;
   for (const el of box.querySelectorAll("[data-kind]"))
     if (el.files[0] && o.files.includes(el.dataset.kind))
       files.push(await fileData(el.files[0], el.dataset.kind));

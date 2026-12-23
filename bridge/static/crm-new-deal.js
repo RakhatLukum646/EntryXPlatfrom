@@ -20,7 +20,7 @@ window.crmNewDeal = (() => {
 <div class="nd-handle"></div>
 <div class="nd-head"><h2 id="nd-title">Новая сделка</h2><button type="button" class="nd-close">Закрыть</button></div>
 <fieldset><legend>Начать с этапа</legend>
-<label><input type="radio" name="startStage" value="SALES_NEW" checked><span>П1 · Новая сделка</span></label>
+<label><input type="radio" name="startStage" value="SALES_NEW" checked><span>Новая сделка</span></label>
 <label><input type="radio" name="startStage" value="DOGOVOR"><span>Договор с заказчиком</span></label>
 </fieldset>
 <small id="nd-contract-hint" class="nd-hint" hidden>Подписанный договор и спецификацию можно загрузить в первой задаче.</small>
@@ -38,7 +38,7 @@ window.crmNewDeal = (() => {
 <fieldset><legend>Откуда пришёл</legend>${choices("channel", channels)}</fieldset>
 <div id="nd-warning" class="nd-warning" hidden></div>
 <div id="nd-error" class="nd-error" role="alert" hidden></div>
-<button type="submit" class="nd-submit" disabled>Создать сделку</button>
+<button type="submit" class="nd-submit">Создать сделку</button>
 <small class="nd-hint">Обязательно: ЖК и заказчик. Остальное можно позже.</small>
 </form>`;
     document.body.append(dlg);
@@ -62,7 +62,7 @@ window.crmNewDeal = (() => {
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
     dlg.querySelector(".nd-upload").onclick = () => source.click();
     source.onchange = () => { const files = Array.from(source.files); source.value = ""; read(files); };
-    form.oninput = refresh;
+    form.oninput = () => { EntryxValidation.clear(form); refresh(); };
     dlg.querySelector("#nd-actions").addEventListener("click", (e) => {
       const { tz, check, up } = e.target.dataset;
       if (tz === "yes") tzAnswer = "yes";
@@ -84,7 +84,6 @@ window.crmNewDeal = (() => {
   }
 
   const data = () => Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
-  const ready = (d) => d.name && d.customerCompany;
   const set = (id, value) => (dlg.querySelector(id).textContent = value);
 
   const waiting = () => !!(spec?.question && !tzAnswer) || !!(spec?.needsConfirm && !checked);
@@ -126,7 +125,7 @@ window.crmNewDeal = (() => {
     questions.innerHTML = startsWithContract ? "" : actions();
     questions.hidden = !questions.innerHTML;
     const button = dlg.querySelector(".nd-submit");
-    button.disabled = !ready(d) || sending || (!startsWithContract && (reading || waiting()));
+    button.setAttribute("aria-busy", String(sending));
     button.textContent = sending ? "Создаю…" : dups.length ? "Всё равно создать новую" : "Создать сделку";
     if (spec && file) {
       const facts = spec.fields;
@@ -193,7 +192,14 @@ window.crmNewDeal = (() => {
   async function create() {
     const d = data();
     const useSource = d.startStage !== "DOGOVOR";
-    if (sending || (useSource && (reading || waiting())) || !ready(d)) return;
+    if (sending) return;
+    EntryxValidation.clear(form);
+    const issues = EntryxValidation.inputs(form);
+    if (useSource && (reading || waiting())) issues.push([
+      dlg.querySelector(reading ? ".nd-upload" : "#nd-actions"),
+      reading ? "Дождитесь распознавания файла." : "Ответьте на вопрос о документе или подтвердите сводку.",
+    ]);
+    if (EntryxValidation.show(issues)) return;
     if (dups.length) d.confirmedDuplicate = true; // кнопка уже называется «Всё равно создать»
     if (useSource && tzAnswer) d.tzAnswer = tzAnswer;
     if (useSource && checked) d.summaryChecked = checked;

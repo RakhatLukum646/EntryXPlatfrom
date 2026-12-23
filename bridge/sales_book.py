@@ -590,6 +590,10 @@ class SalesBook:
                                                 for k in ('salesContactName', 'salesContactPhone')) if part)
             if contact:
                 values['salesContact'] = contact
+        if key == 'П2/1' and option.get('save') and values.get('salesRequestedProductionDate'):
+            from engine import BUSINESS_TZ
+            due = datetime.fromisoformat(values['salesRequestedProductionDate']).date()
+            values['salesRequestedProductionDays'] = str((due - datetime.now(BUSINESS_TZ).date()).days)
         if key == 'П3/1':
             received = [q for q in self.quotes(deal_id) if q['status'] == 'received']
             alternatives = {' '.join(q['factory'].casefold().split()) for q in received}

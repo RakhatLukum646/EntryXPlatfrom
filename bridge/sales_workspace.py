@@ -4,7 +4,7 @@ import json
 import os
 import re
 import io
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from core_context import can_see_task
-from engine import PROCESS, step_of, door_kind
+from engine import BUSINESS_TZ, PROCESS, STAGES, step_of, door_kind
 from sales_book import book_of
 from sales_quote_reader import factory_key, factory_names, metadata, quote_ocr, structured_quote
 
@@ -24,6 +24,7 @@ class QuoteInput(BaseModel):
     revision: UUID | None = None
     factory: str = Field(min_length=1, max_length=200)
     lead_days: int | None = Field(default=None, ge=1, le=3650)
+    lead_date: date | None = None
     lead_kind: str = Field(default='calendar', pattern='^(calendar|business)$')
     currency: str | None = Field(default=None, pattern='^(KZT|RUB|USD|EUR|CNY)$')
     payment_mode: str = Field(default='custom', pattern='^(prepaid|postpaid|custom)$')
@@ -178,6 +179,11 @@ def configure_workspace(app, crm, engine, lock):
         with lock:
             _, row, deal = context(request, task_id, agent)
             quotes = book.quotes(deal['id'])
+            for quote in quotes:
+                days = quote.get('calendar_days', quote.get('lead_days'))
+                if not quote.get('lead_date') and isinstance(days, int) and quote.get('at'):
+                    start = datetime.fromisoformat(quote['at']).astimezone(BUSINESS_TZ).date()
+                    quote['lead_date'] = (start + timedelta(days=days)).isoformat()
             if row[4] not in ('yulia', 'zhenya', 'madina'):
                 quotes = [{k: v for k, v in q.items() if k != 'terms'} for q in quotes]
             selection = book.latest(deal['id'], 'selection')
@@ -190,8 +196,10 @@ def configure_workspace(app, crm, engine, lock):
             return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'),
                              'door_kind': {'Технические': 'technical', 'Межкомнатные': 'interior', 'Разные': ''}.get(
                                  door_kind(deal), 'apartment'),
-                             'requested_days': deal.get('salesRequestedProductionDays')},
-                    'task': {'id': row[0], 'step': (step_of(row) or {}).get('id'), 'role': row[4]},
+                             'requested_days': deal.get('salesRequestedProductionDays'),
+                             'requested_date': deal.get('salesRequestedProductionDate')},
+                    'task': {'id': row[0], 'step': (step_of(row) or {}).get('id'), 'role': row[4],
+                             'stage': STAGES[row[2]]['label']},
                     'quotes': quotes, 'quote_history': history, 'selection': selection, 'versions': versions,
                     'discount_history': book.discount_history(deal['id']) if row[4] in ('yulia', 'manager', 'zhenya') else [],
                     'calculation_stale': bool(selected and latest and latest.get('quote_revision') != selected['id']),
@@ -271,7 +279,13 @@ def configure_workspace(app, crm, engine, lock):
                     raise ValueError('Укажите завод.')
                 terms = {'prepaid':'Предоплата', 'postpaid':'Постоплата'}.get(value.payment_mode)
                 terms = ' · '.join(filter(None, (terms, value.terms.strip())))
-                if value.status == 'received' and (not terms or value.lead_days is None):
+                from business_calendar import add_bank_days
+                today = datetime.now(BUSINESS_TZ).date()
+                days = (value.lead_date - today).days if value.lead_date else value.lead_days
+                lead_kind = 'calendar' if value.lead_date else value.lead_kind
+                if value.lead_date and not 0 <= days <= 3650:
+                    raise ValueError('Выберите дату изготовления начиная с сегодняшнего дня, в пределах 10 лет.')
+                if value.status == 'received' and (not terms or days is None):
                     raise ValueError('Для полученного просчёта укажите срок изготовления и условия оплаты.')
                 existing = next((q for q in book.quotes(deal['id']) if factory_key(q['factory']) == factory_key(factory)), None)
                 if value.quote_id and existing and existing['quote_id'] != str(value.quote_id):
@@ -300,8 +314,8 @@ def configure_workspace(app, crm, engine, lock):
                 warnings = list(facts.get('warnings', []))
                 if facts.get('supplier') and factory_key(facts['supplier']) != factory_key(factory):
                     warnings.append(f'В файле поставщик {facts["supplier"]}, вы ввели «{factory}».')
-                if facts.get('file_lead_days') and facts['file_lead_days'] != value.lead_days:
-                    warnings.append(f"В файле срок {facts['file_lead_days']} дней, введено {value.lead_days} дней.")
+                if facts.get('file_lead_days') and facts['file_lead_days'] != days:
+                    warnings.append(f"В файле срок {facts['file_lead_days']} дней, по карточке — {days} дней.")
                 if facts.get('file_terms') and ' '.join(facts['file_terms'].lower().split()) != ' '.join(value.terms.lower().split()):
                     warnings.append('Условия оплаты в файле отличаются от введённых: ' + facts['file_terms'])
                 requested = (step_of(row) or {}).get('discount_request') or {}
@@ -310,14 +324,11 @@ def configure_workspace(app, crm, engine, lock):
                     delta = (1 - Decimal(price) / Decimal(requested['price'])) * 100
                     warnings.append(f'Изменение цены: {delta:.2f}% снижения при запросе {requested["percent"]}%.'
                                     if delta >= 0 else f'Цена выросла на {-delta:.2f}%. Запрошена скидка {requested["percent"]}%.')
-                from business_calendar import add_bank_days
-                from engine import BUSINESS_TZ
-                from datetime import datetime
-                today = datetime.now(BUSINESS_TZ).date()
-                days = value.lead_days
-                calendar_days = (add_bank_days(today, days) - today).days if days and value.lead_kind == 'business' else days
+                calendar_days = (add_bank_days(today, days) - today).days if days and lead_kind == 'business' else days
+                due = today + timedelta(days=calendar_days) if calendar_days is not None else None
                 record = book.add(deal['id'], 'quote', {'quote_id': identifier, 'factory': factory,
-                    'lead_days': days, 'lead_kind': value.lead_kind, 'calendar_days': calendar_days,
+                    'lead_days': days, 'lead_kind': lead_kind, 'calendar_days': calendar_days,
+                    'lead_date': due.isoformat() if due else None,
                     'terms': terms, 'terms_details': value.terms.strip(), 'payment_mode': value.payment_mode, 'status': value.status,
                     'price': str(price) if price is not None else None, 'currency': currency, 'document': document,
                     'positions': facts.get('positions') or [], 'warnings': warnings,

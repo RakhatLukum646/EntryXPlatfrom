@@ -78,6 +78,7 @@ fields:
   salesContact: Контакт заказчика
   salesRequirements: Требования заказчика
   salesRequestedProductionDays: Требуемый срок изготовления, дней
+  salesRequestedProductionDate: Изготовить до
   salesFactoryOffers: 'Предложения заводов: цены и условия'
   salesFactoryLeadDays: Срок изготовления выбранного завода, дней
   salesFactoryTerms: Условия оплаты заводу
@@ -300,13 +301,13 @@ pto_url: "https://pto.213.155.22.56.nip.io/entryx/launches"
 
 stages:
   - key: SALES_NEW
-    label: П1 · Новая сделка
+    label: Новая сделка
     next: SALES_QUALIFY
     waves:
     - - id: П1/1
         role: manager
         card: П1/1
-        head: Продажи · П1
+        head: Продажи
         title: Проверить карточку новой сделки
         ask: '{deal}: проверьте адрес объекта и ссылку 2ГИС.'
         fields:
@@ -343,17 +344,17 @@ stages:
           link: true
           collapse: true
         options:
-        - label: 'Карточка проверена: к подготовке ТЗ'
+        - label: Создать сделку
           save: true
         sales_workspace: true
   - key: SALES_QUALIFY
-    label: П2 · Подготовка ТЗ
+    label: Подготовка ТЗ
     next: SALES_CALC
     waves:
     - - id: П2/1
         role: manager
         card: П2/1
-        head: Продажи · П2
+        head: Продажи
         title: Подготовить ТЗ для просчёта
         ask: Заполните количество и срок. Приложите техническое задание (ТЗ). Для квартирных дверей приложите рендер.
         fields:
@@ -405,10 +406,10 @@ stages:
           label: Дверей, шт.
           type: number
           min: 1
-        - key: salesRequestedProductionDays
-          label: Требуемый срок изготовления, дней
-          type: number
-          min: 1
+        - key: salesRequestedProductionDate
+          label: Изготовить до
+          type: date
+          not_past: true
         - key: salesBudget
           label: Бюджет заказчика, ₸
           required: false
@@ -437,13 +438,13 @@ stages:
         optional_docs:
         - sales_render
   - key: SALES_CALC
-    label: П3 · Просчёт заводов
+    label: Просчёт заводов
     next: SALES_COMPARE
     waves:
     - - id: П3/1
         role: yulia
         card: П3/1
-        head: Продажи · П3
+        head: Продажи
         title: Собрать просчёты заводов
         ask: Откройте предложения заводов. По каждому заводу укажите срок и условия оплаты, загрузите просчёт. Цена
           берётся из файла. Нужны минимум два полученных просчёта или объяснение, почему нет альтернативы.
@@ -457,8 +458,8 @@ stages:
           value: '{doorsCount}'
         - label: Тип дверей
           value: '{doorKind}'
-        - label: Требуемый срок, дней
-          value: '{salesRequestedProductionDays}'
+        - label: Изготовить до
+          value: '{salesRequestedProductionDate}'
         due_days: 3
         fields:
         - key: salesNoAlternative
@@ -473,13 +474,13 @@ stages:
           reason: true
         sales_workspace: true
   - key: SALES_COMPARE
-    label: П4 · Выбор завода и экономика сделки
+    label: Выбор завода и экономика сделки
     next: SALES_OFFER
     waves:
     - - id: П4/1
         role: manager
         card: П4/1
-        head: Продажи · П4
+        head: Продажи
         title: Выбрать завод и проверить экономику
         ask: В рабочем столе выберите завод и сохраните калькуляцию. Условия оплаты вводит только Юлия. Сверьте техническое
           задание со спецификацией выбранного завода и приложите её.
@@ -505,7 +506,7 @@ stages:
     - - id: П4/2
         role: zhenya
         card: П4/2
-        head: Продажи · П4
+        head: Продажи
         title: Согласовать калькуляцию с низкой маржой
         ask: 'Проверьте текущую версию калькуляции и предложения заводов. Пороги: двери 10%, замки 20%.'
         when: salesNeedsMarginApproval
@@ -536,13 +537,13 @@ stages:
         sales_workspace: true
         due_bank_days: 1
   - key: SALES_OFFER
-    label: П5 · КП заказчику
+    label: КП заказчику
     next: SALES_NEGOTIATE
     waves:
     - - id: П5/1
         role: manager
         card: П5/1
-        head: Продажи · П5
+        head: Продажи
         title: Подготовить и отправить КП
         ask: Возьмите позиции и суммы из последней версии калькуляции. Загрузите коммерческое предложение (КП). Срок
           действия — 10 рабочих дней с даты КП, с учётом календаря компании.
@@ -564,13 +565,13 @@ stages:
           reason: true
         sales_workspace: true
   - key: SALES_NEGOTIATE
-    label: П6 · Переговоры с заказчиком
+    label: Переговоры с заказчиком
     next: SALES_SIGN
     waves:
     - - id: П6/1
         role: manager
         card: П6/1
-        head: Продажи · П6
+        head: Продажи
         title: Получить решение заказчика
         ask: Раз в неделю связывайтесь с заказчиком и записывайте итог. При торге пересчитайте цену в рабочем столе,
           сохраните версию и загрузите обновлённое КП. Сделка остаётся в переговорах. Скидку завода запрашивает Юлия
@@ -614,13 +615,13 @@ stages:
         sales_workspace: true
   - key: SALES_SIGN
     stage_days: 2
-    label: 'П7 · Договор: согласование и подпись'
+    label: 'Договор: согласование и подпись'
     next: SVERKA
     waves:
     - - id: П7/1
         role: manager
         card: П7/1
-        head: Продажи · П7
+        head: Продажи
         title: Передать договор на согласование
         ask: Изучите договор и спецификацию перед отправкой. Каждая новая загрузка сохраняется в истории. При возврате повторно сверяются изменённые разделы.
         sales_rule: contract_review
@@ -645,7 +646,7 @@ stages:
     - - id: П7/2
         role: madina
         card: П7/2
-        head: Продажи · П7
+        head: Продажи
         title: Согласовать финансовые условия договора
         ask: '{deal}: согласуйте финансовые условия договора.'
         due_days: 2
@@ -667,7 +668,7 @@ stages:
       - id: П7/3
         role: zhenya
         card: П7/3
-        head: Продажи · П7
+        head: Продажи
         title: Согласовать условия исполнения договора
         ask: Согласовать условия исполнения договора
         due_days: 2
@@ -685,12 +686,12 @@ stages:
         info:
         - label: Срок завода, дней
           value: '{salesFactoryLeadDays}'
-        - label: Требуемый срок, дней
-          value: '{salesRequestedProductionDays}'
+        - label: Изготовить до
+          value: '{salesRequestedProductionDate}'
       - id: П7/4
         role: samal
         card: П7/4
-        head: Продажи · П7
+        head: Продажи
         title: Согласовать договор — главбух
         ask: Проверьте в договоре реквизиты, НДС и порядок оплаты.
         due_days: 2
@@ -708,7 +709,7 @@ stages:
     - - id: П7/5
         role: lawyer
         card: П7/5
-        head: Продажи · П7
+        head: Продажи
         title: Завершить юридическое согласование
         ask: Укажите номер договора и загрузите договор с подписью нашей стороны. Запись появится во внутреннем реестре.
           Электронная подпись выполняется во внешней системе.
@@ -733,7 +734,7 @@ stages:
     - - id: П7/6
         role: manager
         card: П7/6
-        head: Продажи · П7
+        head: Продажи
         title: Передать подписанные документы в закуп
         ask: Подпишите документы с заказчиком через внешнюю ЭДО или на бумаге. Загрузите договор и спецификацию, подписанные
           обеими сторонами, заполните реквизиты передачи. Подписание внутри приложения пока не подключено.

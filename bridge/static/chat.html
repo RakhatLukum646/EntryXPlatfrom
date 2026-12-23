@@ -138,11 +138,11 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 </style>
 <input type="file" hidden multiple id="deal-source" accept=".pdf,.docx,.doc,.rtf,.odt,.xlsx,.xls,.xlsm,.ods,.csv,.jpg,.jpeg,.png,.webp,.heic,.heif">
 <dialog class="feedback-sheet" id="new-deal-dialog" aria-labelledby="new-deal-title">
-<form id="new-deal-form">
+<form id="new-deal-form" novalidate>
 <div class="handle"></div>
 <div class="sale-row"><h2 id="new-deal-title">Новая сделка</h2><button type="button" id="new-deal-cancel">Закрыть</button></div>
 <fieldset><legend>Начать с этапа</legend>
-<label><input type="radio" name="startStage" value="SALES_NEW" checked><span>П1 · Новая сделка</span></label>
+<label><input type="radio" name="startStage" value="SALES_NEW" checked><span>Новая сделка</span></label>
 <label><input type="radio" name="startStage" value="DOGOVOR"><span>Договор с заказчиком</span></label>
 </fieldset>
 <small id="deal-contract-hint" class="sale-note" hidden>Подписанный договор и спецификацию можно загрузить в первой задаче.</small>
@@ -158,11 +158,12 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <label>Количество, шт<input name="doorsCount" type="number" min="1" max="999999" placeholder="—"></label>
 <fieldset id="deal-channels"><legend>Откуда пришёл</legend></fieldset>
 <div id="sale-warning"></div><div id="new-deal-error" role="alert" hidden></div>
-<button type="submit" class="sale-submit" id="new-deal-send" disabled>Создать сделку</button>
+<button type="submit" class="sale-submit" id="new-deal-send">Создать сделку</button>
 <small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
 </form></dialog>
-<script src="/logistics.js?v=2"></script>
-<script src="/sales-intake.js?v=3"></script>
+<script src="/logistics.js?v=3"></script>
+<script src="/form-validation.js"></script>
+<script src="/sales-intake.js?v=4"></script>
 <script src="/bot.js?v=3"></script>
 <script src="/discussions.js?v=3"></script><script src="/step-extras.js"></script>
 <script>
@@ -715,7 +716,6 @@ function metricInput(t, key, label, type="text", choices=null) {
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const override = S.documentOverride?.[t.id];
-  const reviewBlocked = t.document_review && !t.document_review.result; // расхождения человек подтверждает галочками
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
   let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
   if (/^П7\/(?:[1-6]|риск)$/.test(t.step_id)) h += window.p7Block?.(t.id,S.agent,t.step_id)||'';
@@ -800,18 +800,15 @@ function v5HTML(t) {
     const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
     if (dc && ds && dc !== ds) h += `<span class="hint bad">В договоре ${esc(dc.toLowerCase())} двери, а в спецификации ${esc(ds.toLowerCase())}. Проверьте, те ли это документы.</span>`;
     // Карточка только из слотов (договор и спецификация): кнопка ответа — когда все файлы выбраны и проверены.
-    const onlySlots = t.opts.every(o => o.slots.length), chk = S.chk[t.id] || {};
-    const ready = !onlySlots || t.opts.every(o => o.slots.every(s => ((S.slots[t.id] || {})[s.kind] || sourceTz(t, s.kind)) && !(chk[s.kind] || {}).busy));
-    if (ready) h += `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить" && !o.slots.length
+    h += `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить" && !o.slots.length
       ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
-      : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait || (o.i === 0 && reviewBlocked && !t.sales_workspace) ? " disabled" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
-    else if (t.docs.length && t.open) h += `<div class="btns"><a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a></div>`;
+      : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " aria-busy=\"true\"" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
     if (up && !up.slots.length && !t.attach?.length) h += StepExtras.slot(t.deal_id || S.pid,t.id);
     if (up && !up.slots.length) h += '<span class="hint">или перетащите файл в чат</span>';
   }
   if (wait) h += `<span class="hint">«${esc(wait)}» — отправляю…</span>`;
   if (S.note[t.id] && !wait) h += `<span class="hint">${esc(S.note[t.id])}</span>`;
-  if (err) h += `<span class="hint bad">${esc(err)}</span>`;
+  if (err) h += `<span class="hint bad task-error" role="alert">${esc(err)}</span>`;
   if (override) h += `<div class="btns"><button class="btn" data-replace="${esc(t.id)}">Загрузить другой файл</button><button class="btn" data-confirm-checks="${esc(t.id)}">Продолжить без проверки</button></div>`;
   return `<div class="m task${t.branch ? " is-prob" : ""}" id="t-${t.id}" data-activity="${esc(t.id)}">${h}${waitButton(t)}</div>`;
 }
@@ -873,7 +870,9 @@ async function answer(t, i, files, confirmChecks = false) {
     if (o.keep && d.reply) S.note[t.id] = d.reply;
     S.scroll[S.scr + ":" + (S.pid || "")] = {bottom: true};
   } catch (e) {
-    delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone(); return;
+    delete S.picked[t.id]; S.err[t.id] = e.message; renderPhone();
+    $("t-" + t.id)?.querySelector(".task-error")?.scrollIntoView({block:"center"});
+    return;
   }
   await loadMe(); delete S.picked[t.id]; renderPhone(); loadInbox();
 }
@@ -929,17 +928,42 @@ function pollSeal(tid, kind, file, sha, n) {
   }, 5000);
 }
 function clickAnswer(t, i, confirmChecks = false) {
-
-
   const o = t.opts[i], gone = missing(t);
+  if (!o || S.picked[t.id]) return;
   if (o.reason && S.draft["rsn:" + t.id] === undefined) {
     if (gone.length && !S.draft[`rsn:${t.id}:txt`]) S.draft[`rsn:${t.id}:txt`] = "Нет в Нацкаталоге: " + gone.map(posName).join("; ");
     S.draft["rsn:" + t.id] = i; delete S.err[t.id]; renderPhone(); return;
   }
   if (!o.reason && gone.length) { S.err[t.id] = `Вы отметили позиции, которых нет: снимите отметки или нажмите «${(t.opts.find(x => x.reason) || o).label}».`; renderPhone(); return; }
-  // Пункты проверки необязательные (замечание босса), кроме кнопок, которым нужны все: говорим до выбора файла.
-  if (o.all && checked(t).length < t.checks.length) { S.err[t.id] = `Отметьте все пункты: без этого «${o.label}» не принять.`; renderPhone(); return; }
   const got = S.slots[t.id] || {};
+  const card = $("t-" + t.id);
+  if (card) {
+    EntryxValidation.clear(card);
+    const issues = [];
+    const valueOf = key => fieldVal(t, t.fields.find(field => field.key === key));
+    for (const f of t.fields) {
+      const field = card.querySelector(`[data-k="fld:${CSS.escape(t.id)}:${CSS.escape(f.key)}"]`);
+      if (!field || !fieldShown(t, f) || field.closest("[hidden]")) continue;
+      const wanted = o.need.includes(f.key) || (o.save && (f.required !== false ||
+        (f.required_when && valueOf(f.required_when.key) === f.required_when.value)));
+      if (wanted && !String(valueOf(f.key)).trim()) issues.push([field, "Заполните это поле."]);
+      else if (!field.validity.valid) issues.push([field, field.validationMessage]);
+    }
+    if (o.all) t.checks.forEach((_, index) => {
+      if (!S.draft[`ck:${t.id}:${index}`]) {
+        const box = card.querySelector(`[data-ck="${CSS.escape(t.id)}:${index}"]`);
+        issues.push([box?.closest("label"), "Подтвердите этот пункт."]);
+      }
+    });
+    for (const slot of [...o.slots, ...(o.save ? (t.attach || []).filter(f => f.required ||
+      (f.kind === "sales_render" && ["Квартирные","Межкомнатные"].includes(valueOf("salesDoorType")))) : [])]) {
+      const button = card.querySelector(`button[data-kind="${CSS.escape(slot.kind)}"]`);
+      if (!(got[slot.kind] || sourceTz(t, slot.kind))) issues.push([button, "Приложите файл."]);
+      else if (S.chk[t.id]?.[slot.kind]?.busy) issues.push([button, "Файл ещё проверяется."]);
+    }
+    if (EntryxValidation.show(issues)) return;
+  }
+  if (o.all && checked(t).length < t.checks.length) { S.err[t.id] = "Отметьте обязательные пункты проверки."; renderPhone(); return; }
   const filesFor = ({kind}) => {
     const selected = got[kind];
     if (!selected) return [];
@@ -1694,5 +1718,5 @@ window.addEventListener('hashchange', syncDealFromAddress);
 window.addEventListener('popstate', syncDealFromAddress);
 </script>
 <script src="/push-client.js" defer></script>
-<script src="/p7.js"></script><script src="/file-viewer.js?v=2"></script></body>
+<script src="/p7.js?v=2"></script><script src="/file-viewer.js?v=3"></script></body>
 </html>

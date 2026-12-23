@@ -83,12 +83,12 @@ function lgLoadingHTML(t, st) {
   let h = `<p class="tk-ask">${esc(ask)}</p><div class="lg-box"><b class="lg-title">Тип машины</b><div class="lg-vehs" role="radiogroup" aria-label="Тип машины">${card("fura", "Фура", "20 т, тент")}${card("gazelle", "Газель", "до 2 т")}</div><span class="hint">Одна заявка — одна машина. Нужна вторая машина — сделайте вторую заявку.</span></div>`;
   if (st.vehicle) h += `<div class="lg-total"><span>В машине</span><b data-total="${t.id}">${esc(lgTotals(st))}</b></div>`;
   h += `<div class="lg-stack${st.vehicle ? "" : " lg-off"}"${st.vehicle ? "" : " inert"}><div class="lg-stack" data-sort="points" data-id="${t.id}">${st.points.map((p, i) => lgPointHTML(t, st, p, i)).join("")}</div>`;
-  if (!st.vehicle) return h + `</div><span class="hint">${esc(origin)} уже стоит в первой точке погрузки — его можно убрать или перенести после выбора машины.</span>`;
+  if (!st.vehicle) return h + `</div><span class="hint">${esc(origin)} уже стоит в первой точке погрузки — его можно убрать или перенести после выбора машины.</span><button type="button" class="lg-main" data-lg="next" data-id="${t.id}">Далее · точки разгрузки</button>`;
   return h + `<button type="button" class="lg-link" data-lg="add-point" data-id="${t.id}">+ Добавить точку погрузки</button>
     <label class="lg-date"><span>Желаемая дата погрузки</span><input type="date" data-lgdate="${t.id}" data-k="lgd:${t.id}" value="${esc(st.date || "")}"></label></div>
     <span class="hint">Тяните за ⠿, чтобы поменять порядок заводов и ЖК внутри завода. Кто грузится первым — лежит глубже всех.</span>
     ${st.error ? `<span class="hint bad" role="alert">${esc(st.error)}</span>` : ""}
-    <button type="button" class="lg-main" data-lg="next" data-id="${t.id}"${lgReady(st) && !st.busy ? "" : " disabled"}>Далее · точки разгрузки</button>`;
+    <button type="button" class="lg-main" data-lg="next" data-id="${t.id}"${st.busy ? " aria-busy=\"true\"" : ""}>Далее · точки разгрузки</button>`;
 }
 
 // Первое предложение ошибки — жирным: в нём названо, что не так.
@@ -161,6 +161,16 @@ async function lgAction(ds) {
   else if (ds.lg === "drop-point") { st.points.splice(pi, 1); lgPrune(st); st.adding = null; st.unload = null; }
   else if (ds.lg === "back") { st.step = 1; st.error = ""; }
   else if (ds.lg === "next") {
+    if (st.busy) return;
+    if (!lgReady(st)) {
+      const card = $("t-" + ds.id);
+      const field = !st.vehicle ? card?.querySelector('.lg-vehs') :
+        !st.date ? card?.querySelector('[data-lgdate]') : card?.querySelector('[data-sort="points"]');
+      if (card) EntryxValidation.clear(card);
+      EntryxValidation.show([[field, !st.vehicle ? "Выберите тип машины." :
+        !st.date ? "Укажите дату погрузки." : "Проверьте заводы, заказы и количество дверей в точках погрузки."]]);
+      return;
+    }
     st.busy = true; renderPhone();
     st.unload = null; // порядок разгрузки по умолчанию — обратный погрузке
     await lgCheck(ds.id);
@@ -243,7 +253,6 @@ document.addEventListener("input", e => {
     card.querySelector(`[data-of="${i}:${k}"]`).textContent = "из " + lgFree(st, i, k);
   }));
   const total = card.querySelector(`[data-total="${id}"]`); if (total) total.textContent = lgTotals(st);
-  const next = card.querySelector('[data-lg="next"]'); if (next) next.disabled = !lgReady(st);
 });
 document.addEventListener("change", e => {
   const ds = e.target.dataset || {};

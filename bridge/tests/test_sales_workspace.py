@@ -63,6 +63,16 @@ class SalesWorkspaceTests(unittest.TestCase):
             self.flow.engine.answer(row[0],0,fields={})
         self.assertEqual(self.flow.crm.get('opportunities','sale')['stage'],'SALES_CALC')
 
+    def test_factory_deadline_is_saved_as_calendar_date(self):
+        from datetime import datetime, timedelta
+        from engine import BUSINESS_TZ
+
+        due = datetime.now(BUSINESS_TZ).date() + timedelta(days=14)
+        response = self.quote(lead_date=due.isoformat(), lead_days=None)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['lead_date'], due.isoformat())
+        self.assertEqual(response.json()['calendar_days'], 14)
+
     def test_unreadable_quote_requires_explicit_manual_total_and_keeps_file(self):
         data = base64.b64encode(b'unreadable test content').decode()
         response = self.quote(name='offer.pdf', data=data)

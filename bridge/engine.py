@@ -715,14 +715,18 @@ def step_of(row: tuple) -> dict | None:
         step = json.loads(spec)
         # У уже открытых задач сохранена прежняя версия формы.
         step_id = step.get("id")
+        if stage.startswith("SALES_") and re.fullmatch(r"Продажи · П[1-7]", step.get("head") or ""):
+            step["head"] = "Продажи"
         if step_id == "П1/1":
             current = STEP_CATALOG[step_id]
-            step.update(fields=current["fields"], ask=current["ask"])
+            step.update(fields=current["fields"], ask=current["ask"], options=current["options"])
         elif step_id == "П2/1":
             fields = step.get("fields") or []
             if not any(field["key"] == "salesDoorType" for field in fields):
                 door = [f for f in STEP_CATALOG[step_id]["fields"] if f["key"] in ("salesDoorType", *DOOR_MIX)]
                 step["fields"] = [*door, *(f for f in fields if f["key"] != "techDoors")]
+            deadline = next(f for f in STEP_CATALOG[step_id]["fields"] if f["key"] == "salesRequestedProductionDate")
+            step["fields"] = [deadline if f["key"] == "salesRequestedProductionDays" else f for f in step["fields"]]
             optional = step.get("optional_docs") or []
             if "sales_render" not in optional:
                 step["optional_docs"] = [*optional, "sales_render"]
@@ -1507,6 +1511,11 @@ class Engine:
                     out["salesDoorType"] = "Квартирные"  # старые сделки: тип записан только в комментарии
             if step.get("id") == "П2/1" and deal.get("id"):
                 out.update(self.sales_mix(deal["id"]))
+                days = str(deal.get("salesRequestedProductionDays") or "")
+                if not deal.get("salesRequestedProductionDate") and days.isdecimal() and 0 < int(days) <= 3650:
+                    anchor = self.store.stage_since(deal["id"])
+                    start = datetime.fromisoformat(anchor).astimezone(BUSINESS_TZ).date() if anchor else datetime.now(BUSINESS_TZ).date()
+                    out["salesRequestedProductionDate"] = (start + timedelta(days=int(days))).isoformat()
             return out
         if step.get('autofill') == 'sales_customer_contract':
             return {k: deal[k] for k in ('customerAdvanceDue', 'paymentDays', 'ourCompany') if deal.get(k)}
@@ -1607,6 +1616,10 @@ class Engine:
         # Что человек написал текстом в чате — под полями формы: форма уже показывала эти значения.
         draft = {k: v for k, v in self.store.draft(task_id).items() if not k.startswith('__')}
         fields = {**draft, **{k: v for k, v in (fields or {}).items() if str(v).strip() or k not in draft}}
+        if step.get("id") == "П2/1" and not fields.get("salesRequestedProductionDate"):
+            days = str(fields.get("salesRequestedProductionDays") or "")
+            if days.isdecimal() and 0 < int(days) <= 3650:
+                fields["salesRequestedProductionDate"] = (datetime.now(BUSINESS_TZ).date() + timedelta(days=int(days))).isoformat()
         discount = None
         if opt.get("then") == "sales_discount":
             from sales_book import book_of

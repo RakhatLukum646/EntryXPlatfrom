@@ -163,12 +163,17 @@ def converted_count(name, data):
         wb.close()
 
 
+def _is_contract(text):
+    from doc_check import classify
+    return bool(re.search(r"(?im)^[ \t|]*договор\s+(?:поставки|купли[-– ]продажи|№)", text)) or classify(text, {}) == "contract"
+
+
 def _fields(text):
     fields, details = {}, {}
     flat = re.sub(r"[ \t]*\|[ \t|]*", " ", text).strip()
     for key, pattern in {
         "name": r"\b(?:объект\s*[:–-]\s*|(?=ЖК\s))([^\n,;]{2,150}?)(?=\s+[—–-]\s+\d+|\s*[\n,;]|\s*$)",
-        "customerCompany": r"заказчик\s*[:–-]?\s*([^\n,;]{2,150})",
+        "customerCompany": r"(?m)^\s*заказчик\b[ \t]*[:—–-]?[ \t]*([^\n,;]{2,150})",
         "objectAddress": r"адрес(?:\s+объекта)?\s*[:—–-]\s*([^\n]{3,300})",
         "doorsCount": r"(?<![\d.,])\b(\d{1,6})\s+(?:(?:техническ|квартирн|межкомнатн|входн)\w*\s+)?двер",
     }.items():
@@ -176,7 +181,7 @@ def _fields(text):
         if match:
             fields[key] = match[1].strip()
     if "doorsCount" not in fields:
-        count = re.search(r"(?im)^.*(?:ЖК\s+|кол-?во|количество).*?\b(\d{1,6})\s*шт\b", flat)
+        count = re.search(r"(?im)^.*(?:ЖК\s+|кол-?во|количество|двер\w*).*?\b(\d{1,6})\s*шт\b", flat)
         if count:
             fields["doorsCount"] = count[1]
     if "doorsCount" not in fields:  # количество только в таблице позиций
@@ -189,6 +194,17 @@ def _fields(text):
                                         ("Квартирные", "квартирн|входн")) if re.search(pattern, flat, re.I)]
     if kinds:
         fields["doorType"] = kinds[0] if len(kinds) == 1 else "Разные"
+    if _is_contract(flat):
+        from doc_check import contract_facts
+        prefill = contract_facts(flat, None)["prefill"]
+        company = r'((?:ТОО|ООО|АО|ИП)\s+(?:[«"][^»"\n]+[»"]|[^\n,;]{2,100}?))'
+        buyer = re.search(r'\b(?:покупатель|заказчик)\s*[:—–-]\s*' + company + r'(?=\s*[,;\n]|$)', flat, re.I)
+        if not buyer:
+            buyer = re.search(company + r'\s*,?\s*именуем\w*\s+(?:в\s+дальнейшем\s+)?[«"]?(?:покупател|заказчик)', flat, re.I)
+        if buyer or prefill.get("customerCompany"):
+            fields["customerCompany"] = buyer[1].strip() if buyer else prefill["customerCompany"]
+        if not kinds and prefill.get("techDoors"):
+            fields["doorType"] = prefill["techDoors"]
     size = re.search(r"\b(\d{3,4})\s*[xх×*]\s*(\d{3,4})\b", flat, re.I)
     if not size:  # бланк «параметр — значение»
         height = re.search(r"высота[^\d\n]{0,30}(\d{3,4})\b", flat, re.I)
@@ -239,9 +255,12 @@ def preview(name, data, *, convert=True, vision=None):
         else:
             fields, extra = _fields(text)
             details.update(extra, summary=summary_line(fields, extra))
-            if scan:
+            if _is_contract(text):
+                details["documentKind"] = "contract"
+                details["summary"] = details["summary"].replace("ТЗ", "Договор", 1)
+            elif scan:
                 details["needsConfirm"] = True
-            if question := question_for(text):
+            if details.get("documentKind") != "contract" and (question := question_for(text)):
                 details["question"] = question
     except doc_formats.Unreadable as exc:
         details["warning"] = str(exc)
@@ -253,7 +272,7 @@ def preview(name, data, *, convert=True, vision=None):
     global _converter_down_until
     count = None
     # Файл, который не прочитали мы сами (пароль, повреждён, пустой), конвертеру не отдаём.
-    if (convert and not details.get("warning") and name.lower().endswith((".pdf", ".xlsx"))
+    if (convert and not details.get("warning") and details.get("documentKind") != "contract" and name.lower().endswith((".pdf", ".xlsx"))
             and time.monotonic() >= _converter_down_until):
         try:
             count = converted_count(name, data)

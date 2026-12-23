@@ -272,6 +272,10 @@ class NewDealFromChat(Base):
                     self.assertEqual(p2['source_tz']['name'], name)
                     self.assertEqual(manager.get('/files/' + p2['source_tz']['id']).content, content)
                     self.assertEqual(other.get('/files/' + p2['source_tz']['id']).status_code, 404)
+                    preview_response = manager.get('/files/' + p2['source_tz']['id'] + '?preview=excel')
+                    self.assertEqual(preview_response.status_code, 200, preview_response.text)
+                    self.assertIn('2050×960', str(preview_response.json()['sheets']))
+                    self.assertEqual(other.get('/files/' + p2['source_tz']['id'] + '?preview=excel').status_code, 404)
                     self.assertEqual({f['key']: f['value'] for f in p2['fields']}['salesTzSource'], 'От заказчика')
                     check = manager.post('/api/check', json={
                         'agent': 'manager', 'task_id': p2['id'], 'kind': 'sales_tz', 'name': name,
@@ -307,7 +311,7 @@ class NewDealFromChat(Base):
             for name in ('жк отау', 'ОАТУ', 'Otau'):
                 found, = manager.get('/api/sales/duplicates', params={'name': name}).json()
                 self.assertEqual((found['name'], found['stage'], found['manager'], found['id']),
-                                 ('ЖК Отау', 'П2', 'Гульбану', None), name)
+                                 ('ЖК Отау', 'Подготовка ТЗ', 'Гульбану', None), name)
                 response = manager.post('/api/sales/deals', json={'name': name, 'customerCompany': 'ТОО Тест'})
                 self.assertEqual(response.status_code, 409, response.text)
             self.assertEqual(manager.get('/api/sales/duplicates', params={'name': 'Отау 2'}).json(), [])

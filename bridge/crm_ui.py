@@ -55,7 +55,7 @@ GROUPS = {
     },
     "Монтаж": {11: "brigadeName brigadeVolume brigadeRate montPrepayDue"},
     "Продажа": {
-        0: "salesTzSource salesRequirements salesBudget salesRequestedProductionDays salesDoorsChoice salesReplacements salesNoAlternative salesFactoryOffers salesFactoryLeadDays salesOfferDate salesOfferValidUntil salesLastContact salesContactNote"
+        0: "salesTzSource salesRequirements salesBudget salesRequestedProductionDate salesDoorsChoice salesReplacements salesNoAlternative salesFactoryOffers salesFactoryLeadDays salesOfferDate salesOfferValidUntil salesLastContact salesContactNote"
     },
 }
 FIELDS = {

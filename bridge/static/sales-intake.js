@@ -68,7 +68,7 @@ const salesIntake = (() => {
     findDuplicates(draft.name || '');
     el('sale-warning').innerHTML = warning();
     el('sale-warning').hidden = !dups.length;
-    el('new-deal-send').disabled = !!(question(draft) || sending || (!startsWithContract && (reading || waiting())));
+    el('new-deal-send').setAttribute('aria-busy', String(sending));
     el('new-deal-send').textContent = sending?'Создаю…':dups.length?'Всё равно создать новую':'Создать сделку';
     const quantity = data().doorsCount;
     const specCount = spec?.fields?.doorsCount;
@@ -144,9 +144,9 @@ const salesIntake = (() => {
       row('Заказчик',d.customerCompany)+row('Контакт',[d.contactName,d.contactPhone].filter(Boolean).join(' · '))+
       row('Двери',[d.doorsCount,d.doorType].filter(Boolean).join(' '))+
       (d.startStage === 'DOGOVOR' ? '' : row('ТЗ',file?.name))+
-      row('Начальный этап',d.startStage === 'DOGOVOR' ? 'Договор с заказчиком' : 'П1 · Новая сделка')+
+      row('Начальный этап',d.startStage === 'DOGOVOR' ? 'Договор с заказчиком' : 'Новая сделка')+
       row('Ответственный',(S.who?.split(' · ')[0]||S.login)+' (вы)')+(startsWithContract?'':fileActions())+warning()+
-      '<div class="sale-row"><button class="sale-submit" data-sale-create '+(sending||(!startsWithContract&&waiting())?'disabled':'')+'>'+(dups.length?'Всё равно создать':'Создать сделку')+'</button><button class="sale-edit" data-sale-edit>Изменить</button></div></div>');
+      '<div class="sale-row"><button class="sale-submit" data-sale-create>'+(dups.length?'Всё равно создать':'Создать сделку')+'</button><button class="sale-edit" data-sale-edit>Изменить</button></div></div>');
   }
   async function request(path,options) {
     const r=await fetch('/api/sales/'+path,{method:'POST',...options});
@@ -178,8 +178,14 @@ const salesIntake = (() => {
   async function create() {
     const d=data();
     const useSource = d.startStage !== 'DOGOVOR';
-    if(sending||(useSource && (reading||waiting()))||question(d))return;
-    if(!form.checkValidity()){open(true);form.reportValidity();return;}
+    if(sending)return;
+    EntryxValidation.clear(form);
+    const issues = EntryxValidation.inputs(form);
+    if(useSource && (reading || waiting())) issues.push([
+      el(reading ? 'deal-upload' : 'sale-file-actions'),
+      reading ? 'Дождитесь распознавания файла.' : 'Ответьте на вопрос о документе или подтвердите сводку.'
+    ]);
+    if(issues.length){if(!dialog.open)open(true);EntryxValidation.show(issues);return;}
     if(dups.length)d.confirmedDuplicate=true;  // кнопка уже называется «Всё равно создать»
     if(useSource&&tzAnswer)d.tzAnswer=tzAnswer;
     if(useSource&&checked)d.summaryChecked=checked;
@@ -198,7 +204,7 @@ const salesIntake = (() => {
   el('deal-upload').onclick=()=>source.click();
   el('new-deal-cancel').onclick=()=>dialog.close();
   dialog.onclose=()=>{if(chat)refresh();};
-  form.oninput=refresh;
+  form.oninput=()=>{EntryxValidation.clear(form);refresh();};
   form.onsubmit=e=>{e.preventDefault();e.stopPropagation();create();};
   document.addEventListener('click',e=>{
     const b=e.target.closest('button,input');

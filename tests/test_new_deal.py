@@ -51,6 +51,7 @@ class Phones(unittest.TestCase):
     def test_both_spellings_are_one_number(self):
         self.assertEqual(normalize_phone("8 701 123 45 67"), "+77011234567")
         self.assertEqual(normalize_phone("+7(701)123-45-67"), "+77011234567")
+        self.assertEqual(normalize_phone("7011234567"), "+77011234567")
         with self.assertRaises(ValueError):
             normalize_phone("12345")
 
@@ -82,6 +83,16 @@ class Formats(unittest.TestCase):
     def test_invoice_in_tz_slot_is_a_question_not_a_refusal(self):
         result = preview("bill.xlsx", xlsx([["Счет на оплату № 15"], ["Двери", "10 шт"]]), convert=False)
         self.assertTrue(result["question"].startswith("Это ТЗ заказчика?"))
+
+    def test_contract_prefills_buyer_and_doors(self):
+        data = xlsx([["Договор поставки № 15"],
+                     ["Поставщик: ТОО «Entryx», Покупатель: ТОО «Заказчик тест»"],
+                     ["Объект: ЖК Элит 600"], ["120 технических дверей"]])
+        result = preview("contract.xlsx", data, convert=False)
+        self.assertEqual(result["documentKind"], "contract")
+        self.assertEqual(result["fields"]["customerCompany"], "ТОО «Заказчик тест»")
+        self.assertEqual(result["fields"]["doorType"], "Технические")
+        self.assertNotIn("question", result)
 
     def test_password_and_damage_are_named(self):
         for name, data, reason in (("tz.xlsx", doc_formats.OLE + b"x" * 64, "паролем"),

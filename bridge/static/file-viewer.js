@@ -14,6 +14,9 @@
 .fv-note{max-width:320px;text-align:center;color:#666;padding:24px}
 .fv-toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;border-radius:18px;padding:8px 16px;font-size:14px}
 @media(max-width:480px){.fv-bar{flex-wrap:wrap}.fv-name{flex-basis:100%}.fv-bar button,.fv-bar a{flex:1;justify-content:center}}`;
+  style.textContent += `.fv-excel{flex:1;align-self:stretch;min-height:0;min-width:0;overflow:auto;background:#fff;padding:12px}
+.fv-excel select{max-width:100%;font:inherit;margin-bottom:10px}.fv-excel table{border-collapse:collapse;font-size:13px}
+.fv-excel td,.fv-excel th{padding:5px 9px;border:1px solid #ddd;min-width:50px;max-width:440px;overflow-wrap:anywhere}.fv-excel th{background:#f3f3f0;color:#666}.fv-excel p{font-size:13px;color:#666}`;
   document.head.appendChild(style);
 
   let open = null;
@@ -26,6 +29,29 @@
     try { if (star) return decodeURIComponent(star[1]); } catch (e) { /* имя не раскодировалось */ }
     return plain ? plain[1] : fallback;
   };
+
+  async function showExcel(body, href) {
+    body.innerHTML = '<div class="fv-note">Открываю таблицу…</div>';
+    try {
+      const response = await fetch(href + '?preview=excel', {credentials:"same-origin"});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Не удалось открыть таблицу");
+      body.innerHTML = '<div class="fv-excel"><select aria-label="Лист Excel"></select><div></div></div>';
+      const select = body.querySelector("select"), panel = select.nextElementSibling;
+      select.replaceChildren(...data.sheets.map((sheet, index) => new Option(sheet.name, index)));
+      select.onchange = () => {
+        const sheet = data.sheets[Number(select.value)];
+        panel.innerHTML = (data.limited ? '<p>Предпросмотр до 150 строк и 24 столбцов на лист. Полная таблица доступна при скачивании.</p>' : '') +
+          (sheet?.rows.length ? '<table aria-label="' + esc(sheet.name) + '"><tbody>' +
+            sheet.rows.map((row, i) => '<tr><th scope="row">' + (i+1) + '</th>' +
+              row.map(cell => '<td>' + esc(cell) + '</td>').join('') + '</tr>').join('') +
+            '</tbody></table>' : '<p>Лист пуст.</p>');
+      };
+      select.onchange();
+    } catch (error) {
+      body.innerHTML = '<div class="fv-note">' + esc(error.message) + '</div>';
+    }
+  }
 
   async function view(href, label) {
     close();
@@ -46,6 +72,7 @@
       root.querySelector(".fv-name").textContent = name;
       if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}" title="${esc(name)}"></iframe>`;
       else if (/^image\//i.test(type)) body.innerHTML = `<img src="${open.url}" alt="${esc(name)}">`;
+      else if (/\.(xlsx|xls|xlsm|ods|csv)$/i.test(name)) void showExcel(body, href);
       else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Скачайте его или отправьте в нужное приложение.</p></div>`;
       const file = new File([blob], name, {type: type || "application/octet-stream"});
       q("save").disabled = false;
