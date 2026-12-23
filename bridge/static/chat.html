@@ -164,7 +164,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <script src="/logistics.js?v=2"></script>
 <script src="/sales-intake.js?v=3"></script>
 <script src="/bot.js?v=3"></script>
-<script src="/discussions.js"></script><script src="/step-extras.js"></script>
+<script src="/discussions.js?v=3"></script><script src="/step-extras.js"></script>
 <script>
 /* ---------- вход: сессия кончилась — на страницу входа (вход теперь в приложении, не в браузерном окне) ---------- */
 const _fetch = window.fetch.bind(window);
@@ -424,9 +424,12 @@ function notifHTML() {
   const now = Date.now(), me = S.me;
   const a = (S.chats.a && S.chats.a.list) || [], la = [...a].reverse().find(m => m.from === "bot" && (m.text || m.widget));
   const prev = !la ? "" : la.widget ? botPreview(la.widget) : parse(la.text).filter(b => b.t === "p").map(b => b.lines.join(" ")).join(" ").replace(/\*\*/g, "");
-  const projects = me ? me.projects : [], lastAt = p => p.feed.length ? new Date(p.feed[p.feed.length - 1].at).getTime() : 0;
+  const projects = me ? me.projects : [];
+  const latest = new Map(projects.map(p => [p.id, Discussions.events(p).reduce(
+    (last, event) => !last || Date.parse(event.at) > Date.parse(last.at) ? event : last, p.feed.at(-1))]));
+  const lastAt = p => Date.parse(latest.get(p.id)?.at) || 0;
   const grow = p => {
-    const ev = p.feed[p.feed.length - 1];
+    const ev = latest.get(p.id);
     return `<button class="gr-row${p.closed ? " arch" : ""}" data-grp="${p.id}">${pjIcon(p)}<span class="gr-t"><span class="gr-1"><b>${esc(p.name)}</b><span>${ev ? esc(listTime(ev.at, now)) : ""}</span></span><span class="gr-2">${membersText(me.members)} · ${esc(stageLine(p, me))}</span><span class="gr-3"><span>${ev ? "Entryx AI: " + esc(ev.title) : "Статусов пока нет"}</span>${badge(unreadG(p))}</span></span></button>`;
   };
   const byNews = list => [...list].sort((x, y) => lastAt(y) - lastAt(x));
