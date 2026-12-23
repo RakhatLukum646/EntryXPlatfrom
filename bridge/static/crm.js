@@ -714,14 +714,19 @@ function detail(d) {
 const serviceMode = location.pathname === "/service/crm";
 async function loadService() {
   const config = await api("/api/service/config"),
-    items = [];
-  let page;
-  do {
-    page = await api(
-      "/api/service/requests?status=all&limit=50&offset=" + items.length,
+    size = 50,
+    requestPage = (offset) =>
+      api(`/api/service/requests?status=all&limit=${size}&offset=${offset}`),
+    first = await requestPage(0),
+    items = [...first.items];
+  // Заявок сотни: следующие страницы берём пачками по 6, а не по одной.
+  for (let more = first.has_more, offset = size; more; offset += 6 * size) {
+    const pages = await Promise.all(
+      [0, 1, 2, 3, 4, 5].map((i) => requestPage(offset + i * size)),
     );
-    items.push(...page.items);
-  } while (page.has_more && page.items.length);
+    for (const page of pages) items.push(...page.items);
+    more = pages.every((page) => page.has_more);
+  }
   const objects =
     route === "objects"
       ? (await api("/api/service/business/objects")).items
