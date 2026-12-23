@@ -247,7 +247,8 @@ def fill(text: str, deal: dict) -> str | None:
     kind = door_kind(deal)
     values = {"deal": short_name(deal.get("name")), "deliveryDate": delivery_date(deal),
               "doorKind": kind, "doorKindDative": DOOR_DATIVE[kind],
-              "managerName": deal.get("managerName"),  # имя менеджера этого заказа: подставляет тот, кто показывает текст
+              # Имя менеджера этого заказа подставляет тот, кто показывает текст. Не назначен — обращаемся по роли.
+              "managerName": "менеджер" if deal.get("managerName") == "Не назначен" else deal.get("managerName"),
               "paymentRest": payment_rest(deal), "overdueDays": overdue_days(deal),
               "contractPaymentDue": deal.get("contractPaymentDue") or deal.get("paymentDue"),
               "ourRequisites": (PROCESS.get("requisites") or {}).get(ours) or "",
