@@ -96,8 +96,11 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
             option = options_of(step)[opt]
             values = {}
             for f in step.get("fields", []):
+                if f.get("type") == "date":
+                    values[f["key"]] = (datetime.now(BUSINESS_TZ).date().isoformat()
+                                        if f.get("not_past") else "2000-01-01")
+                    continue
                 values[f["key"]] = (f["choices"][0] if f.get("choices") else
-                                     "2000-01-01" if f.get("type") == "date" else
                                      "09:00" if f.get("type") == "time" else
                                      str(max(f.get("min", 0), 120)) if f.get("type") == "number" else
                                      "СНТ-1" if f.get("pattern") else "Тест")
