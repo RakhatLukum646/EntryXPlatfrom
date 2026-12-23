@@ -120,6 +120,25 @@ class SalesFlowTests(unittest.TestCase):
         self.assertTrue(any(kind == 'doc_check_skipped' and 'Не удалось прочитать' in text
                             for _, kind, text in self.store.events('sale')))
 
+    def test_p7_draft_mismatch_can_be_confirmed_without_approving_reviewers(self):
+        from core_context import Advisory, advisory_ok
+
+        self.to_sign()
+        files = {'sales_spec_draft': 'Спецификация № 1. Двери 10 шт. Итого 93000'}
+        with self.assertRaises(Advisory):
+            self.finish('П7/1', file_texts=files)
+        self.assertIsNotNone(self.row('П7/1'))
+        self.assertFalse(self.store.docs('sale', 'sales_spec_draft'))
+        token = advisory_ok.set(True)
+        try:
+            self.finish('П7/1', file_texts=files)
+        finally:
+            advisory_ok.reset(token)
+        self.assertTrue(self.store.docs('sale', 'sales_spec_draft'))
+        self.assertTrue(self.book.latest('sale', 'p7_checked')['blocked'])
+        self.assertTrue(any(kind == 'doc_check_skipped' for _, kind, _ in self.store.events('sale')))
+        self.assertIsNotNone(self.row('П7/3'))
+
     def test_complete_sale_goes_to_existing_sverka_with_same_deal_and_signed_docs(self):
         self.to_sign()
         self.finish('П7/1')

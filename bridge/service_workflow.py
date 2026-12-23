@@ -55,6 +55,15 @@ class ServiceWorkflow:
             row = db.execute('SELECT data FROM service_visits WHERE request_id=?', [str(request_id)]).fetchone()
             return json.loads(row['data']) if row else None
 
+    def get_many(self, request_ids):
+        ids = [str(i) for i in request_ids]
+        if not ids:
+            return {}
+        with self.connect() as db:
+            rows = db.execute('SELECT request_id,data FROM service_visits WHERE request_id IN ('
+                              + ','.join('?' * len(ids)) + ')', ids).fetchall()
+        return {row['request_id']: json.loads(row['data']) for row in rows}
+
     def assigned_ids(self, profile_id):
         with self.connect() as db:
             rows = db.execute('SELECT request_id,data FROM service_visits').fetchall()

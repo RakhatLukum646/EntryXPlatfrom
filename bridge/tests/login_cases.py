@@ -73,6 +73,40 @@ class OtherRolesAreClosed(Base):
             app.engine.store.add_task(task_id, deal_id, "SALES_NEW", 0, {"role": "manager", "card": "C"})
             app.auth.accounts.assign(task_id, deal_id, "manager", login, "test")
 
+    def test_admin_switch_uses_employee_scope(self):
+        client = self.client(ADMIN)
+        headers = {'X-Entryx-Switch': '1'}
+        enter, leave = '/api/session/employee', '/api/session/return'
+        users = [row['login'] for row in client.get('/api/whoami').json()['employees']]
+        self.assertTrue({MANAGER, OTHER, ACCOUNTANT}.issubset(users))
+        self.assertNotIn(ADMIN, users)
+        self.assertEqual(client.post(enter, json={'login': MANAGER}).status_code, 403)
+        for login in (ADMIN, 'rescue', 'missing'):
+            self.assertEqual(client.post(enter, headers=headers, json={'login': login}).status_code, 403)
+        self.assertEqual(client.post(enter, headers=headers, json={'login': MANAGER}).status_code, 200)
+        me = client.get('/api/whoami').json()
+        self.assertEqual(me['login'], MANAGER)
+        self.assertTrue(me['switched'])
+        self.assertFalse(me['admin'])
+        self.assertNotIn('employees', me)
+        self.assertEqual(client.get('/api/admin/staff').status_code, 403)
+        self.assertEqual(client.post(enter, headers=headers, json={'login': OTHER}).status_code, 403)
+        self.assertEqual(client.get('/api/me?agent=manager&deal_id=deal-b').status_code, 404)
+        self.assertEqual(client.get('/api/me?agent=manager&deal_id=deal-a').status_code, 200)
+        self.assertEqual(client.post(leave, headers=headers).status_code, 200)
+        self.assertEqual(client.get('/api/whoami').json()['login'], ADMIN)
+        self.assertEqual(self.client(MANAGER).post(leave, headers=headers).status_code, 403)
+
+    def test_switch_expires_with_either_account(self):
+        for login in (ADMIN, MANAGER):
+            client = self.client(ADMIN)
+            response = client.post('/api/session/employee', headers={'X-Entryx-Switch': '1'}, json={'login': MANAGER})
+            self.assertEqual(response.status_code, 200)
+            with app.auth.accounts.connect() as db:
+                db.execute('UPDATE core_accounts SET version=version+1 WHERE login=?', (login,))
+            self.assertEqual(client.get('/api/whoami').status_code, 401)
+            self.assertEqual(client.post('/api/session/return', headers={'X-Entryx-Switch':'1'}).status_code, 401)
+
     def test_scoped_analytics_reader(self):
         keys='/api/analytics-reader/key'
         path='/api/analytics-reader/summary'
@@ -471,6 +505,22 @@ class CrmDeleteDeal(Base):
 
 
 class CrmNewDealButton(Base):
+    def test_desktop_agent_only_runs_information_rules(self):
+        client = self.client(MANAGER)
+        self.assertIn("crm-agent.js", client.get("/crm").text)
+        self.assertEqual(client.get("/crm-assets/crm-agent.js").status_code, 200)
+        with patch.object(app.assistant, "answer", return_value=None) as answer:
+            response = client.post("/api/crm-agent/query", json={
+                "agent": "manager", "query": "Создай сделку и поставь задачу"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {"blocks": []})
+            only = answer.call_args.kwargs["only"]
+            self.assertIn("week", only)
+            self.assertFalse(only & {"task", "letter", "tell", "mention", "ask", "taskdraft"})
+        denied = self.client(ACCOUNTANT).post("/api/crm-agent/query", json={
+            "agent": "manager", "query": "Что на этой неделе?"})
+        self.assertEqual(denied.status_code, 403)
+
     def test_form_asset_and_who_may_create(self):
         admin = self.client(ADMIN)
         asset = admin.get("/crm-assets/crm-new-deal.js")

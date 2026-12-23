@@ -266,6 +266,7 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             "crm-layout.js",
             "crm-design.js",
             "crm-new-deal.js",
+            "crm-agent.js",
             "crm.css",
             "latin.woff2",
             "cyrillic.woff2",
@@ -747,11 +748,10 @@ def configure_crm(app, engine, crm, auth, lock, pto):
                 if not responsible or not data.get("late"):
                     raise HTTPException(409, "Шаг уже выполнен или срок изменился")
                 target = responsible["account"] or responsible["person"]
-                store.log(
-                    did,
-                    "group",
-                    f"{author}: @{target} Просрочен шаг «{data['action']}». Обновите статус, пожалуйста.",
-                )
+                late = f"Просрочен шаг «{data['action']}»"
+                text = (f"{late}, исполнитель не назначен. Назначьте, пожалуйста." if target == "Не назначен"
+                        else f"@{target} {late}. Обновите статус, пожалуйста.")
+                store.log(did, "group", f"{author}: {text}")
                 return {"ok": True}
             if action == "message":
                 message = str(body.get("text") or "").strip()

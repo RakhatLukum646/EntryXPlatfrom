@@ -24,7 +24,7 @@
   const date = (v, time = false) => new Date(v).toLocaleString('ru-RU', time ? {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'} : {day:'numeric',month:'long'});
   const role = () => state.roles.find(r => r.key === state.key) || {};
   const actor = () => state.user.login;
-  const name = () => state.user.admin ? role().people?.[0] || state.user.name : state.user.name;
+  const name = () => state.user.admin ? 'Администратор' : state.user.name;
   const advanceHeaders = () => ({'X-Entryx-Agent':state.key});
   async function loadAdvances() {
     const response=await fetch('/api/advances',{headers:advanceHeaders()});
@@ -70,34 +70,74 @@
   }
   const homeURL = () => url(location.pathname.startsWith('/service') ? '/service' : '/app', state.key, 'home');
 
+  window.addEventListener('storage',e=>{if(e.key==='entryx.session.changed')location.replace('/app?switch='+Date.now()+'#home');});
+  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
   // One persistent header for every mobile view. Page rendering never replaces it.
   class EntryxAppHeader extends HTMLElement {
     connectedCallback() {
       if(this.firstElementChild)return;
       this.innerHTML=`<header class="mobile-top"><a class="mobile-logo" href="#home" aria-label="На главный экран">${icon('spark')}</a><div class="mobile-top-actions"><details class="mobile-profile"><summary aria-label="Выбор роли"><span class="mobile-avatar" aria-hidden="true">Э</span><span class="mobile-person"><b data-header-name>Сотрудник</b><small data-header-role>Entryx</small></span><span class="mobile-counter"><span class="mobile-badge" data-header-count></span><span class="mobile-chevron">⌄</span></span></summary><div class="mobile-profile-menu"><p>Выбор роли</p><div data-header-roles></div><div data-header-tools></div><button data-header-logout>Выйти</button></div></details></div></header>`;
       this.querySelector('[data-header-logout]').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST'});location.assign('/login');});
+      this.addEventListener('click',async event=>{
+        const button=event.target.closest('[data-switch-login],[data-return-admin]');
+        if(!button || this.switching)return;
+        const login=button.dataset.switchLogin;
+        if(login && !confirm('Войти как '+button.innerText+'? Действия будут выполнены от имени сотрудника.'))return;
+        this.switching=true;
+        try{
+          const response=await fetch('/api/session/'+(login?'employee':'return'),{
+            method:'POST',headers:{'Content-Type':'application/json','X-Entryx-Switch':'1'},
+            body:JSON.stringify({login})
+          });
+          const result=await response.json();
+          if(!response.ok)throw Error(result.detail||'Профиль недоступен');
+          try{localStorage.setItem('entryx.session.changed',String(Date.now()));}catch{}
+          const next=new URL(result.next,location.origin);
+          next.searchParams.set('switch',Date.now());
+          location.replace(next.href);
+        }catch(error){this.switching=false;alert(error.message);}
+      });
+      this.addEventListener('input',event=>{
+        if(!event.target.matches('[data-staff-search]'))return;
+        const query=event.target.value.trim().toLowerCase();
+        this.querySelectorAll('[data-switch-login]').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(query));
+      });
       this.addEventListener('keydown',e=>{if(e.key==='Escape')this.querySelector('details').open=false;});
       this.update();
     }
     update() {
       if(!this.firstElementChild)return;
       const r=role(),a=access(),servicePage=location.pathname.startsWith('/service');
-      const displayName=state.headerName||name()||'Сотрудник';
+      const displayName=name()||state.headerName||'Сотрудник';
       this.querySelector('[data-header-name]').textContent=displayName;
-      this.querySelector('[data-header-role]').textContent=(r.roles||[r.title||'Entryx']).join(', ');
+      this.querySelector('[data-header-role]').textContent=state.user.admin?(r.roles?.join(', ')||'Все сделки'):(state.user.switched?'Замещение · ':'')+(r.roles||[r.title||'Entryx']).join(', ');
       this.querySelector('.mobile-avatar').textContent=displayName[0];
       this.querySelector('.mobile-avatar').classList.toggle('is-service',r.section==='service');
       this.querySelector('.mobile-logo').href=homeURL();
       const count=(state.headerCount??(state.core?.tasks?.length||state.visits?.items?.length||0))+pending().length;
       const badge=this.querySelector('[data-header-count]');badge.textContent=count||'';
       this.querySelector('.mobile-counter').classList.toggle('has-count',count>0);
-      const signature=JSON.stringify([state.roles,state.key,state.user.admin]);
+      const signature=JSON.stringify([state.roles,state.key,state.user]);
       if(this.roleSignature!==signature){
         this.roleSignature=signature;
-        const label=state.user.admin?'Выбор роли':'Профиль';
+        const label=state.user.admin?'Войти как сотрудник':'Профиль';
         this.querySelector('summary').setAttribute('aria-label',label);
         this.querySelector('.mobile-profile-menu p').textContent=label;
-        this.querySelector('[data-header-roles]').innerHTML=(state.user.admin?state.roles:[]).map(r=>`<a href="${esc(url('/app',r.key,'home'))}" ${r.key===state.key?'aria-current="page"':''}><b>${esc(r.people?.join(', ')||r.title)}</b><small>${esc(r.roles?.join(', ')||'')}</small></a>`).join('');
+        const list=this.querySelector('[data-header-roles]');
+        list.innerHTML=state.user.switched?'<button data-return-admin>← Вернуться в админку</button>':'';
+        if(state.user.admin){
+          const employees=state.user.employees||[];
+          list.innerHTML='<input data-staff-search type="search" placeholder="Имя, должность или логин" aria-label="Найти сотрудника">'+
+            employees.map(person=>{
+              const job=state.roles.find(item=>item.key===person.agent);
+              const title=job?.roles?.join(', ')||job?.title||'Сервис';
+              return `<button data-switch-login="${esc(person.login)}"><b>${esc(person.name)}</b><small>${esc(title)} · ${esc(person.login)}</small></button>`;
+            }).join('')+'<p>Разделы администратора</p>';
+          list.innerHTML+=state.roles.filter(item=>item.section!=='service'||item.key==='service-lead')
+            .map(item=>`<a href="${esc(url('/app',item.key,'home'))}" ${item.key===state.key?'aria-current="page"':''}>${esc(item.roles?.join(', ')||item.title)}</a>`).join('');
+        }else if(state.roles.length>1){
+          list.innerHTML+=state.roles.map(item=>`<a href="${esc(url('/app',item.key,'home'))}" ${item.key===state.key?'aria-current="page"':''}>${esc(item.roles?.join(', ')||item.title)}</a>`).join('');
+        }
         this.querySelector('[data-header-tools]').innerHTML=(state.user.admin?'<a href="/staff">Сотрудники и назначения</a><a href="/step-feedback">Сообщения о проблемах</a><a href="/sales/register">Сводная продаж и реестр</a><a href="/">Трекер проектов</a><a href="/analytics">Аналитика</a><a href="/tasks">Задачи процесса</a>':'')+(a.service?.key==='service-lead'?`<a href="${esc(url('/service',a.service.key,'new-task'))}">Создать задачу сервиса</a>`:'');
       }
     }

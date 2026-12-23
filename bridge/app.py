@@ -145,7 +145,11 @@ async def require_login(request: Request, call_next):
                 task_actor.reset(actor_token)
                 core_identity.reset(token)
         return await call_next(request)
-    login = auth.user(request.cookies.get(COOKIE))
+    login, request.state.operator, request.state.expires = auth.session(request.cookies.get(COOKIE))
+    if request.state.operator and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+        if path.startswith('/api/push/'):
+            return JSONResponse({'detail':'Уведомления устройства доступны в своём профиле'}, status_code=403)
+        log.info("staff session admin=%r employee=%r %s %r", request.state.operator, login, request.method, path)
     if not login:
         if request.method == "GET" and not path.startswith(("/api/", "/files/")) and path not in INTERNAL:
             nxt = path + (f"?{request.url.query}" if request.url.query else "")
@@ -167,7 +171,7 @@ async def require_login(request: Request, call_next):
         return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
     if auth.users[login].get('service_role') and not agents:
         if not (path.startswith('/api/service/') or path.startswith('/api/advances') or path.startswith('/service') or
-                path in {'/app','/','/api/agents','/api/whoami','/api/logout','/mobile-shell.js','/mobile-shell.css'}):
+                path in {'/app','/','/api/agents','/api/whoami','/api/session/return','/api/logout','/mobile-shell.js','/mobile-shell.css'}):
             return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     if agents is not None and not auth.users[login].get('service_role') and path in {'/status','/api/tracker','/api/tasks','/tasks'}:
         return JSONResponse({'detail':'Откройте свои задачи в приложении'},status_code=403)
@@ -262,7 +266,7 @@ async def login_api(request: Request) -> JSONResponse:
 @app.post("/api/logout")
 def logout_api(request: Request) -> JSONResponse:
     if device_id := request.cookies.get(DEVICE_COOKIE):
-        push_service.store.disconnect(device_id, request.state.user)
+        push_service.store.disconnect(device_id, request.state.operator or request.state.user)
     res = JSONResponse({"ok": True})
     res.delete_cookie(COOKIE, path="/")
     res.delete_cookie(ROLE_COOKIE, path="/")
@@ -270,10 +274,57 @@ def logout_api(request: Request) -> JSONResponse:
     return res
 
 
+def switchable(login, user):
+    if user.get('agents') is None:
+        return False
+    key = navigation.default(login)
+    return bool(key) and (key != 'foreman' or installation_switch.ENABLED)
+
+
+def session_response(request, login, operator=None):
+    expires = request.state.expires
+    session = auth.issue(login, expires=expires, operator=operator)
+    if (auth.session(session)[:2] != (login, operator)
+            or auth.session(request.cookies.get(COOKIE)) != (request.state.user, request.state.operator, expires)):
+        raise HTTPException(403, "Доступ изменился, войдите снова")
+    log.info("staff switch from=%r to=%r", request.state.user, login)
+    res = JSONResponse({"next": "/app?agent=" + quote(navigation.default(login), safe="") + "#home"},
+                       headers={"Cache-Control": "no-store"})
+    res.delete_cookie(ROLE_COOKIE, path="/")
+    res.set_cookie(COOKIE, session, max_age=max(0, expires - int(time.time())), httponly=True,
+                   samesite="lax", secure=_secure(request), path="/")
+    return res
+
+
+@app.post("/api/session/employee")
+def enter_employee(request: Request, body: dict):
+    if request.state.agents is not None or request.headers.get("X-Entryx-Switch") != "1":
+        raise HTTPException(403, "Только для администратора")
+    login = str(body.get("login") or "")
+    if not switchable(login, auth.users.get(login, {})):
+        raise HTTPException(403, "Сотрудник недоступен")
+    return session_response(request, login, request.state.user)
+
+
+@app.post("/api/session/return")
+def return_admin(request: Request):
+    if not request.state.operator or request.headers.get("X-Entryx-Switch") != "1":
+        raise HTTPException(403, "Нет исходной сессии администратора")
+    return session_response(request, request.state.operator)
+
+
 @app.get("/api/whoami")
 def whoami(request: Request) -> dict:
     login = request.state.user
-    return {"installation": "/installation" if installation_switch.ENABLED and (request.state.agents is None or bool(set(request.state.agents) & {'montazh','foreman','pto','priemka','manager','rukovoditel','zakupka','biot'})) else None,
+    extra = {}
+    if request.state.agents is None:
+        extra['employees'] = sorted(
+            (dict(login=key, name=user['name'], agent=navigation.default(key))
+             for key, user in auth.users.items() if switchable(key, user)),
+            key=lambda item: (item['name'].casefold(), item['login']))
+    elif request.state.operator:
+        extra['switched'] = True
+    return {**extra, "installation": "/installation" if installation_switch.ENABLED and (request.state.agents is None or bool(set(request.state.agents) & {'montazh','foreman','pto','priemka','manager','rukovoditel','zakupka','biot'})) else None,
             "login": login, "name": auth.users[login]["name"], 'admin':request.state.agents is None,
             'roles':auth.users[login].get('roles',[])}
 
@@ -747,6 +798,21 @@ async def rule_answer(agent: str, login: str, query: str, scope: str, only: set 
 def with_model_mark(stream: Iterator[str]) -> Iterator[str]:
     yield webchat.sse({"event": "model"})
     yield from stream
+
+
+@app.post("/api/crm-agent/query")
+async def crm_agent_query(request: Request):
+    """Only informational rules. Never dispatch card fills, commands or errands."""
+    body = await request.json()
+    agent = str(body.get("agent", ""))
+    check_agent(request, agent)
+    query = str(body.get("query", "")).strip()[:2000]
+    scope = str(body.get("deal_id") or "")[:8]
+    info = {"status", "where", "team", "turn", "mine", "week", "docs", "doc_find",
+            "summary", "projects", "news", "journal", "order", "hot", "overview",
+            "manager_orders", "managers", "factory_orders", "factories", "stage_orders",
+            "deferred", "cancelled", "money", "analytics", "people_load", "upcoming", "closed"}
+    return await rule_answer(agent, request.state.user, query, scope, only=info) or {"blocks": []}
 
 
 @app.post("/api/chat")

@@ -163,6 +163,12 @@ def converted_count(name, data):
         wb.close()
 
 
+# Номер строки в таблице позиций («1 | Дверь … | 12») — не количество дверей.
+ROW_NUMBER = re.compile(
+    r"(?m)^\|[ \t]*\d{1,4}[ \t]*(?=\|[^|\n]*[Дд][Вв][Ее][Рр][^|\n]*\|[^\n]*\d)"  # ячейки Excel и Word
+    r"|^[ \t]*\d{1,3}[ \t]+(?=(?:[А-ЯЁ]\w+[ \t]+)?[Дд]верь\b[^\n]*[ \t]\d{1,4}[ \t]*(?:шт\.?)?[ \t]*$)")  # строка из PDF
+
+
 def _is_contract(text):
     from doc_check import classify
     return bool(re.search(r"(?im)^[ \t|]*договор\s+(?:поставки|купли[-– ]продажи|№)", text)) or classify(text, {}) == "contract"
@@ -170,12 +176,12 @@ def _is_contract(text):
 
 def _fields(text):
     fields, details = {}, {}
-    flat = re.sub(r"[ \t]*\|[ \t|]*", " ", text).strip()
+    flat = re.sub(r"[ \t]*\|[ \t|]*", " ", ROW_NUMBER.sub("", text)).strip()
     for key, pattern in {
         "name": r"\b(?:объект\s*[:–-]\s*|(?=ЖК\s))([^\n,;]{2,150}?)(?=\s+[—–-]\s+\d+|\s*[\n,;]|\s*$)",
         "customerCompany": r"(?m)^\s*заказчик\b[ \t]*[:—–-]?[ \t]*([^\n,;]{2,150})",
         "objectAddress": r"адрес(?:\s+объекта)?\s*[:—–-]\s*([^\n]{3,300})",
-        "doorsCount": r"(?<![\d.,])\b(\d{1,6})\s+(?:(?:техническ|квартирн|межкомнатн|входн)\w*\s+)?двер",
+        "doorsCount": r"(?<![\d.,])\b(\d{1,6})(?:[^\S\n]+|\s+(?-i:(?=[а-я])))(?:(?:техническ|квартирн|межкомнатн|входн)\w*\s+)?двер",
     }.items():
         match = re.search(pattern, flat, re.I)
         if match:

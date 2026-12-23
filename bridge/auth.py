@@ -122,25 +122,42 @@ class Auth:
     def _sign(self, payload: str) -> str:
         return hmac.new(self.key, payload.encode(), hashlib.sha256).hexdigest()
 
-    def issue(self, login: str) -> str:
+    def issue(self, login: str, *, expires=None, operator=None) -> str:
         self.refresh()
-        payload = f"{login}|{int(time.time()) + SESSION_DAYS * 86400}|{self.users[login].get('session_version','1')}"
-        return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=") + "." + self._sign(payload)  # без «=»: cookie без кавычек
+        if expires is None:
+            expires = int(time.time()) + SESSION_DAYS * 86400
+        payload = f"{login}|{expires}|{self.users[login].get('session_version','1')}"
+        if operator:
+            payload = f"staff|{operator}|{self.users[operator]['session_version']}|{payload}"
+        return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=") + "." + self._sign(payload)
 
-    def user(self, cookie: str | None) -> str | None:
+    def session(self, cookie):
+        """Effective login, original administrator (if switched), original deadline."""
         self.refresh()
+        invalid = (None, None, 0)
         try:
             b64, sig = (cookie or "").rsplit(".", 1)
-            payload = base64.urlsafe_b64decode((b64 + "=" * (-len(b64) % 4)).encode()).decode()
-        except (ValueError, UnicodeDecodeError):
-            return None
-        if not hmac.compare_digest(sig, self._sign(payload)):
-            return None
-        try:
-            login, exp, version = payload.split('|')
-            return login if login in self.users and int(exp)>time.time() and hmac.compare_digest(version,self.users[login].get('session_version','1')) else None
+            payload = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)).decode()
+            if not hmac.compare_digest(sig, self._sign(payload)):
+                return invalid
+            fields = payload.split('|')
+            operator = None
+            if len(fields) == 6 and fields[0] == 'staff':
+                _, operator, revision, login, exp, version = fields
+                admin = self.users.get(operator, {})
+                if (not operator or admin.get('agents', []) is not None
+                        or admin.get('session_version') != revision or self.agents_of(login) is None):
+                    return invalid
+            else:
+                login, exp, version = fields
+            if login in self.users and int(exp) > time.time() and version == self.users[login].get('session_version','1'):
+                return login, operator, int(exp)
         except (ValueError, TypeError):
-            return None
+            pass
+        return invalid
+
+    def user(self, cookie: str | None) -> str | None:
+        return self.session(cookie)[0]
 
     def agents_of(self, login: str) -> list[str] | None:
         return self.users.get(login, {}).get("agents")

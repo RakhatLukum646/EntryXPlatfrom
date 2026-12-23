@@ -166,28 +166,51 @@ class ServiceBusiness:
             row=db.execute('SELECT body FROM service_request_terms WHERE id=?',(str(request_id),)).fetchone()
             return json.loads(row['body']) if row else None
     def snapshot(self,row,visit=None):
+        return self.snapshots([(row,visit)])[0]
+    def snapshots(self,pairs):
+        """Terms for a page of (row, visit) pairs: one connection, a write only for changed terms."""
+        objects={}
         with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            stored=db.execute('SELECT body FROM service_request_terms WHERE id=?',(str(row['id']),)).fetchone()
-            meta=json.loads(stored['body']) if stored else None
-            obj=self.object((meta or {}).get('object_id') or row.get('complex_id'))
-            if not meta:
-                meta={'id':str(row['id']),'version':0,'object_id':obj['id'] if obj else None,'defect':row.get('defect') or '', 'billing':'unreviewed','due_date':None,
-                  'source':row.get('source') or 'doorapp','received_at':row.get('received_at') or row.get('created_at'),
-                  'sla_snapshot':{k:obj[k] for k in ('sla_days','sla_calendar','sla_basis')} if obj else {}}
-            if not meta.get('due_date'):
-                sla=meta.get('sla_snapshot') or {}
-                base=(visit or {}).get('accepted_at') if sla.get('sla_basis')=='accepted' else meta['received_at']
-                if sla.get('sla_days') and (start:=as_day(base)):
-                    meta['due_date']=str(add_days(start,int(sla['sla_days']),sla.get('sla_calendar','calendar')))
-            if row.get('status')=='closed' and not meta.get('completed_at'):
-                meta['completed_at']=(visit or {}).get('reviewed_at') or row.get('closed_at') or instant()
-                meta['completed_on_time']=as_day(meta['completed_at'])<=as_day(meta['due_date']) if meta.get('due_date') else None
-            db.execute('INSERT INTO service_request_terms VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
-                       (str(row['id']),meta['version'],json.dumps(meta,ensure_ascii=False)))
-        due=as_day(meta.get('due_date'))
-        return {**meta,'overdue':bool(due and due<today() and row.get('status') not in {'closed','cancelled'}),
-                'days_left':(due-today()).days if due else None,'object':obj}
+            known={r['id'] for r in db.execute('SELECT id FROM service_objects')}
+            def find(identifier):
+                key=str(identifier)
+                if key not in objects:objects[key]=self.object(key) if key in known else None
+                return objects[key]
+            def terms(row,visit):
+                stored=db.execute('SELECT body FROM service_request_terms WHERE id=?',(str(row['id']),)).fetchall()
+                stored=stored[0]['body'] if stored else None
+                meta=json.loads(stored) if stored else None
+                obj=find((meta or {}).get('object_id') or row.get('complex_id'))
+                if not meta:
+                    meta={'id':str(row['id']),'version':0,'object_id':obj['id'] if obj else None,'defect':row.get('defect') or '', 'billing':'unreviewed','due_date':None,
+                      'source':row.get('source') or 'doorapp','received_at':row.get('received_at') or row.get('created_at'),
+                      'sla_snapshot':{k:obj[k] for k in ('sla_days','sla_calendar','sla_basis')} if obj else {}}
+                if not meta.get('due_date'):
+                    sla=meta.get('sla_snapshot') or {}
+                    base=(visit or {}).get('accepted_at') if sla.get('sla_basis')=='accepted' else meta['received_at']
+                    if sla.get('sla_days') and (start:=as_day(base)):
+                        meta['due_date']=str(add_days(start,int(sla['sla_days']),sla.get('sla_calendar','calendar')))
+                if row.get('status')=='closed' and not meta.get('completed_at'):
+                    meta['completed_at']=(visit or {}).get('reviewed_at') or row.get('closed_at') or instant()
+                    meta['completed_on_time']=as_day(meta['completed_at'])<=as_day(meta['due_date']) if meta.get('due_date') else None
+                body=json.dumps(meta,ensure_ascii=False)
+                return meta,obj,body if body!=stored else None
+            found=[terms(row,visit) for row,visit in pairs]
+            changed=[i for i,item in enumerate(found) if item[2] is not None]
+            if changed:
+                db.execute('BEGIN IMMEDIATE')
+                for i in changed:
+                    # Re-read under the write lock so a concurrent save_terms is not overwritten.
+                    found[i]=meta,obj,body=terms(*pairs[i])
+                    if body is not None:
+                        db.execute('INSERT INTO service_request_terms VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
+                                   (str(pairs[i][0]['id']),meta['version'],body))
+        result=[]
+        for (row,_),(meta,obj,_body) in zip(pairs,found):
+            due=as_day(meta.get('due_date'))
+            result.append({**meta,'overdue':bool(due and due<today() and row.get('status') not in {'closed','cancelled'}),
+                           'days_left':(due-today()).days if due else None,'object':obj})
+        return result
     def save_terms(self,row,value,actor,visit=None):
         current=self.snapshot(row,visit)
         with self.connect() as db:

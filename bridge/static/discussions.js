@@ -30,18 +30,23 @@ window.Discussions = (() => {
   .dx-pin .turn{flex:1;width:auto;border:none;padding-inline:12px;min-width:0}
   .dx-btn,.dx-tabs button,#dx-room button,.dx-row{border:0;font:inherit;cursor:pointer;background:transparent;color:inherit;font-weight:600}
   .dx-pin .dx-btn{background:#edf2fe;color:#2457d6;border-radius:20px;padding:8px 12px;font-size:13px;gap:6px}
-  .dx-tabs,#dx-room .dx-rights{padding:3px;background:#f4f4f2;border-radius:13px;gap:0}
-  .dx-tabs{margin:10px 0}
-  .dx-tabs button,#dx-room .dx-rights button{flex:auto;padding:9px 3px;color:#5f6368;border-radius:10px;font-size:14px;white-space:nowrap}
-  .dx-tabs button[aria-pressed=true],#dx-room .dx-rights button[aria-pressed=true]{background:white;color:#16181d;box-shadow:0 1px 3px #0002}
+  #dx-room .dx-rights{padding:3px;background:#f4f4f2;border-radius:13px;gap:0}
+  .dx-tabs{margin:10px 0;gap:8px;overflow-x:auto}
+  .dx-tabs button{flex:none;padding:8px 14px;border:1px solid #d6d8dc;border-radius:20px;font-size:14px;white-space:nowrap}
+  .dx-tabs button[aria-pressed=true]{background:#16181d;border-color:#16181d;color:white}
+  #dx-room .dx-rights button{flex:auto;padding:9px 3px;color:#5f6368;border-radius:10px;font-size:14px;white-space:nowrap}
+  #dx-room .dx-rights button[aria-pressed=true]{background:white;color:#16181d;box-shadow:0 1px 3px #0002}
   .dx-row{width:100%;text-align:left;color:#16181d;font-size:15px;padding:13px 8px;border-bottom:1px solid #ebebe8}
   .dx-row>span:nth-child(2),.dx-person div,.dx-context div,#dx-room .dx-head b,#dx-room [data-dx=step] span,.dx-menu button span{flex:1;overflow-wrap:anywhere;min-width:0}
   .dx-row span:last-child{text-align:right;flex:none}
   .dx-row small,#dx-room small,.dx-file small{display:block;font-weight:400;font-size:13px;color:#5f6368;margin-top:3px}
-  .dx-row i,.dx-tabs i,.dx-event i{display:inline-block;background:#6d3fd1;color:white;border-radius:20px;font:600 12px system-ui;padding:2px 6px;margin:3px 0 0 4px}
+  .dx-row i,.dx-notice i,.dx-tabs i,.dx-event i{display:inline-block;background:#2457d6;color:white;border-radius:20px;font:600 12px system-ui;padding:2px 6px;margin:3px 0 0 4px}
+  .dx-tabs i{background:none;color:#2457d6;padding:0;margin:0 0 0 6px;font-size:14px}.dx-tabs button[aria-pressed=true] i{color:white}
   .dx-mark,.dx-avatar{flex:none;display:grid;place-items:center;width:38px;height:38px;color:white;border-radius:50%;font-size:15px;font-weight:600}
-  .dx-mark{color:#6d3fd1;background:#f1ebfe}.dx-done .dx-mark{background:#e8f6ec;color:#15803d}
-  .dx-event{display:grid;gap:7px;background:#f1ebfe;color:#3c4043;padding:15px;border-radius:16px;margin:8px 12px;overflow-wrap:anywhere;line-height:1.45;font-size:14px}
+  .dx-mark{color:#6d3fd1;background:#f1ebfe;border-radius:12px}.dx-done .dx-mark{background:#f4f4f2;color:#5f6368}
+  .dx-done b,.dx-row.dx-done>span:nth-child(2){color:#5f6368}.dx-tick{color:#15803d;margin-left:auto}
+  .dx-event{display:grid;gap:7px;background:#f1ebfe;color:#3c4043;padding:15px;border-radius:16px;flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.45;font-size:14px}
+  .g-av.dx-bot{background:#6d3fd1;color:white}
   .dx-event b{font-size:16px;color:#16181d}.dx-event small,.dx-event button{color:#6d3fd1;font-weight:600}
   .dx-event button{background:white;border:1px solid #d6c6fa;border-radius:12px;padding:11px;margin-top:5px}.dx-event i{margin-left:auto}
   .dx-file{padding:11px;border-radius:12px;background:white;color:#16181d;margin:6px 0;overflow-wrap:anywhere;text-decoration:none;border:1px solid #ebebe8}
@@ -63,14 +68,17 @@ window.Discussions = (() => {
   #dx-room .dx-menu button,#dx-room label{display:flex;align-items:center;gap:12px;width:100%;border-bottom:1px solid #ebebe8;text-align:left;padding:13px 2px;font-size:15px;font-weight:500}
   #dx-room .dx-menu button:last-child{border:0}
   #dx-room .dx-menu [data-dx=invite]{color:#2457d6}
-  #dx-room .dx-message{align-items:flex-end;margin:10px 0;gap:7px}
+  #dx-room .dx-message{align-items:flex-start;margin:10px 0;gap:7px}
   #dx-room .dx-message .dx-avatar{height:30px;width:30px;font-size:13px}
-  #dx-room .dx-bubble{max-width:83%;padding:10px 13px;border-radius:16px 16px 16px 4px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f4f2}
+  #dx-room .dx-col{display:flex;flex-direction:column;align-items:flex-start;max-width:83%;min-width:0}
+  #dx-room .dx-col.dx-right{align-items:flex-end;margin-left:auto}
+  #dx-room .dx-col>small{font-size:11px;margin-top:3px}
+  #dx-room .dx-bubble{max-width:100%;padding:10px 13px;border-radius:16px 16px 16px 4px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f4f2}
   #dx-room .dx-bubble strong{color:#2457d6}
-  #dx-room .dx-own{background:#2457d6;color:white;margin-left:auto;border-radius:16px 16px 4px 16px}
+  #dx-room .dx-own{background:#2457d6;color:white;border-radius:16px 16px 4px 16px}
   #dx-room .dx-own strong{color:white;text-decoration:underline}
-  #dx-room .dx-own>small{color:#d6e5ff}#dx-room .dx-bubble>small{text-align:right;font-size:11px}
   #dx-room .dx-system{text-align:center;color:#5f6368;font-size:12px;margin:12px 0}
+  #dx-room .dx-system span{display:inline-block;background:#f4f4f2;border-radius:10px;padding:6px 11px}
   #dx-room .dx-error{color:#b42318;padding:0 14px;background:white}
   #dx-room .dx-bottom{padding-bottom:max(12px,env(safe-area-inset-bottom));border-top:1px solid #ebebe8}
   #dx-room .dx-bottom .dx-line{gap:4px}
@@ -86,7 +94,8 @@ window.Discussions = (() => {
   #dx-room.dx-new [data-dx=close]{font-weight:500;color:#2457d6;padding-right:0}
   #dx-room .dx-caption{color:#5f6368;font-weight:500;font-size:13px;margin:15px 0 6px}
   #dx-room .dx-context{background:#f4f4f2;border-radius:14px;padding:11px}
-  #dx-room .dx-search{background:#f4f4f2;padding:0 13px;border-radius:12px;margin-top:10px}
+  #dx-room .dx-search{background:white;border:1px solid #d6d8dc;padding:0 14px;border-radius:24px;margin-top:10px}
+  #dx-room .dx-cap{text-transform:uppercase;letter-spacing:.06em;font-size:12px}
   #dx-room .dx-search input[type=search]{background:transparent;border:0;padding-inline:0}
   #dx-room .dx-person{border-bottom:1px solid #ebebe8;padding:8px 0}
   #dx-room .dx-person button{color:#2457d6;padding-inline:0;font-size:13.5px}
@@ -102,10 +111,21 @@ window.Discussions = (() => {
   const find = q => dlg.querySelector(q);
   let rooms=[], tab=0, active=null, redraw, navigate, crmId, loading=false;
   const link = f => `<a class="dx-file" href="${base}/files/${encodeURIComponent(f.file||f.id)}">${icon.doc}<span>${esc(f.filename)}<small>${esc(f.filename.split('.').pop().toUpperCase())} · ${f.bytes>=1048576?(f.bytes/1048576).toLocaleString('ru',{maximumFractionDigits:1})+' МБ':Math.ceil(f.bytes/1024)+' КБ'} · v${esc(f.version)}</small></span></a>`;
-  const stamp=at=>new Date(at).toDateString()===new Date().toDateString()?time(at):day(at);
-  const row = d => `<button type="button" class="dx-row ${d.resolved?'dx-done':''}" data-room="${d.id}"><span class="dx-mark">${d.resolved?icon.check:icon.chat}</span><span>${esc(d.project)}<small>Шаг «${esc(d.title)}»</small></span><span><small>${stamp(d.updated)}</small>${d.unread?`<i>${d.unread}</i>`:''}</span></button>`;
+  const stamp=at=>{const d=new Date(at),days=Math.round((new Date().setHours(0,0,0,0)-new Date(d).setHours(0,0,0,0))/864e5);
+    if(!days)return time(at);if(days>6)return day(at);const w=d.toLocaleDateString('ru-RU',{weekday:'short'});return w[0].toUpperCase()+w.slice(1);};
+  const tick=d=>d.resolved?`<span class="dx-tick">${icon.check}</span>`:'';
+  const row = d => `<button type="button" class="dx-row ${d.resolved?'dx-done':''}" data-room="${d.id}"><span class="dx-mark">${icon.chat}</span><span>${esc(d.project)}<small>Шаг «${esc(d.title)}»</small></span><span><small>${stamp(d.updated)}</small>${d.unread?`<i>${d.unread}</i>`:tick(d)}</span></button>`;
+  // Use the same columns as the project feed. CRM keeps its own compact rows.
+  function notificationRow(d){
+    return `<button type="button" class="gr-row dx-notice ${d.resolved?'dx-done':''}" data-room="${esc(d.id)}">
+      <span class="sq dx-mark">${icon.chat}</span>
+      <span class="gr-t">
+        <span class="gr-1"><b>${esc(d.project)}</b><span>${stamp(d.updated)}</span></span>
+        <span class="gr-3"><span>Шаг «${esc(d.title)}»</span>${d.unread?`<i>${esc(d.unread)}</i>`:tick(d)}</span>
+      </span></button>`;
+  }
   function list(){
-    const group=(title,items)=>items.length?`<div class="cap">${title} · ${items.length}</div>`+items.map(row).join(''):'';
+    const group=(title,items)=>items.length?`<div class="cap">${title} · ${items.length}</div>`+items.map(notificationRow).join(''):'';
     if(tab===1)return rooms.length?group('Открытые',rooms.filter(d=>!d.resolved))+group('Решённые',rooms.filter(d=>d.resolved)):'<div class="cap">Обсуждений пока нет</div>';
     return group('Обсуждения',rooms.filter(d=>!d.resolved||d.unread));
   }
@@ -155,7 +175,8 @@ window.Discussions = (() => {
   const error=e=>{if(find('.dx-error'))find('.dx-error').textContent=e.message || 'Проверьте соединение';};
   const closeBtn=`<button type="button" data-dx="close" aria-label="Назад">${icon.back}</button>`;
   const composer=`<div class="dx-tags"></div><div class="dx-line"><button type="button" data-dx="file" aria-label="Прикрепить файл">${icon.plus}</button><textarea rows="1" maxlength="10000" placeholder="Сообщение"></textarea><button type="button" aria-label="Записать голосовое сообщение" data-dx="record">${icon.mic}</button><button class="dx-primary" data-dx="send" aria-label="Отправить">${icon.send}</button></div><input type="file" hidden><small class="dx-filename"></small>`;
-  const avatar=name=>`<span aria-hidden="true" class="dx-avatar" style="background:${['#2457D6','#BE185D','#0F7490','#6D3FD1','#B45309'][(name||'').charCodeAt(0)%5]||'#2457D6'}">${esc((name||'?')[0])}</span>`;
+  const tone=name=>['#2457D6','#BE185D','#0F7490','#6D3FD1','#B45309'][(name||'').charCodeAt(0)%5]||'#2457D6';
+  const avatar=name=>`<span aria-hidden="true" class="dx-avatar" style="background:${tone(name)}">${esc((name||'?')[0])}</span>`;
   const countPeople=n=>n+' '+(n%10===1&&n%100!==11?'человек':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'человека':'человек');
   function roster(a){
     const query=find('input[type=search]').value.trim().toLowerCase();
@@ -211,12 +232,12 @@ window.Discussions = (() => {
     const total=new Set([...Object.keys(a.people),a.me]).size;
     dlg.innerHTML=`<div class="dx-head dx-line"><b>Новое обсуждение</b><button data-dx="close">Отмена</button></div>
       <div class="dx-scroll">
-        <div class="dx-context">${avatar(project)}<div><b>${esc(project)}</b><small>${esc(a.title)}</small></div></div>
+        <div class="dx-context">${avatar(project)}<div><b>${esc(project)}</b><small>Шаг «${esc(a.title)}»</small></div></div>
         <div class="dx-caption">Что обсудить</div>
         <textarea aria-label="Что обсудить" maxlength="10000" rows="3" placeholder="Напишите вопрос, позовите коллегу через @"></textarea><div class="dx-tags"></div>
         <div class="dx-search">${icon.search}<input type="search" placeholder="Имя или роль"></div>
-        <div class="dx-caption">Участники</div><div class="dx-selected"></div>
-        <div class="dx-caption">Есть в сделке</div><div class="dx-available"></div>
+        <div class="dx-caption dx-cap">Участники</div><div class="dx-selected"></div>
+        <div class="dx-caption dx-cap">Есть в сделке</div><div class="dx-available"></div>
         <div class="dx-caption">Все участники сделки · ${countPeople(total)}</div>
         <div class="dx-rights" role="group" aria-label="Все участники сделки"><button data-dx="rights" data-mode="read" aria-pressed="true">Могут читать</button><button data-dx="rights" data-mode="write" aria-pressed="false">Могут писать</button></div></div>
       <div class="dx-error" role="alert"></div><div class="dx-bottom"><button class="dx-primary" data-dx="send">Открыть обсуждение</button></div>`;
@@ -225,15 +246,15 @@ window.Discussions = (() => {
   }
   function bubble(a,m){
     const who=esc(m.author);
-    if(m.kind==='invite'||m.kind==='resolve')return `<div class="dx-system">${who} · ${m.kind==='invite'?'Добавлен участник '+esc(m.body):'Обсуждение решено'}</div>`;
+    if(m.kind==='invite'||m.kind==='resolve')return `<div class="dx-system"><span>${m.kind==='invite'?who+' добавил(а): '+esc(m.body):'Обсуждение решено · '+who}</span></div>`;
     let body=esc(m.body);
     for(const id of JSON.parse(m.mentions)){
       const name=esc(a.members[id]);
       if(name)body=body.replaceAll('@'+name,`<strong>@${name}</strong>`);
     }
     const own=m.uid===a.me;
-    return (m.kind==='open'?`<div class="dx-system">${who} открыл обсуждение · ${new Date(m.at).toDateString()===new Date().toDateString()?'сегодня':day(m.at)}</div>`:'')+
-      `<div class="dx-message ${own?'dx-mine':''}">${own?'':avatar(m.author)}<div class="dx-bubble ${own?'dx-own':''}">${own?'':`<b>${who}</b><br>`}${body}${m.file?link(m):''}<small title="${day(m.at)}">${time(m.at)}</small></div></div>`;
+    return (m.kind==='open'?`<div class="dx-system"><span>${who} открыл обсуждение · ${new Date(m.at).toDateString()===new Date().toDateString()?'сегодня':day(m.at)}</span></div>`:'')+
+      `<div class="dx-message">${own?'':avatar(m.author)}<div class="dx-col ${own?'dx-right':''}"><div class="dx-bubble ${own?'dx-own':''}">${own?'':`<b style="color:${tone(m.author)}">${who}</b><br>`}${body}${m.file?link(m):''}</div><small title="${day(m.at)}">${time(m.at)}</small></div></div>`;
   }
   function header(a){
     const d=a.room;
@@ -446,12 +467,12 @@ window.Discussions = (() => {
     pin(t,p){
       if(!t)return '';
       const d=rooms.find(r=>!r.resolved&&r.deal===p.id&&(r.task===t.id||r.step===t.step_id));
-      return `<button class="dx-btn" ${d?'data-room="'+d.id+'"':'data-dx-task="'+esc(t.id)+'" data-project="'+esc(p.name)+'"'}>${icon.chat}${d?'Обсуждение · '+d.unread:'Открыть обсуждение'}</button>`;
+      return `<button class="dx-btn" ${d?'data-room="'+d.id+'"':'data-dx-task="'+esc(t.id)+'" data-project="'+esc(p.name)+'"'}>${icon.chat}${d?'Обсуждение'+(d.unread?' · '+d.unread:''):'Открыть обсуждение'}</button>`;
     },
     tabs:()=>`<div class="dx-tabs">${['Все','Обсуждения','Лента ЖК'].map((v,i)=>`<button data-dx-tab="${i}" aria-pressed="${tab===i}">${v}${i===1&&rooms.some(d=>d.alerts)?`<i>${rooms.filter(d=>d.alerts).length}</i>`:''}</button>`).join('')}</div>`,
     get tab(){return tab;},
     list,
     events,
-    card:({dx:d,done})=>`<div class="dx-event"><small>${icon.chat} Entryx AI · обсуждение</small><b>${done?esc(d.resolver)+' · Обсуждение решено':esc(d.creator)+' открыл обсуждение'}</b>Шаг «${esc(d.title)}». ${esc(d.topic.slice(0,150))}<button class="dx-btn" data-room="${d.id}">${icon.chat} Зайти в обсуждение ${d.unread?`<i>${d.unread}</i>`:''}</button></div>`
+    card:({dx:d,done})=>`<div class="g-row"><span class="g-av dx-bot">${icon.chat}</span><div class="dx-event"><small>Entryx AI · обсуждение</small><b>${done?esc(d.resolver)+' · Обсуждение решено':esc(d.creator)+' открыл обсуждение'}</b>Шаг «${esc(d.title)}». ${esc(d.topic.slice(0,150))}<button class="dx-btn" data-room="${d.id}">${icon.chat} Зайти в обсуждение ${d.unread?`<i>${d.unread}</i>`:''}</button></div></div>`
   };
 })();

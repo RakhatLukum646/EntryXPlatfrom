@@ -60,3 +60,10 @@ body:has(>entryx-app-header)>.service-shell{min-height:calc(100dvh - var(--entry
 .mobile-shell .mobile-new-deal{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin:6px 0 12px;padding:14px 16px;border:0;border-radius:18px;background:#16181d;color:#fff;font:inherit;font-size:16px;font-weight:600;cursor:pointer}.mobile-shell .mobile-new-deal svg{width:20px;height:20px}.mobile-shell .mobile-new-deal:active{transform:scale(.99)}
 /* Плитки одного размера (правка Юсупа 18.12): без «широких», все колонки и строки равные. */
 .mobile-tiles{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));grid-auto-rows:1fr}.mobile-tile.wide{grid-column:auto}
+
+.mobile-profile-menu [data-staff-search]{box-sizing:border-box;width:100%;padding:10px 12px;border:1px solid #dfe3ec;background:white;border-radius:10px;font:inherit;font-size:16px;position:sticky;top:0}
+.mobile-profile-menu [data-switch-login]{overflow-wrap:anywhere;cursor:pointer}
+.mobile-profile-menu [data-switch-login][hidden]{display:none}
+.mobile-profile-menu [data-switch-login]:hover{background:#f4f4f2}
+.mobile-profile-menu [data-return-admin]{color:#2457d6;background:#eef3ff;font-weight:600}
+.mobile-profile-menu [data-header-roles] p{padding:12px 10px 4px;border-top:1px solid #eee;font-size:11px;color:var(--muted);text-transform:uppercase}
