@@ -1,6 +1,6 @@
 (()=>{
 const el=(tag,text)=>{let x=document.createElement(tag);x.textContent=text??'';return x};
-const style=el('style','.p7{font:14px/1.45 system-ui;color:#232634;background:white;padding:14px;border:1px solid #dedfe5;border-radius:16px;display:block;margin:14px 0;overflow-wrap:anywhere}.p7>div{border-top:1px solid #eee;padding:9px 0}.p7 b{display:block}.p7 details{font-size:13px;margin:6px 0}.p7 summary{cursor:pointer}.p7 button{background:#eef2ff;color:#274ab7;font:inherit;border-radius:9px;padding:7px 11px;border:0;margin-top:7px;cursor:pointer}.p7 small{display:block;color:#696e80}.p7 .stop{color:#a52b25;font-weight:600}');
+const style=el('style','.p7{font:14px/1.45 system-ui;color:#232634;background:white;padding:14px;border:1px solid #dedfe5;border-radius:16px;display:block;margin:14px 0;overflow-wrap:anywhere}.p7>div{border-top:1px solid #eee;padding:9px 0}.p7 b{display:block}.p7 details{font-size:13px;margin:6px 0}.p7 summary{cursor:pointer}.p7 button{background:#eef2ff;color:#274ab7;font:inherit;border-radius:9px;padding:7px 11px;border:0;margin-top:7px;cursor:pointer}.p7 small{display:block;color:#696e80}.p7 .advisory{color:#875700;font-weight:600}');
 document.head.append(style);
 window.p7Block=(id,agent,step)=>{let x=el('section','Проверка ИИ…');x.className='p7';Object.assign(x.dataset,{id,agent,step});return x.outerHTML};
 const cache=new Map(), refs=new WeakMap();let seq=0;
@@ -36,13 +36,22 @@ function render(x,d){
  if(d.history.length||d.versions.length){let det=el('details');det.append(el('summary','История согласований и проверок'));
  for(let a of d.history)det.append(el('p',[a.step,a.actor,new Date(a.at).toLocaleString('ru'),a.label].join(' · ')));
  for(let a of d.versions)det.append(el('small',a.step+' · '+new Date(a.at).toLocaleString('ru')+' · '+(a.issues.join(', ')||'Без блокировок')));x.append(det)}
- if(d.blocked.length){let stop=el('p','Нельзя отправить. '+d.blocked.join(', ')+'. Исправьте документы или согласуйте допустимый риск.');stop.className='stop';x.append(stop)}
+ if(d.blocked.length){
+  const note=el('p','Проверка носит рекомендательный характер. Проверьте отмеченные пункты.');
+  for(const reason of d.blocked){
+   if(!d.rows.some(row=>row.title===reason))note.append(' '+reason);
+  }
+  note.className='advisory';
+  if(['П7/1','П7/5','П7/6'].includes(d.step))
+   note.append(' Можно исправить документы или отправить их и подтвердить продолжение с замечаниями.');
+  x.append(note)
+ }
 }
 window.p7Render=render;
 async function review(x,decision,refer,annex){
  if(!x.isConnected)return;
  const {id,agent,step}=x.dataset,box=x.closest('[data-activity],[data-task]')||x.parentElement;
- const btn=box.querySelector('[data-ans][data-i="0"],[data-action="answer"][data-key="0"]');
+ // The answer endpoint requests confirmation for findings. Leave button state to the task form.
  const fields={},inputs={};
  for(let k of ['salesContractRegistry','paymentDays','ourCompany']){
   let input=box.querySelector('[data-field="'+k+'"],[data-k="fld:'+id+':'+k+'"]');
@@ -54,7 +63,6 @@ async function review(x,decision,refer,annex){
  let token=JSON.stringify([id,fields,...files.map(([k,f])=>[k,refs.get(f)||refs.set(f,++seq).get(f)])]);
  const draw=d=>{
   render(x,d);
-  if(btn)btn.disabled=!!d.blocked.length;
   for(let [k,i] of Object.entries(inputs)){
    let value=d.facts[k==='salesContractRegistry'?'customerContractNumber':k];
    if(value&&!i.value){i.value=value;if(chat)S.draft[i.dataset.k]=value}
@@ -62,7 +70,6 @@ async function review(x,decision,refer,annex){
   }
  };
  if(!decision&&refer===undefined&&cache.has(token))return draw(cache.get(token));
- if(btn)btn.disabled=true;
  x.textContent='Проверка ИИ…';x._token=token;
  try{
   const body={agent,task_id:id,fields,decision,refer,annex:annex?await (chat?readB64(annex):fileData(annex,'p7_annex')):undefined,files:await Promise.all(files.map(async([kind,f])=>({...await (chat?readB64(f):fileData(f,kind)),kind})))};
