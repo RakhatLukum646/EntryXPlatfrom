@@ -21,6 +21,7 @@ class PushService:
         self.thread = None
         self.advances = None
         self.flush_discussions = None
+        self.flush_payments = None
         self.discussion_allowed = lambda login, payload: False
         self.advance_eligible = lambda login, agent: False
 
@@ -32,6 +33,8 @@ class PushService:
             return
         if self.flush_discussions:
             self.flush_discussions()
+        if self.flush_payments and self.sender is not None:
+            self.flush_payments()
         if self.advances is not None and self.sender is not None:
             while not self.stop_event.is_set():
                 notices = self.advances.pending_notices()

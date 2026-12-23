@@ -37,7 +37,8 @@ class FirebaseSender:
 
     def send(self, token: str, payload: dict):
         m = self.messaging
-        url = self.public_url + '/app?' + urlencode({'agent': payload['agent']}) + '#notif'
+        url = self.public_url + '/app?' + urlencode({'agent': payload['agent']}) + (
+            '#requests' if payload['kind'] == 'payment' else '#notif')
         title = payload.get('title') or TITLES.get(payload['kind'], TITLES['info'])
         body = payload.get('body') or 'Откройте уведомления EntryX, чтобы посмотреть подробности.'
         message = m.Message(token=token, data={**payload, 'url': url},

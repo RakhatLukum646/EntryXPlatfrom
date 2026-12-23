@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ENTRYX · Учёт и платежи</title>
+<link rel="stylesheet" href="/payment-assets/payment-accounting.css">
+<script defer src="/payment-assets/payment-accounting.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="logo"><i><b></b></i><div>ENTRYX<small>Учёт и платежи</small></div></div>
+    <div class="navh">Работа</div>
+    <button class="nav" data-section="today"><span class="ic">◷</span>Сегодня</button>
+    <button class="nav on" data-section="requests"><span class="ic">▤</span>Заявки<span class="cnt" id="count"></span></button>
+    <div class="navh">Деньги</div>
+    <button class="nav" data-section="operations"><span class="ic">≡</span>Реестр операций</button>
+    <a class="nav" href="/app#requests"><span class="ic">‹</span>В приложение</a>
+    <div class="me"><div class="b" id="profile"></div><div class="xs">Учёт и платежи</div></div>
+  </aside>
+  <main>
+    <div class="top">
+      <div class="search"><input id="q" aria-label="Поиск" placeholder="Поиск: номер, контрагент, объект…" autocomplete="off"></div>
+      <a class="iconb" href="/app#requests">В приложение</a>
+    </div>
+    <div class="view" id="view" aria-live="polite">Загрузка заявок…</div>
+  </main>
+  <div class="sheet" id="sheet"></div>
+</div>
+</body>
+</html>

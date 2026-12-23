@@ -115,6 +115,26 @@ class PushStore:
                 db.execute('INSERT INTO push_job(device_id,event_key,agent,payload,available_at) VALUES(?,?,?,?,?)',
                            (device['id'], key, device['agent'], json.dumps(payload), now))
 
+    def queue_payment(self, notice_id, request_id, recipients, at):
+        from datetime import datetime
+        created = datetime.fromisoformat(at).timestamp()
+        key = hashlib.sha256(f"payment:{notice_id}:{request_id}".encode()).hexdigest()
+        now = time.time()
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for login in recipients:
+                devices = db.execute('SELECT id,agent FROM push_device WHERE login=? AND subscribed_at<=?',
+                                     (login, created)).fetchall()
+                for device in devices:
+                    if not db.execute('INSERT OR IGNORE INTO push_seen VALUES(?,?,?)',
+                                      (device['id'], key, now)).rowcount:
+                        continue
+                    payload = {'agent': device['agent'], 'kind': 'payment', 'deal_id': '',
+                               'notification_id': key, 'title': 'EntryX · Заявка на оплату',
+                               'body': 'Статус заявки изменился. Откройте раздел «Заявки».'}
+                    db.execute('INSERT INTO push_job(device_id,event_key,agent,payload,available_at) VALUES(?,?,?,?,?)',
+                               (device['id'], key, device['agent'], json.dumps(payload), now))
+
     def remove(self, device_id: str, token: str):
         with self.db() as db:
             db.execute('DELETE FROM push_device WHERE id=? AND token=?', (device_id, token))

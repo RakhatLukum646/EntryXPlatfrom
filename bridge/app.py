@@ -171,6 +171,7 @@ async def require_login(request: Request, call_next):
         return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
     if auth.users[login].get('service_role') and not agents:
         if not (path.startswith('/api/service/') or path.startswith('/api/advances') or path.startswith('/service') or
+                path.startswith('/api/payments') or path in {'/payments','/payments.js','/payment-assets/payment-form.js'} or
                 path in {'/app','/','/api/agents','/api/whoami','/api/session/return','/api/logout','/mobile-shell.js','/mobile-shell.css'}):
             return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     if agents is not None and not auth.users[login].get('service_role') and path in {'/status','/api/tracker','/api/tasks','/tasks'}:
@@ -333,6 +334,9 @@ push_service = configure_push(app, crm, engine, DB_PATH, auth=auth)
 
 from advances import configure_advances
 advance_store = configure_advances(app, auth, DB_PATH.with_name('advances.db'), push_service)
+from payment_requests import configure_payments
+configure_payments(app, auth, DB_PATH.with_name('payments.db'),
+                   lambda: getattr(getattr(engine, 'document_reviewer', None), 'vision', None), push_service)
 
 from service import configure_service
 service_desk = configure_service(app, auth=auth, crm=crm)
