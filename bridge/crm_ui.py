@@ -266,6 +266,7 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             "crm-layout.js",
             "crm-design.js",
             "crm-new-deal.js",
+            "crm-agent.js",
             "crm.css",
             "latin.woff2",
             "cyrillic.woff2",

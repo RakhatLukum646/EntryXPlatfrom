@@ -744,6 +744,21 @@ def with_model_mark(stream: Iterator[str]) -> Iterator[str]:
     yield from stream
 
 
+@app.post("/api/crm-agent/query")
+async def crm_agent_query(request: Request):
+    """Only informational rules. Never dispatch card fills, commands or errands."""
+    body = await request.json()
+    agent = str(body.get("agent", ""))
+    check_agent(request, agent)
+    query = str(body.get("query", "")).strip()[:2000]
+    scope = str(body.get("deal_id") or "")[:8]
+    info = {"status", "where", "team", "turn", "mine", "week", "docs", "doc_find",
+            "summary", "projects", "news", "journal", "order", "hot", "overview",
+            "manager_orders", "managers", "factory_orders", "factories", "stage_orders",
+            "deferred", "cancelled", "money", "analytics", "people_load", "upcoming", "closed"}
+    return await rule_answer(agent, request.state.user, query, scope, only=info) or {"blocks": []}
+
+
 @app.post("/api/chat")
 async def chat_api(request: Request) -> StreamingResponse:
     body = await request.json()

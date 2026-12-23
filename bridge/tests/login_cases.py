@@ -467,6 +467,22 @@ class CrmDeleteDeal(Base):
 
 
 class CrmNewDealButton(Base):
+    def test_desktop_agent_only_runs_information_rules(self):
+        client = self.client(MANAGER)
+        self.assertIn("crm-agent.js", client.get("/crm").text)
+        self.assertEqual(client.get("/crm-assets/crm-agent.js").status_code, 200)
+        with patch.object(app.assistant, "answer", return_value=None) as answer:
+            response = client.post("/api/crm-agent/query", json={
+                "agent": "manager", "query": "Создай сделку и поставь задачу"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {"blocks": []})
+            only = answer.call_args.kwargs["only"]
+            self.assertIn("week", only)
+            self.assertFalse(only & {"task", "letter", "tell", "mention", "ask", "taskdraft"})
+        denied = self.client(ACCOUNTANT).post("/api/crm-agent/query", json={
+            "agent": "manager", "query": "Что на этой неделе?"})
+        self.assertEqual(denied.status_code, 403)
+
     def test_form_asset_and_who_may_create(self):
         admin = self.client(ADMIN)
         asset = admin.get("/crm-assets/crm-new-deal.js")

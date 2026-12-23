@@ -1161,3 +1161,5 @@ dialog.nd::backdrop {
     font-size: 16px !important;
   }
 }
+
+body > main { padding-bottom: 132px !important; }

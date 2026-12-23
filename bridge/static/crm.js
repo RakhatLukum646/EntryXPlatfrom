@@ -961,6 +961,7 @@ function draw() {
   else if (deal) detail(deal);
   else board();
   layout.render();
+  window.crmAgentRefresh?.();
   if (deal && !serviceMode) {
     StepExtras.refresh(deal.id);
     window.Discussions?.crm(deal.id);
