@@ -1142,8 +1142,12 @@ function pchatHTML() {
     // Переписка с ботом — в той же ленте по времени: «Сделано» не встаёт выше старых реплик.
     let last = 0;
     const talk = ((S.chats[S.pid] || {}).list || []).map(m => ({at: (last = m.at || last), html: messageHTML(m, S.pid)}));
-    // При совпадении секунд карточка предшествует ответу. Выбор шага меняет только прокрутку.
-    const steps = open.map(t => ({at: Date.parse(t.opened_at) || 0, ev: -1, html: taskHTML(t)}));
+    // В ту же секунду следующий шаг идёт после ответа. У незакрытой задачи её собственный ответ остаётся под карточкой.
+    const keptAt = new Map(log.filter(a => a.kept).map(a => [a.task_id, Date.parse(a.at)]));
+    const steps = open.map(t => {
+      const at = Date.parse(t.opened_at) || 0;
+      return {at, ev: keptAt.get(t.id) === at ? -1 : 2, html: taskHTML(t)};
+    });
     const items = p.events.filter(e => ["problem", "held"].includes(e.kind)).slice(-20).map(e =>
       ({at: new Date(e.at).getTime(), ev: 1, html: `<div class="m"><p class="jr${e.kind === "problem" ? " prob" : ""}">${e.kind === "problem" ? "⚠️ " : ""}${esc(e.text)}</p></div>`})
     ).concat(log.map((a, k) => {

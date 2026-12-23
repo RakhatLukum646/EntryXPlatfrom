@@ -411,11 +411,12 @@ class Store:
             self.db.execute('INSERT INTO factory_contact_history(factory_key,body,actor,at) VALUES(?,?,?,?)',(key,json.dumps({'address':address,'contact':contact},ensure_ascii=False),actor,at))
             self.db.commit()
 
-    def save_answer(self, task_id: str, deal_id: str, role: str, label: str, reply: str, data: dict) -> None:
+    def save_answer(self, task_id: str, deal_id: str, role: str, label: str, reply: str, data: dict,
+                    *, answered_at: str | None = None) -> None:
         with self.lock:
             self.db.execute(
                 "insert or replace into answer values (?,?,?,?,?,?,?)",
-                (task_id, deal_id, role, datetime.now(timezone.utc).isoformat(timespec="seconds"), label, reply,
+                (task_id, deal_id, role, answered_at or datetime.now(timezone.utc).isoformat(timespec="seconds"), label, reply,
                  json.dumps(data, ensure_ascii=False)),
             )
             self.db.commit()
@@ -1916,6 +1917,7 @@ class Engine:
             self.store.log(deal_id, "problem", conflict)
         if reason and (key := opt.get("append_reason")) and values.get(key):  # дата — прямо в задачу следующему
             reason = f"{reason.rstrip('. ')}. {field_defs[key]['label']}: {fill('{' + key + '}', deal)}"
+        answered_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if sales_book:
             sales_book.after(step, opt, deal, task_id, saved, files_dir, public_url)
         res = self.apply_option(task_id, idx, reason, "\n\n".join(lines), closure=closure, discount=discount)
@@ -1951,7 +1953,7 @@ class Engine:
             data["snapshot"] = {k: deal[k] for k in ["name", *PROCESS["fields"]] if deal.get(k)}
         if res.get("kept"):  # задача осталась открытой: нажатие и ответ бота всё равно видны в ленте
             data["kept"] = True
-        self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data)
+        self.store.save_answer(task_id, deal_id, role, opt["label"], reply, data, answered_at=answered_at)
         if step.get("id") == COMPOSE_STEP and not res.get("kept"):
             self.trucks.compose(step["truck"], task_id)
         for twin in self.trucks.siblings(task_id):
