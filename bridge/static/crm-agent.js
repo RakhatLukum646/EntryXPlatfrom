@@ -235,8 +235,18 @@ button{border:0;background:none;padding:0}
     body.innerHTML=(d?detail(d):dashboard())+history.map(h=>`<div class="reply"><div class="sec">${esc(h.context)}</div><div class="bub">${esc(h.q)}</div><div class="bub bot">${esc(h.text)}</div>${h.action&&h.key===context?btn(h.action,h.label,'btn p'):''}</div>`).join('');
     body.scrollTop=scroll?body.scrollHeight:top;
   }
+  window.addEventListener('storage',e=>{if(e.key==='entryx.session.changed')location.replace('/app#home');});
+  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
   const identity=api('/api/whoami').then(w=>{
     login=w.login;
+    if(w.switched){
+      const link=document.createElement('a');
+      link.href='/app#home';
+      link.textContent=w.name+' · В профиль';
+      link.title='Откройте профиль для возврата в админку';
+      link.style.cssText='position:fixed;bottom:8px;left:12px;background:#eef3ff;color:#2457d6;padding:5px 10px;border-radius:12px;z-index:30;font-size:12px';
+      document.body.append(link);
+    }
     if(login)try{history=JSON.parse(sessionStorage.getItem(storageKey())||'[]')}catch{}
   }).catch(()=>{});
   async function open(){

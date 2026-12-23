@@ -67,9 +67,9 @@
 </style>
 <link rel="manifest" href="/entryx.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="/mobile-shell.css?v=6">
+<link rel="stylesheet" href="/mobile-shell.css?v=7">
 <script>window.entryxInitialHash=location.hash;</script>
-<script src="/mobile-shell.js?v=14" defer></script>
+<script src="/mobile-shell.js?v=15" defer></script>
 </head>
 <body>
 <entryx-app-header></entryx-app-header>
@@ -347,7 +347,7 @@ const avatar = (a, i, cls = "cav") => `<span class="${cls}" style="background:${
 function renderTop() {
   const a=meAgent(),n=S.me?S.me.tasks.length:0;
   window.dispatchEvent(new CustomEvent('entryx:header-update',{detail:{agent:S.agent,count:n}}));
-  document.title=(n?`(${n}) `:'')+(a.people.join(', ')||'Entryx')+' · Entryx AI';
+  document.title=(n?`(${n}) `:'')+(S.isAdmin?'Администратор':a.people.join(', ')||'Entryx')+' · Entryx AI';
 }
 
 /* ---------- экраны телефона ---------- */
