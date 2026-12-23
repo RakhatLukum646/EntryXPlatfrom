@@ -7,12 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import openpyxl
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 
 import doc_formats
 from deal_names import similar_names
 from sales import normalize_phone
-from sales_intake import preview
+from sales_intake import _fields, preview
 
 
 def xlsx(rows):
@@ -100,6 +102,22 @@ class Formats(unittest.TestCase):
         with pymupdf.open(stream=data, filetype="pdf") as pdf:
             self.assertEqual([page.rect.width > page.rect.height for page in pdf], [True, False])
         self.assertIn("пустой", doc_formats.photo_problem(photos[0][1]))
+
+
+class TableCount(unittest.TestCase):
+    def test_row_number_is_not_the_door_count(self):
+        book = openpyxl.Workbook()
+        for row in (["Объект", "ЖК Проверка"], ["№", "Наименование", "Кол-во, шт"],
+                    [1, "Дверь техническая 2100x900", 12], [2, "Техническая дверь 2100x1000", 8]):
+            book.active.append(row)
+        buffer = io.BytesIO()
+        book.save(buffer)
+        self.assertEqual(preview("tz.xlsx", buffer.getvalue(), convert=False)["fields"]["doorsCount"], "20")
+
+    def test_row_numbers_in_plain_text_and_real_counts(self):
+        self.assertNotIn("1", _fields("1 Дверь техническая 2100x900 12")[0].get("doorsCount", ""))
+        for text in ("Нужно 312\nдверей", "ЖК Highvill — 312 технических дверей", "312 дверей, срок 30", "| Всего | 312 дверей |"):
+            self.assertEqual(_fields(text)[0]["doorsCount"], "312", text)
 
 
 class Converter(unittest.TestCase):
