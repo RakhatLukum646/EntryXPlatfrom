@@ -152,13 +152,21 @@ def configure_service(app, auth=None, crm=None, *, serve_ui=True):
     def admin(request):
         access(request, lead=True)
 
+    def decorate_many(rows):
+        visits = workflow.get_many(row['id'] for row in rows)
+        pairs = []
+        for row in rows:
+            phase = {'open': 'new', 'in_progress': 'working'}.get(row['status'], row['status'])
+            pairs.append((row, visits.get(str(row['id'])) or {'phase': phase, 'version': 0}))
+        result = []
+        for (row, visit), contract in zip(pairs, business.snapshots(pairs)):
+            if contract.get('object'):
+                contract['object'] = {k: v for k, v in contract['object'].items() if k not in {'retention_amount','retention_received','retention_remaining','retention_conditions','retention_owner','retention_due','retention_overdue','receipts','documents'}}
+            result.append({**row, 'service': visit, 'contract': contract})
+        return result
+
     def decorate(row):
-        phase = {'open': 'new', 'in_progress': 'working'}.get(row['status'], row['status'])
-        visit=workflow.get(row['id']) or {'phase': phase, 'version': 0}
-        contract=business.snapshot(row,visit)
-        if contract.get('object'):
-            contract['object']={k:v for k,v in contract['object'].items() if k not in {'retention_amount','retention_received','retention_remaining','retention_conditions','retention_owner','retention_due','retention_overdue','receipts','documents'}}
-        return {**row, 'service': visit, 'contract':contract}
+        return decorate_many([row])[0]
 
     def phase_of(row):
         return row['status'] if row['status'] in {'closed', 'cancelled'} else row['service']['phase']
@@ -169,7 +177,7 @@ def configure_service(app, auth=None, crm=None, *, serve_ui=True):
         for offset in range(0, len(ids), 100):
             rows += client.call('GET', 'requests', params={'select': FIELDS, 'id': 'in.('+','.join(ids[offset:offset+100])+')',
                                                            'limit': '100', 'order': 'created_at.desc,id.desc'})
-        return [decorate(row) for row in rows]
+        return decorate_many(rows)
 
     def media_url(request, request_id, media_id):
         url = f'/api/service/requests/{request_id}/media/{media_id}'
@@ -296,13 +304,13 @@ def configure_service(app, auth=None, crm=None, *, serve_ui=True):
             matched = []
             while len(matched) <= offset + limit:
                 batch = client.call('GET', 'requests', params=params)
-                matched.extend(r for r in map(decorate, batch) if phase_of(r) == phase)
+                matched.extend(r for r in decorate_many(batch) if phase_of(r) == phase)
                 if len(batch) < 500:
                     break
                 params['offset'] = str(int(params['offset']) + len(batch))
             return {'items': matched[offset:offset+limit], 'has_more': len(matched) > offset+limit}
         rows = client.call("GET", "requests", params=params)
-        return {"items": [decorate(r) for r in rows[:limit]], "has_more": len(rows) > limit}
+        return {"items": decorate_many(rows[:limit]), "has_more": len(rows) > limit}
 
     @router.get('/api/service/visits/today')
     def visits_today(request: Request, offset: int = 0, limit: int = 5):
