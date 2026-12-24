@@ -1339,7 +1339,7 @@ async function action(b) {
   }
   if (a === "remind") {
     await write(deal, "remind");
-    toast("Напоминание добавлено в ленту для " + deal.person);
+    toast("Напоминание добавлено в ленту. Кому: " + deal.person);
   } else if (a === "advance") await write(deal, a, { target: deal.next });
   else if (["OTLOZHENA", "OTMENENA"].includes(a)) {
     if (!confirm("Перевести в «" + stage(a).label + "»?")) return;

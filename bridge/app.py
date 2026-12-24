@@ -816,7 +816,15 @@ async def crm_agent_query(request: Request):
             "summary", "projects", "news", "journal", "order", "hot", "overview",
             "manager_orders", "managers", "factory_orders", "factories", "stage_orders",
             "deferred", "cancelled", "money", "analytics", "people_load", "upcoming", "closed"}
-    return await rule_answer(agent, request.state.user, query, scope, only=info) or {"blocks": []}
+    login = request.state.user
+    if widget := await rule_answer(agent, login, query, scope, only=info):
+        return widget
+    # Правила не подошли — отвечает та же модель, что и в телефоне. Команды моста сюда не пропускаем.
+    if not query or query.startswith(COMMANDS) or not webchat.available(agent):
+        return {"blocks": []}
+    access = auth.context_token(login, agent) if request.state.agents is not None and auth.users[login].get('account_id') else ''
+    answer = await run_in_threadpool(webchat.answer_text, webchat.stream(agent, query, "", scope, access=access))
+    return {"blocks": [{"t": "text", "text": answer}] if answer else []}
 
 
 @app.post("/api/chat")

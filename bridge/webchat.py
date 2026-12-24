@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import hashlib
@@ -177,3 +178,22 @@ def history(agent: str, conversation_id: str = "", scope: str = "") -> dict:
             for m in r.json().get("data") or []
         ]
         return out
+
+
+def answer_text(stream: Iterator[str]) -> str:
+    """Поток модели одной строкой: окно агента в CRM не показывает ответ по частям."""
+    answer = ""
+    for line in stream:
+        try:
+            event = json.loads(line.removeprefix("data:").strip())
+        except ValueError:
+            continue
+        kind = event.get("event")
+        if kind in {"message", "agent_message"}:
+            answer += event.get("answer") or ""
+        elif kind == "message_replace":
+            answer = event.get("answer") or ""
+        elif kind == "error":
+            logging.getLogger("bridge").warning("crm agent model: %s", event.get("message"))
+            return "Модель сейчас не ответила. Повторите вопрос чуть позже."
+    return re.sub(r"<think>.*?(</think>|$)", "", answer, flags=re.S).strip()

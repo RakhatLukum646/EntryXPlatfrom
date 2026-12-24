@@ -100,6 +100,7 @@ button{border:0;background:none;padding:0}
 .bub{white-space:pre-wrap}.reply{margin:14px 0;display:grid;gap:7px}
 .reply .bub:not(.bot){margin-left:12%}.reply .bub.bot{margin-right:10%}
 .pinput .ibtn{background:var(--blue)}
+.panel.phone{width:min(520px,94vw);height:min(840px,calc(100dvh - 40px))}.phone .pfoot{display:none}.phone .pbody{padding:0;overflow:hidden;display:flex}.pbody iframe{flex:1;width:100%;max-width:520px;margin:0 auto;border:0}
 @media(max-width:1279px){
  .panel,.agentbar{width:calc(100vw - 32px);bottom:16px}
  .panel{height:min(740px,calc(100dvh - 32px))}
@@ -165,7 +166,7 @@ button{border:0;background:none;padding:0}
     el('#pctx').textContent=d?d.name+' · этап «'+stageName(d)+'»':serviceMode?'по сервисным заявкам':'по всем вашим сделкам';
     hints=d?['Спросите что угодно про '+d.name,slow(d)&&'Почему сделка тормозит?',
       t?.files.length&&'Загрузи '+(db.types[t.files[0]]||t.files[0]),t?.sign&&'Что ждёт моей подписи?',
-      d.person&&'Напомни '+d.person+' про '+(t?.title||d.action),'Что нужно, чтобы перейти дальше?', 'Кто участники сделки?']
+      d.person&&'Напомнить @'+d.person+': '+(t?.title||d.action),'Что нужно, чтобы перейти дальше?', 'Кто участники сделки?']
       :serviceMode?['Какие заявки просрочены?','Какие заявки на мне?','Что горит сегодня?']:
       ['Спросите: что горит сегодня?','Новая сделка: «ЖК Highvill, BI Group, 300 дверей»','Какие сделки тормозят и почему?','Что ждёт моей подписи?','Сколько денег придёт до конца месяца?','Покажи сделки Гульбану на сверке'];
     hints=hints.filter(Boolean);
@@ -232,6 +233,13 @@ button{border:0;background:none;padding:0}
     const chips=d?[slow(d)&&'Почему тормозит?','Что дальше?','Документы сделки','Написать в ленту','Кто участники']:
       serviceMode?['Что горит?','Мои заявки']: [db?.create&&'＋ Сделка','Что горит?','Что на этой неделе','Ждут моей подписи','Тормозят'];
     el('#pchips').innerHTML=chips.filter(Boolean).map(q=>`<a href="#" class="${q.startsWith('＋')?'acc':''}" data-query="${esc(q)}">${esc(q)}</a>`).join('');
+    // На карточке сделки показываем тот же чат, что в телефоне: задачи с полями, файлы и модель.
+    const chat=d&&!serviceMode&&agent?'/app?agent='+encodeURIComponent(agent)+'#deal='+encodeURIComponent(d.id):'';
+    panel.classList.toggle('phone',!!chat);
+    if(chat){
+      if(body.querySelector('iframe')?.getAttribute('src')!==chat)body.innerHTML=`<iframe src="${esc(chat)}" title="Чат сделки" allow="microphone; web-share; clipboard-write"></iframe>`;
+      return;
+    }
     const top=body.scrollTop;
     body.innerHTML=(d?detail(d):dashboard())+history.map(h=>`<div class="reply"><div class="sec">${esc(h.context)}</div><div class="bub">${esc(h.q)}</div><div class="bub bot">${esc(h.text)}</div>${h.action&&h.key===context?btn(h.action,h.label,'btn p'):''}</div>`).join('');
     body.scrollTop=scroll?body.scrollHeight:top;
@@ -283,6 +291,9 @@ button{border:0;background:none;padding:0}
   function close(){
     revision++;speech?.abort();panel.inert=true;bar.inert=false;
     el('#agent').classList.remove('open');bar.classList.remove('hide');panel.classList.remove('full');
+    if(panel.classList.contains('phone')){body.innerHTML='';panel.classList.remove('phone')}
+    // Задачу могли выполнить прямо в чате — карточка CRM перечитывает сделку.
+    if(current()&&!serviceMode)load(false);
     el('[data-open]').focus({preventScroll:true});
   }
   function describe(block){
@@ -335,7 +346,7 @@ button{border:0;background:none;padding:0}
     if(!d)return;
     if(action==='feed')return focusFeed();
     if(action==='remind'){
-      if(!confirm('Добавить напоминание для '+d.person+' в ленту «'+d.name+'»?'))return;
+      if(!confirm('Добавить напоминание в ленту «'+d.name+'»? Кому: '+d.person))return;
       await write(d,'remind');toast('Напоминание добавлено в ленту');if(current()===d)await load(false);return;
     }
     const t=action==='step'?primary(d):openTasks(d).find(x=>x.mine&&(action==='sign'?x.options.some(o=>o.sign):x.files.length));
