@@ -196,4 +196,14 @@ def answer_text(stream: Iterator[str]) -> str:
         elif kind == "error":
             logging.getLogger("bridge").warning("crm agent model: %s", event.get("message"))
             return "Модель сейчас не ответила. Повторите вопрос чуть позже."
-    return re.sub(r"<think>.*?(</think>|$)", "", answer, flags=re.S).strip()
+    return plain_text(re.sub(r"<think>.*?(</think>|$)", "", answer, flags=re.S))
+
+
+def plain_text(answer: str) -> str:
+    """Разметка телефонного чата (кнопки, ссылки, жирный) в окне CRM не рисуется — убираем её."""
+    answer = re.sub(r"""<button\b(?:"[^"]*"|'[^']*'|[^>"'])*>.*?</button>""", "", answer, flags=re.S)
+    answer = re.sub(r"(?m)^[ \t]*\[[^\]\n]*\]\([^)\n]*\)[ \t]*$", "", answer)
+    answer = re.sub(r"\[([^\]\n]*)\]\([^)\n]*\)", r"\1", answer)
+    answer = re.sub(r"\*\*(.+?)\*\*", r"\1", answer)
+    answer = re.sub(r"(?m)^#{1,6}[ \t]+", "", answer)
+    return re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", re.sub(r"(?m)[ \t]+$", "", answer)).strip()
