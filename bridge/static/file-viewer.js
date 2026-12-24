@@ -7,13 +7,15 @@
 .fv-bar{display:flex;align-items:center;gap:8px;padding:10px 12px;padding-top:max(10px,env(safe-area-inset-top));background:#fff;border-bottom:1px solid #e3e3df}
 .fv-name{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fv-bar button,.fv-bar a{height:38px;padding:0 14px;border:1px solid #d8d8d3;border-radius:19px;background:#fff;color:#111;font:inherit;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}
+.fv-bar button[hidden]{display:none}
+.fv-bar button:disabled{opacity:.5;cursor:default}
 .fv-bar .fv-main{background:#111;color:#fff;border-color:#111}
 .fv-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:auto}
 .fv-body iframe{width:100%;height:100%;border:0;background:#fff}
 .fv-body img{max-width:100%;max-height:100%;object-fit:contain}
 .fv-note{max-width:320px;text-align:center;color:#666;padding:24px}
 .fv-toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;border-radius:18px;padding:8px 16px;font-size:14px}
-@media(max-width:480px){.fv-bar{flex-wrap:wrap}.fv-name{flex-basis:100%}.fv-bar button,.fv-bar a{flex:1;justify-content:center}}`;
+@media(max-width:480px){.fv-bar{flex-wrap:wrap}.fv-name{flex-basis:100%}.fv-bar button,.fv-bar a{flex:1;justify-content:center;padding:0 6px;font-size:14px}}`;
   style.textContent += `.fv-excel{flex:1;align-self:stretch;min-height:0;min-width:0;overflow:auto;background:#fff;padding:12px}
 .fv-excel select{max-width:100%;font:inherit;margin-bottom:10px}.fv-excel table{border-collapse:collapse;font-size:13px}
 .fv-excel td,.fv-excel th{padding:5px 9px;border:1px solid #ddd;min-width:50px;max-width:440px;overflow-wrap:anywhere}.fv-excel th{background:#f3f3f0;color:#666}.fv-excel p{font-size:13px;color:#666}`;
@@ -66,26 +68,44 @@
     try {
       const res = await fetch(href, {credentials: "same-origin"});
       if (!res.ok) throw new Error(res.status === 404 ? "Файл не найден" : "Не удалось открыть файл (" + res.status + ")");
-      const blob = await res.blob(), name = nameOf(res, label || "file"), type = blob.type || res.headers.get("content-type") || "";
+      const blob = await res.blob(), name = nameOf(res, label || "file");
       if (!open || open.root !== root) return;
-      open.url = URL.createObjectURL(blob);
+      const mime = blob.type.split(";")[0].toLowerCase();
+      if (mime === "text/html" && res.redirected) throw new Error("Войдите заново и повторите попытку");
+      const known = new Map([
+        ["pdf", "application/pdf"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"],
+        ["png", "image/png"], ["webp", "image/webp"], ["gif", "image/gif"],
+        ["doc", "application/msword"], ["xls", "application/vnd.ms-excel"],
+        ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+        ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
+      ]);
+      const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+      const type = !mime || mime === "application/octet-stream" ? known.get(ext) || "application/octet-stream" : mime;
+      const file = new File([blob], name, {type});
+      open.url = URL.createObjectURL(file);
       root.querySelector(".fv-name").textContent = name;
-      if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}" title="${esc(name)}"></iframe>`;
+      if (type === "application/pdf") body.innerHTML = `<iframe src="${open.url}" title="${esc(name)}"></iframe>`;
       else if (/^image\//i.test(type)) body.innerHTML = `<img src="${open.url}" alt="${esc(name)}">`;
       else if (/\.(xlsx|xls|xlsm|ods|csv)$/i.test(name)) void showExcel(body, href);
-      else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Скачайте его или отправьте в нужное приложение.</p></div>`;
-      const file = new File([blob], name, {type: type || "application/octet-stream"});
+      else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Нажмите «Скачать», чтобы открыть файл в другом приложении.</p></div>`;
       q("save").disabled = false;
       q("save").onclick = () => { const a = document.createElement("a"); a.href = open.url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); };
-      if (navigator.share) {
-        q("share").hidden = false;
-        q("share").onclick = async () => {
-          try {
-            if (navigator.canShare && navigator.canShare({files: [file]})) await navigator.share({files: [file], title: name});
-            else await navigator.share({title: name, url: new URL(href, location.href).href});
-          } catch (e) { if (e && e.name !== "AbortError") toast(root, "Не удалось поделиться"); }
-        };
-      }
+      const share = q("share"), payload = {files: [file], title: name};
+      try {
+        if (!navigator.share || !navigator.canShare?.(payload)) return;
+      } catch { return; }
+      share.hidden = false;
+      share.onclick = async () => {
+        if (share.disabled) return;
+        share.disabled = true;
+        try {
+          await navigator.share(payload);
+        } catch (e) {
+          if (e?.name !== "AbortError") toast(root, "Не удалось отправить файл. Нажмите «Скачать».");
+        } finally {
+          share.disabled = false;
+        }
+      };
     } catch (e) {
       body.innerHTML = `<div class="fv-note">${esc(e.message || "Не удалось открыть файл")}<p><a href="${esc(href)}" target="_blank" rel="noopener">Открыть в новой вкладке</a></p></div>`;
     }

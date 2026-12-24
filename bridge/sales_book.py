@@ -387,7 +387,7 @@ class SalesBook:
                 'sales_workspace': True, 'sales_version': version['id'], 'due_bank_days': 1,
                 'head': 'Переговоры · новая калькуляция', 'title': 'Согласовать новую калькуляцию с низкой маржой',
                 'task': 'Согласовать новую калькуляцию с низкой маржой', 'docs': ['sales_calc'],
-                'options': [{'label': 'Согласовать'}, {'label': 'Вернуть Данилу: пересчитать', 'reason': True}]}
+                'options': [{'label': 'Согласовать'}, {'label': 'Вернуть менеджеру: пересчитать', 'reason': True}]}
         self.engine.create_tasks(deal, STAGES[deal['stage']], self.store.deal(deal['id'])[1], [step])
 
     def price_revision(self, deal, old, current):
