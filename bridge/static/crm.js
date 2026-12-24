@@ -183,9 +183,9 @@ function columns(stages, items, service = false) {
   const phases = {};
   stages.forEach(({ key, label }, i) => {
     const a = items.filter((d) => d.stage === key),
-      p = service ? "" : stages.length === 13 ? phase(i) : "Продажа";
+      p = service ? "" : stages.length === 13 ? phase(i) : "Продажи";
     const small =
-      ((!service && !a.length) || (service && key === "closed")) &&
+      ((!service && !a.length && !key.startsWith("SALES_")) || (service && key === "closed")) &&
       !expanded.has(key);
     const count = `<span class="badge">${a.length}</span>`;
     (phases[p] ??= []).push(
@@ -242,7 +242,7 @@ function board() {
     pay = a.filter((d) => ["NAKLADNYE", "OZHIDAET_OPLATU"].includes(d.stage));
   const count = (ss) =>
     db.items.filter((d) => ss.some((s) => s.key === d.stage)).length;
-  main.innerHTML = `<header class="crm-hero">${nav()}<div class="spread crm-title-row"><div class="row"><h1>Сделки</h1><div class="tabs">${link("#sales", "Продажа · " + count(db.stages.slice(0, 7)), route === "sales" ? "active" : "")}${link("#execution", "Исполнение · " + count(db.stages.slice(7, 20)), route === "execution" ? "active" : "")}<span class="muted future-funnel">Монтаж · скоро</span></div></div><div class="row">${db.stages
+  main.innerHTML = `<header class="crm-hero">${nav()}<div class="spread crm-title-row"><div class="row"><h1>Сделки</h1><div class="tabs">${link("#sales", "Продажи · " + count(db.stages.slice(0, 7)), route === "sales" ? "active" : "")}${link("#execution", "Исполнение · " + count(db.stages.slice(7, 20)), route === "execution" ? "active" : "")}<span class="muted future-funnel">Монтаж · скоро</span></div></div><div class="row">${db.stages
     .slice(20)
     .map((s) => link("#" + s.key, s.label + " " + count([s]), "muted"))
     .join(
@@ -714,7 +714,7 @@ function detail(d) {
   ]
     .filter(Boolean)
     .join(" · ");
-  main.innerHTML = `<header class="crm-hero">${nav()}<div class="muted breadcrumbs">${link(sales ? "#sales" : "#execution", "Сделки")} › ${sales ? "Продажа" : "Исполнение"} › ${esc(d.name)}</div><div class="spread crm-title-row"><div><h1>${esc(d.name)}</h1><span class="muted">${esc(sub)}</span></div><div class="row deal-hero-actions"><div><small>${d.totalSource === "По акту" ? "Сумма по акту" : "Сумма договора"}</small><h2>${d.total == null ? '—' : fmt(num(d.total)) + ' ₸'}</h2></div>${link(chat(d), "Открыть в Entryx AI", "ghost")}<button type="button" class="ghost" data-action="menu" aria-label="Действия со сделкой">⋯</button></div></div></header>
+  main.innerHTML = `<header class="crm-hero">${nav()}<div class="muted breadcrumbs">${link(sales ? "#sales" : "#execution", "Сделки")} › ${sales ? "Продажи" : "Исполнение"} › ${esc(d.name)}</div><div class="spread crm-title-row"><div><h1>${esc(d.name)}</h1><span class="muted">${esc(sub)}</span></div><div class="row deal-hero-actions"><div><small>${d.totalSource === "По акту" ? "Сумма по акту" : "Сумма договора"}</small><h2>${d.total == null ? '—' : fmt(num(d.total)) + ' ₸'}</h2></div>${link(chat(d), "Открыть в Entryx AI", "ghost")}<button type="button" class="ghost" data-action="menu" aria-label="Действия со сделкой">⋯</button></div></div></header>
  <div class="body"><section class="strip ${slow(d) ? "late" : ""}"><div><label>Этап</label><b>${esc(s.label)}</b> ${i >= 0 ? "· " + (i + 1) + " из " + ss.length : ""}</div><div><label>Сейчас на ком</label>${avatar(d.person)} ${esc(d.person || "—")} · ${esc(d.action)}</div><div class="${slow(d) ? "danger" : ""}"><label>Срок</label>${d.due ? "до " + esc(date(d.due)) : "—"} ${delay(d.late) || (s.days && d.start ? "· день " + (1 + Math.max(0, days(today(), d.start))) + " из " + s.days : "")}</div><div><label>Дальше</label>${esc(next)}</div>${btn("stages", "Все этапы ▾")}</section>
  <div id="stages" hidden><div class="tags box">${ss.map((v, j) => `<span class="${j < i ? "past" : j === i ? "primary" : ""} ${conditional(v.key) ? "conditional" : ""}">${esc(v.label)}${conditional(v.key) ? " · если нужно" : ""}</span>`).join("")}</div></div>
  ${slow(d) ? `<div class="alert"><h2>Сделка тормозит ${delay(d.late)}</h2><p>${esc(d.held || d.action)}</p><div class="row">${btn("remind", "Напомнить @" + d.person)}${btn("history", "Написать в ленту")}</div></div>` : ""}
@@ -997,7 +997,7 @@ async function load(reset = true) {
     ? path === "objects"
       ? "objects"
       : "service"
-    : path || "execution";
+    : path || "sales";
   if (reset) {
     chip = 0;
     q = crmStorage.getItem("crmSearch") || "";
@@ -1461,7 +1461,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter" && e.target.id === "search" && deal) {
     crmStorage.setItem("crmSearch", e.target.value);
-    location.hash = "execution";
+    location.hash = deal.stage.startsWith("SALES_") ? "sales" : "execution";
   }
   if (e.key === "Enter" && e.target.matches("[role=button]")) e.target.click();
   if (e.target.matches("#detail-sheet [role=tab]") && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {

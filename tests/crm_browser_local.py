@@ -128,6 +128,16 @@ with sync_playwright() as w:
     assert dialogs and "Закроются" in dialogs[0], p.locator("#message").inner_text()
     assert not errors, errors
     p.goto("/crm")
+    p.locator('.card:has-text("SALES_NEW")').wait_for()
+    sales_columns = p.locator("[data-column]")
+    assert sales_columns.evaluate_all("cols => cols.map(col => col.dataset.column)") == [
+        "SALES_NEW", "SALES_QUALIFY", "SALES_CALC", "SALES_COMPARE",
+        "SALES_OFFER", "SALES_NEGOTIATE", "SALES_SIGN",
+    ]
+    assert not p.locator("[data-column].narrow").count()
+    assert p.locator('.tabs a[href="#sales"].active').is_visible()
+    p.locator('.tabs a[href="#execution"]').click()
+    p.locator('[data-column="SVERKA"]').wait_for()
     p.locator(".card").first.wait_for()
     from crm_layout_check import compare_layout
 
@@ -240,7 +250,7 @@ with sync_playwright() as w:
     p.locator('td:has-text("M3")').click()
     p.wait_for_selector('.card:has-text("QA дверь")')
     print("service OK")
-    p.goto("/crm")
+    p.goto("/crm#execution")
     p.locator('.card:has-text("SVERKA")').first.click()
     p.locator(".task-editor summary").first.click()
     p.locator("[data-action=answer]").filter(has_text="Нет").first.click()
@@ -363,7 +373,7 @@ with sync_playwright() as w:
         "D-1, D-2 / 2 doors / 200000 KZT" if key == paid_id and kind == "acceptance_act"
         else "" if key == paid_id else previous_text(key, kind)
     )
-    p.goto("/crm")
+    p.goto("/crm#execution")
     paid = p.locator('.card:has-text("QA Маяк")')
     paid.wait_for()
     assert p.evaluate("[1,2,5,11,21,22].map(dealCount)") == [
