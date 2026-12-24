@@ -1163,3 +1163,350 @@ dialog.nd::backdrop {
 }
 
 body > main { padding-bottom: 132px !important; }
+
+/* Deal screens use live CRM markup, independently of the service layout. */
+.crm-native {
+  min-height: 100vh;
+  background: #f3f5fa;
+}
+.crm-native .crm-hero nav {
+  margin: 0 0 18px;
+}
+.crm-native .crm-title-row {
+  gap: 16px;
+}
+.crm-native .hero-main {
+  color: #13245c;
+  background: white;
+  font-weight: 700;
+}
+.crm-native .future-funnel {
+  display: inline-flex;
+  padding: 8px 12px;
+}
+.crm-native .tabs button:not(.active) {
+  color: #a9b6da;
+}
+.crm-native .tools .active {
+  color: #2457d6;
+  background: #eaf0fd;
+  border-color: #9ab4f3;
+}
+.crm-native .column {
+  background: #f8faff;
+  border-color: #e3e8f4;
+}
+.crm-native .column > div:first-child > .spread {
+  align-items: flex-start;
+}
+.crm-native .column .badge {
+  flex: none;
+  color: white;
+  background: #2457d6;
+}
+.crm-native .column .column-add {
+  width: 100%;
+  margin-top: 3px;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+  color: #637596;
+}
+.crm-native .phase:has(> .column.narrow:only-of-type) {
+  min-width: 108px;
+}
+.crm-native .phase > label {
+  text-overflow: ellipsis;
+}
+.crm-native .scroll {
+  max-width: 100%;
+}
+.crm-native table :is(th,td):nth-child(3) {
+  min-width: 112px;
+  white-space: nowrap;
+}
+.crm-native .card > div:first-child {
+  margin-top: 0;
+  align-items: flex-start;
+}
+.crm-native .card .step {
+  margin-top: 10px;
+}
+.crm-native .breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.crm-native .deal-hero-actions h2 {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+.crm-native .strip {
+  padding: 16px 20px;
+}
+.crm-native .strip > div {
+  min-width: 144px;
+}
+.crm-native .strip .avatar {
+  width: 28px;
+  height: 28px;
+}
+.crm-native .tags .past {
+  background: #eaf0fd;
+  border-color: #bacdf8;
+}
+.crm-native .deal-grid {
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
+  align-items: start;
+  margin-top: 16px;
+}
+.crm-native .deal-checklist {
+  margin: 0;
+}
+.deal-checklist > .spread {
+  margin-bottom: 14px;
+}
+.check-progress {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  color: var(--blue);
+  white-space: nowrap;
+}
+.check-progress progress {
+  width: 100px;
+  height: 9px;
+  accent-color: var(--blue);
+}
+.task-line {
+  border-top: 1px solid var(--line);
+}
+.task-editor > summary,
+.task-summary {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 0;
+  list-style: none;
+  font-size: inherit;
+  font-weight: normal;
+}
+.task-editor > summary::-webkit-details-marker {
+  display: none;
+}
+.task-editor > summary:hover .row-action {
+  text-decoration: underline;
+}
+.task-description small {
+  margin-left: 9px;
+}
+.task-line.done .task-description b {
+  color: #697895;
+  font-weight: 500;
+}
+.task-line.overdue .task-description small {
+  color: var(--red);
+}
+.task-state {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border: 1.5px solid #a2adc5;
+  border-radius: 50%;
+  color: #697895;
+  line-height: 1;
+  font-weight: 700;
+}
+.task-state.done {
+  background: #e7f5ed;
+  color: #15845a;
+  border-color: #93c9ac;
+}
+.task-state.overdue {
+  background: #fff0ee;
+  color: var(--red);
+  border-color: #eea094;
+}
+.task-state.waiting {
+  background: #eef1f6;
+}
+.row-action {
+  color: var(--blue);
+  font-weight: 650;
+}
+.task-controls {
+  padding: 2px 0 14px 30px;
+}
+.task-controls > label {
+  display: block;
+  margin: 8px 0;
+}
+.task-controls > label[hidden] {
+  display: none;
+}
+.checklist-actions {
+  margin-top: 12px;
+}
+.detail-rail {
+  display: grid;
+  gap: 8px;
+}
+.detail-shortcut {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) max-content 12px;
+  gap: 9px;
+  align-items: center;
+  min-height: 58px;
+  width: 100%;
+  border-radius: 12px;
+  text-align: left;
+  padding: 9px 13px;
+}
+.detail-hint,
+.avatar-stack {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 12px;
+  color: #697895;
+}
+.avatar-stack .avatar {
+  width: 23px;
+  height: 23px;
+  border: 1px solid white;
+}
+.avatar-stack .avatar + .avatar {
+  margin-left: -9px;
+}
+#detail-sheet {
+  inset: 0 0 0 auto;
+  margin: 0;
+  padding: 0;
+  width: min(620px, 100vw);
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: -12px 0 40px #13245c28;
+}
+#detail-sheet::backdrop {
+  background: #13245c5c;
+}
+body:has(#detail-sheet[open]) {
+  overflow: hidden;
+}
+.detail-sheet-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.sheet-header {
+  flex: none;
+  padding: 14px 18px 0;
+  color: #16181d;
+  background: white;
+  border-bottom: 1px solid var(--line);
+}
+.sheet-header button {
+  min-height: 38px;
+}
+.sheet-tabs {
+  display: flex;
+  overflow-x: auto;
+  gap: 6px;
+  margin: 10px 0 12px;
+}
+.sheet-tabs button {
+  flex: none;
+  padding: 7px 11px;
+  white-space: nowrap;
+}
+.sheet-tabs button[aria-selected="true"] {
+  background: #13245c;
+  color: white;
+}
+.sheet-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 18px 22px;
+}
+.sheet-scroll .box {
+  border: 0;
+  margin: 0;
+  padding: 18px 0;
+}
+.sheet-scroll h3 {
+  padding: 13px 0 5px;
+}
+.sheet-scroll .fields {
+  display: block;
+  padding: 4px 0 14px;
+}
+.sheet-scroll .fields > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.sheet-scroll .fields label {
+  margin: 0;
+  font-size: 13px;
+}
+.sheet-scroll #message {
+  margin-top: 18px;
+}
+.feed-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.feed-entry .avatar {
+  flex: none;
+}
+.feed-entry p {
+  margin-top: 3px;
+  white-space: pre-wrap;
+}
+.participant {
+  display: grid;
+  grid-template-columns: 32px 1fr auto;
+  gap: 10px;
+  align-items: center;
+}
+.participant small {
+  display: block;
+}
+@media (max-width: 1050px) {
+  .crm-native .deal-grid {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+}
+@media (max-width: 760px) {
+  .crm-native .deal-grid {
+    grid-template-columns: 1fr;
+  }
+  .crm-native .strip {
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 12px;
+    padding: 12px;
+  }
+  .crm-native .strip > div {
+    min-width: 0;
+    margin-bottom: 0;
+  }
+  .task-description small {
+    display: block;
+    margin: 3px 0 0;
+  }
+  .sheet-scroll, .sheet-header {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}

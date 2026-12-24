@@ -7,7 +7,7 @@ from PIL import Image, ImageChops
 WIDTH = {"deal": 1440, "late": 1440, "funnel": 2136, "service": 1920, "objects": 1920}
 
 
-def compare_layout(page, screen):
+def compare_layout(page, screen, *, exact_raster=True):
     width = WIDTH[screen]
     page.set_viewport_size({"width": width, "height": 980})
     page.evaluate("window.scrollTo(0,0)")
@@ -86,7 +86,8 @@ def compare_layout(page, screen):
     ]
     diff = ImageChops.difference(*images)
     print("nav pixel difference", sum(bool(max(pixel)) for pixel in diff.getdata()))
-    assert not diff.getbbox(), "Navigation rendering differs from HTML"
+    if exact_raster:
+        assert not diff.getbbox(), "Navigation rendering differs from HTML"
     ref.close()
     page.set_viewport_size({"width": 1440, "height": 844})
     return violations
