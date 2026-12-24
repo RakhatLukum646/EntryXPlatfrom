@@ -161,7 +161,12 @@ window.Discussions = (() => {
     try{
       const data=await api('?deal='+encodeURIComponent(id));
       list.innerHTML=data.map(row).join('') || 'Обсуждений пока нет';
-      docs.innerHTML=data.flatMap(d=>d.files.map(f=>`<small>Из обсуждения «${esc(d.title)}» · ${esc(d.topic.slice(0,90))}</small>`+link(f))).join('');
+      if(docs.classList.contains('crm-discussion-files')){
+        const rows=data.flatMap(d=>d.files.map(f=>`<div class="crm-document-row"><a href="${base}/files/${encodeURIComponent(f.file||f.id)}">${esc(f.filename)}</a><small>${esc(d.title)}</small></div>`)).join('');
+        docs.innerHTML=rows?`<section class="crm-document-group"><h3>Файлы из обсуждений</h3>${rows}</section>`:'';
+      }else{
+        docs.innerHTML=data.flatMap(d=>d.files.map(f=>`<small>Из обсуждения «${esc(d.title)}» · ${esc(d.topic.slice(0,90))}</small>`+link(f))).join('');
+      }
     }catch(e){list.textContent=e.message;docs.replaceChildren();}
   }
   function begin(){

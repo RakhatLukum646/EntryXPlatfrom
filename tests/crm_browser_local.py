@@ -270,6 +270,38 @@ with sync_playwright() as w:
     assert not p.locator("#comparison").count()
     assert len(e.store.docs(c.list("opportunities")[1]["id"])) >= 2
     print("files + next OK")
+    p.locator('.detail-rail [data-key="documents"]').click()
+    documents = p.locator("#sheet-documents")
+    assert documents.locator("details").count() == 0
+    assert documents.locator('[data-action="addDoc"]').count() == 1
+    assert documents.locator('[data-xf="add"]').count() == 0
+    assert documents.locator(".crm-document-group").count() >= 1
+    docs = documents.locator('.crm-document-row a[title="factory_bill.txt"]')
+    docs.first.click()
+    p.locator('#detail-sheet .fv [data-fv="save"]:enabled').wait_for()
+    p.locator('#detail-sheet .fv [data-fv="close"]').click()
+    assert documents.is_visible()
+    spec = documents.locator('.crm-document-row').filter(has=p.locator('a[title="spec_final.txt"]'))
+    with p.expect_file_chooser() as replacement:
+        spec.get_by_role("button", name="Заменить").click()
+    replacement.value.set_files(dict(name="spec_revision.txt", mimeType="text/plain", buffer=b"new specification"))
+    with p.expect_response("**/api/answer") as revised:
+        p.get_by_role("button", name="Новая версия от завода").click()
+    assert revised.value.ok, revised.value.text()
+    p.locator('.detail-rail [data-key="documents"]').click()
+    documents.locator('a[title="spec_revision.txt"]').wait_for()
+    assert documents.locator('a[title="spec_final.txt"]').is_visible()
+    documents.locator('[data-action="addDoc"]').click()
+    p.locator('#modal [data-action="history"]').wait_for()
+    add_to_step = p.locator('#modal [data-action="addStepFile"]')
+    if add_to_step.count():
+        add_to_step.first.click()
+        p.locator('.xf-sheet[open] [data-xf="files"]').wait_for()
+        p.locator('.xf-sheet[open] [data-xf="close"]').click()
+    else:
+        p.locator('#close').click()
+    p.locator('#detail-sheet [data-action="closePanel"]').click()
+    print("grouped documents, preview and shared add button OK")
     deal_id = c.list("opportunities")[1]["id"]
     task = e.store.db.execute(
         "SELECT id FROM task WHERE deal_id=? AND done=0 AND stage='SVERKA'", (deal_id,)

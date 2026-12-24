@@ -439,15 +439,25 @@ function fields(d) {
       : ""
   }</div></section>`;
 }
+const documentRow = (label, meta, file, action = "") => `<div class="crm-document-row${file ? "" : " is-pending"}">
+  ${file ? `<a href="/files/${encodeURIComponent(file.id)}" title="${esc(file.name)}" target="_blank" rel="noopener">${esc(label)}</a>` : `<span>${esc(label)}</span>`}
+  <small>${esc(meta)}${action}</small></div>`;
+const documentGroup = (title, rows) => `<section class="crm-document-group"><h3>${esc(title)}</h3>${rows}</section>`;
+const shortDocumentDate = value => value ? date(value).slice(0, 5) : "";
+const documentTargets = d => d.steps.flatMap((task, i) =>
+  task.mine && !task.done ? task.files.map(kind => ({kind, key: i + ":" + kind})) : []);
 function documents(d) {
   const visible = d.docs.filter(f => f.kind !== "pto_result");
+  const targets = documentTargets(d);
   const used = new Set(),
     expected = new Set(),
     idx = db.stages.findIndex((s) => s.key === d.stage);
   let n = 0,
     m = 0,
     html = "";
-  for (const s of db.stages.slice(0, Math.min(20, idx + 3))) {
+  const stages = db.stages.slice(0, Math.min(20, idx + 3));
+  const documentStages = idx >= 7 ? [...stages.slice(7), ...stages.slice(0, 7)] : stages;
+  for (const s of documentStages) {
     const tasks = d.plan[s.key] || [],
       files = unique(
         tasks.flatMap((t) => [...t.files, ...(t.documents || [])]),
@@ -464,24 +474,30 @@ function documents(d) {
         tasks.find((t) => t.files.includes(k)) ||
         tasks.find((t) => t.documents?.includes(k))
       )?.role;
-      list += `<div class="line spread"><span>${esc(db.types[k] || k)}</span>${
-        found.length
-          ? found
-              .map((f) => {
-                used.add(f.id);
-                return `<span>${doclink(f)} <small>${esc(d.people[f.role]?.name || db.roles[f.role]?.person)} · ${esc(date(f.at))}</small></span>`;
-              })
-              .join("")
-          : `<small>ждём · ${esc(d.people[role]?.name || db.roles[role]?.person)}</small>`
-      }</div>`;
+      const label = db.types[k] || k;
+      const author = key => d.people[key]?.name || db.roles[key]?.person;
+      const target = targets.find(t => t.kind === k);
+      if (found.length) {
+        list += [...found].reverse().map((f, i) => {
+          used.add(f.id);
+          return documentRow(found.length > 1 ? f.name : label,
+            [author(f.role), shortDocumentDate(f.at)].filter(Boolean).join(" · "), f,
+            target && i === 0 ? btn("chooseFile", "Заменить", target.key, "crm-document-action") : "");
+        }).join("");
+      } else {
+        list += documentRow(label, ["Ждём", author(role)].filter(Boolean).join(" · "));
+      }
     }
     if (list)
-      html += `<details ${s.key === d.stage ? "open" : ""}><summary class="line">${esc(s.label)}</summary>${list}</details>`;
+      html += documentGroup(s.label, list);
   }
-  return { count: m ? `${n} из ${m}` : String(visible.length), html: `<section class="box"><div class="spread"><h2>Документы <span class="badge">${n} из ${m}</span></h2>${btn("addDoc", "Добавить файл")}</div><div id="discussion-docs"></div>${StepExtras.slot(d.id)}${html}${visible
-    .filter((f) => !used.has(f.id))
-    .map((f) => `<p class="line">${doclink(f)} · ${esc(date(f.at))}</p>`)
-    .join("")}</section>` };
+  const other = visible.filter(f => !used.has(f.id)).map(f => documentRow(f.name,
+    [d.people[f.role]?.name || db.roles[f.role]?.person, shortDocumentDate(f.at)].filter(Boolean).join(" · "), f)).join("");
+  return {count: m ? `${n} из ${m}` : String(visible.length), html: `<section class="crm-documents" aria-label="Документы">
+    ${html}${other ? documentGroup("Другие документы", other) : ""}
+    ${StepExtras.slot(d.id, "", "documents")}<div id="discussion-docs" class="crm-discussion-files"></div>
+    ${!html && !other ? '<p class="muted">По этапам документов пока нет.</p>' : ""}
+    ${btn("addDoc", "Добавить файл", "", "crm-document-add")}</section>`};
 }
 function task(t, i) {
   const lag = t.done ? 0 : (t.late ?? days(today(), t.due));
@@ -634,10 +650,10 @@ function dealPanels(d) {
     feed:[esc(lastLabel),d.unread ? `<span id="feed-unread" class="badge">${d.unread}</span>` : ""].join("")};
   return `<aside class="detail-rail">${detailTabs.map(([id,label]) =>
     `<button class="detail-shortcut" type="button" data-action="panel" data-key="${id}"><b>${label}</b><span class="detail-hint">${hint[id] || ""}</span><span aria-hidden="true">›</span></button>`).join("")}</aside>
-    <dialog id="detail-sheet" aria-labelledby="sheet-title"><div class="detail-sheet-inner"><header class="sheet-header"><div class="spread">
-      <h2 id="sheet-title">Подробности сделки</h2><button type="button" data-action="closePanel" aria-label="Закрыть">×</button></div>
+    <dialog id="detail-sheet" aria-label="Подробности сделки"><div class="detail-sheet-inner"><header class="sheet-header">
       <div class="sheet-tabs" role="tablist">${detailTabs.map(([id,label]) =>
-        `<button type="button" role="tab" id="sheet-tab-${id}" aria-controls="sheet-${id}" data-action="panel" data-key="${id}">${id==="feed" ? "Лента" : label}</button>`).join("")}</div></header>
+        `<button type="button" role="tab" id="sheet-tab-${id}" aria-controls="sheet-${id}" data-action="panel" data-key="${id}">${id==="feed" ? "Лента" : label}</button>`).join("")}</div>
+      <button type="button" class="sheet-close" data-action="closePanel" aria-label="Закрыть">×</button></header>
       <div class="sheet-scroll">${[[ "data",fields(d)],["documents",docs.html],["people",participants(d)],["feed",timeline(d)]].map(([id,html]) =>
         `<div role="tabpanel" id="sheet-${id}" aria-labelledby="sheet-tab-${id}" hidden>${html}</div>`).join("")}</div></div></dialog>`;
 }
@@ -1259,31 +1275,34 @@ async function action(b) {
     return;
   }
   if (a === "addDoc") {
-    const choices = deal.steps
-      .map((t, i) =>
-        t.mine && !t.done
-          ? t.files
-              .map((f) => btn("chooseFile", db.types[f] || f, i + ":" + f))
-              .join("")
-          : "",
-      )
+    const selectedDeal = deal;
+    const choices = documentTargets(deal)
+      .filter(({kind}) => !deal.docs.some(f => f.kind === kind))
+      .map(({kind, key}) => btn("chooseFile", db.types[kind] || kind, key))
       .join("");
+    const extra = (await StepExtras.targets(deal.id)).map(t => btn("addStepFile", t.title, t.id)).join("");
+    if (deal !== selectedDeal || !$("#detail-sheet")?.open) return;
     return modal(
       '<h2>Документы этапа</h2><div class="tools">' +
         (choices || "Нет доступных пунктов загрузки") +
         btn("history", "Прикрепить в ленту") +
-        "</div>",
+        "</div>" + (extra ? '<h3>Дополнительный файл к шагу</h3><div class="tools">' + extra + "</div>" : ""),
     );
   }
-  if (a === "chooseFile") {
+  if (a === "addStepFile") {
     dialog.close();
-    closePanel();
+    return StepExtras.openAdd(deal.id, k);
+  }
+  if (a === "chooseFile") {
     const [i, kind] = k.split(":");
     const task = $("#task" + i);
-    task.querySelector(".task-editor").open = true;
-    const input = [...task.querySelectorAll("[data-kind]")].find(
+    const input = [...(task?.querySelectorAll("[data-kind]") || [])].find(
       (x) => x.dataset.kind === kind,
     );
+    if (!input) throw Error("Файл можно загрузить только в доступной задаче");
+    if (dialog.open) dialog.close();
+    closePanel();
+    task.querySelector(".task-editor").open = true;
     input.scrollIntoView({ block: "center" });
     input.click();
     return;

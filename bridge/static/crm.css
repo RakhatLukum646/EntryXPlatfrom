@@ -1407,19 +1407,24 @@ body:has(#detail-sheet[open]) {
 }
 .sheet-header {
   flex: none;
-  padding: 14px 18px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 10px;
   color: #16181d;
   background: white;
-  border-bottom: 1px solid var(--line);
 }
 .sheet-header button {
-  min-height: 38px;
+  min-height: 36px;
+  border: 0;
+  background: #f0f2f6;
 }
 .sheet-tabs {
   display: flex;
   overflow-x: auto;
   gap: 6px;
-  margin: 10px 0 12px;
+  margin: 0;
 }
 .sheet-tabs button {
   flex: none;
@@ -1429,6 +1434,12 @@ body:has(#detail-sheet[open]) {
 .sheet-tabs button[aria-selected="true"] {
   background: #13245c;
   color: white;
+}
+.sheet-close {
+  flex: none;
+  width: 36px;
+  padding: 0;
+  font-size: 18px;
 }
 .sheet-scroll {
   flex: 1;
@@ -1440,6 +1451,79 @@ body:has(#detail-sheet[open]) {
   border: 0;
   margin: 0;
   padding: 18px 0;
+}
+.crm-documents {
+  padding: 6px 4px 14px;
+}
+.crm-document-group {
+  margin: 0 0 17px;
+}
+.sheet-scroll .crm-document-group h3 {
+  margin: 0;
+  padding: 5px 0 4px;
+  color: #5f6368;
+  font-size: 13px;
+  font-weight: 650;
+}
+.crm-document-row {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 39px;
+  padding: 6px 0;
+  border-bottom: 1px solid #f0f1f4;
+}
+.crm-document-row::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  background: #2457d6;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Cpath d='M6 3h8l4 4v14H6zM14 3v5h4'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+.crm-document-row.is-pending::before {
+  background: #8b929e;
+}
+.crm-document-row > a,
+.crm-document-row.is-pending > span {
+  color: #16181d;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.crm-document-row > a:hover {
+  color: #2457d6;
+  text-decoration: underline;
+}
+.crm-document-row.is-pending > span,
+.crm-document-row > small {
+  color: #5f6368;
+}
+.crm-document-row > small {
+  text-align: right;
+}
+.crm-document-row .crm-document-action {
+  min-height: 28px;
+  margin-inline-start: 6px;
+  padding: 3px 6px;
+  border: 0;
+  background: transparent;
+  color: #2457d6;
+  font-size: 12px;
+}
+.crm-document-row:has(.crm-document-menu) {
+  grid-template-columns: 15px minmax(0, 1fr) auto 27px;
+}
+.crm-documents .xf-panel .crm-document-menu {
+  width: 27px;
+  min-height: 27px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+.crm-documents .crm-document-add {
+  min-height: 36px;
+  padding: 7px 12px;
+  border-color: #e5e7eb;
 }
 .sheet-scroll h3 {
   padding: 13px 0 5px;

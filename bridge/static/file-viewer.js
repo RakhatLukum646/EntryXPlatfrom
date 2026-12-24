@@ -55,12 +55,12 @@
     }
   }
 
-  async function view(href, label) {
+  async function view(href, label, host = document.body) {
     close();
     const root = document.createElement("div");
     root.className = "fv"; root.setAttribute("role", "dialog"); root.setAttribute("aria-label", "Просмотр файла");
     root.innerHTML = `<div class="fv-bar"><span class="fv-name">${esc(label || "Файл")}</span><button type="button" data-fv="share" hidden>Поделиться</button><button type="button" class="fv-main" data-fv="save" disabled>Скачать</button><button type="button" data-fv="close">Закрыть</button></div><div class="fv-body"><div class="fv-note">Загружаю файл…</div></div>`;
-    document.body.appendChild(root);
+    host.appendChild(root);
     open = {root, url: ""};
     document.addEventListener("keydown", onKey, true);
     const body = root.querySelector(".fv-body"), q = k => root.querySelector(`[data-fv="${k}"]`);
@@ -120,6 +120,6 @@
     if (url.origin !== location.origin || !/^\/files\/[^/]+\/?$/.test(url.pathname)) return;
     const href = url.pathname;
     e.preventDefault(); e.stopImmediatePropagation();
-    view(href, (el.textContent || "").replace(/^[\s▤▧]+/, "").trim());
+    view(href, (el.textContent || "").replace(/^[\s▤▧]+/, "").trim(), el.closest("dialog[open]") || document.body);
   }, true);
 })();
