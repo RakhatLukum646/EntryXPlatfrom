@@ -21,6 +21,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_open ON discussion(deal,step) WHERE resolv
 CREATE TABLE IF NOT EXISTS participant(
  room TEXT REFERENCES discussion(id), uid TEXT, name TEXT, invited_by TEXT, joined TEXT,
  muted INTEGER DEFAULT 0, seen BIGINT DEFAULT 0, PRIMARY KEY(room,uid));
+CREATE TABLE IF NOT EXISTS discussion_guest(
+ room TEXT, uid TEXT, PRIMARY KEY(room,uid),
+ FOREIGN KEY(room,uid) REFERENCES participant(room,uid));
 CREATE TABLE IF NOT EXISTS post(
  seq INTEGER PRIMARY KEY, room TEXT REFERENCES discussion(id), uid TEXT, author TEXT,
  body TEXT, kind TEXT, at TEXT, mentions TEXT, nonce TEXT, UNIQUE(uid,nonce));
@@ -85,10 +88,12 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
             raise HTTPException(403, 'Нет доступа к сделке')
         return key(login, auth.users[login])
 
-    def people(deal):
+    def people():
         return {key(login, u): dict(name=u['name'], roles=[(roles or {}).get(r, {}).get('name',r) for r in u.get('roles', [])])
-                for login, u in auth.users.items() if allowed(login, deal) and
-                (u['agents'] is not None or auth.accounts.visible_deal(deal, login))}
+                for login, u in auth.users.items() if u.get('active', True) and not u.get('archived')}
+
+    def guest(sql, rid, uid):
+        return sql('SELECT 1 FROM discussion_guest WHERE room=? AND uid=?', (rid, uid)).fetchone() is not None
 
     def task_info(request, task):
         with store.lock:
@@ -107,7 +112,11 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
         row = sql('SELECT * FROM discussion WHERE id=?' + suffix, (rid,)).fetchone()
         if not row:
             raise HTTPException(404, 'Обсуждение не найдено')
-        return dict(row), access(request, row['deal'])
+        login = request.state.user
+        uid = key(login, auth.users[login])
+        if not guest(sql, rid, uid):
+            access(request, row['deal'])
+        return dict(row), uid
 
     def member(sql, rid, uid):
         return sql('SELECT * FROM participant WHERE room=? AND uid=?', (rid, uid)).fetchone()
@@ -118,30 +127,32 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
         with db.connect() as sql:
             active = sql('SELECT id FROM discussion WHERE deal=? AND step=? AND resolved IS NULL',
                          (deal, step)).fetchone()
-        return dict(me=uid, title=title, people=people(deal), active=active and active['id'])
+        return dict(me=uid, title=title, people=people(), active=active and active['id'])
 
     @app.get(base)
     def rooms(request: Request, deal: str = ''):
         login = request.state.user
         uid = key(login, auth.users[login])
-        if deal:
-            access(request, deal)
         result, visibility = [], {}
         with db.connect() as sql:
-            query = """SELECT d.*,p.joined,p.muted,
+            query = """SELECT d.*,p.joined,p.muted,g.uid AS guest_uid,
                 (SELECT max(at) FROM post WHERE room=d.id) AS updated,
                 (SELECT count(*) FROM post m WHERE m.room=d.id AND m.uid<>? AND m.seq>coalesce(p.seen,0)
                  AND m.kind IN ('open','text','resolve')) AS unread,
                 (SELECT count(*) FROM notice n JOIN post m ON n.seq=m.seq WHERE m.room=d.id
                  AND n.uid=? AND m.seq>coalesce(p.seen,0)) AS alerts
-                FROM discussion d LEFT JOIN participant p ON p.room=d.id AND p.uid=?"""
+                FROM discussion d LEFT JOIN participant p ON p.room=d.id AND p.uid=? LEFT JOIN discussion_guest g ON g.room=d.id AND g.uid=p.uid"""
             for row in sql(query + (' WHERE d.deal=?' if deal else '') +
                            ' ORDER BY (d.resolved IS NOT NULL),updated DESC', (uid,uid,uid) + ((deal,) if deal else ())):
                 did = row['deal']
                 if did not in visibility:
                     visibility[did] = allowed(login, did)
-                if visibility[did]:
-                    result.append(dict(row))
+                if visibility[did] or row['guest_uid']:
+                    item = dict(row)
+                    item.pop('guest_uid')
+                    result.append(item)
+            if deal and not result:
+                access(request, deal)
             if deal:
                 for item in result:
                     item['files'] = [dict(f) for f in sql('''SELECT a.* FROM attachment a JOIN post m
@@ -157,9 +168,9 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
             posts = [dict(r) for r in sql('''SELECT m.seq,m.uid,m.author,m.body,m.kind,m.at,m.mentions,
                 a.id AS file,a.filename,a.bytes,a.version FROM post m LEFT JOIN attachment a ON m.seq=a.seq
                 WHERE m.room=? AND m.seq>? ORDER BY m.seq''', (rid,after))]
-            return dict(room=room, me=uid, members=members, muted=bool(mine and mine['muted']),
+            return dict(room=room, me=uid, members=members, can_open_step=allowed(request.state.user,room['deal']), muted=bool(mine and mine['muted']),
                         write=bool(not room['resolved'] and (room['writable'] or uid in members)),
-                        posts=posts, people=people(room['deal']) if not after else {})
+                        posts=posts, people=people() if not after else {})
 
     @app.get(base + '/files/{fid}')
     def download(request: Request, fid: str):
@@ -174,7 +185,7 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
 
     def flush():
         with db.connect() as sql:
-            rows = sql('''SELECT n.seq,n.uid,m.at,d.deal FROM notice n JOIN post m ON m.seq=n.seq
+            rows = sql('''SELECT n.seq,n.uid,m.at,d.deal,m.room FROM notice n JOIN post m ON m.seq=n.seq
                           JOIN discussion d ON d.id=m.room WHERE queued=0''').fetchall()
         if not rows:
             return
@@ -182,13 +193,21 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
             users = {key(k,u):k for k,u in auth.users.items()}
             for n in rows:
                 login = users.get(n['uid'])
-                if login and allowed(login,n['deal']):
+                if login and (guest(sql,n['room'],n['uid']) or allowed(login,n['deal'])):
                     push.store.queue_discussion(n,login)
                 sql('UPDATE notice SET queued=1 WHERE seq=? AND uid=?',(n['seq'],n['uid']))
 
     push.flush_discussions = flush
-    push.discussion_allowed = lambda login, payload: allowed(login,payload['deal_id']) and (
-        key(login,auth.users[login]) == payload['recipient'])
+    def can_notify(login, payload):
+        user = auth.users.get(login)
+        if not user or key(login, user) != payload['recipient']:
+            return False
+        if allowed(login, payload['deal_id']):
+            return True
+        with db.connect() as sql:
+            return guest(sql, payload.get('room_id',''), payload['recipient'])
+
+    push.discussion_allowed = can_notify
 
     @app.post(base)
     def change(request: Request, data: str = Form(...), file: UploadFile | None = File(None)):
@@ -254,7 +273,7 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
                 if action == 'mute' and joined:
                     sql('UPDATE participant SET muted=? WHERE room=? AND uid=?',(int(body.get('mute') is True),rid,uid))
                     return {'id':rid}
-                if room['resolved'] or not (joined or room['writable']) or action=='mute':
+                if room['resolved'] or not (joined or room['writable'] or action == 'invite') or action=='mute':
                     raise HTTPException(403,'Обсуждение доступно только для чтения')
                 if action == 'resolve':
                     if uid != room['owner']:
@@ -262,10 +281,12 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
                     sql('UPDATE discussion SET resolved=?,resolver=? WHERE id=?',(now,name,rid))
             if (action not in ('invite','open','text') and (tags or add)) or (action=='invite' and tags):
                 raise HTTPException(422,'Недопустимые участники')
-            roster = people(deal) if add or tags else {}
+            if uid in add:
+                raise HTTPException(403,'Нельзя пригласить себя')
+            roster = people() if add or tags else {}
             existing = {r['uid'] for r in sql('SELECT uid FROM participant WHERE room=? AND joined IS NOT NULL',(rid,))}
             if (add | tags) - roster.keys() or tags - existing - add or any('@' + roster[t]['name'] not in text for t in tags):
-                raise HTTPException(422,'Подтвердите добавление участника сделки')
+                raise HTTPException(422,'Проверьте выбранных сотрудников и упоминания')
             def post(kind, content, targets, token=None):
                 seq = sql('''INSERT INTO post(room,uid,author,body,kind,at,mentions,nonce)
                     VALUES(?,?,?,?,?,?,?,?) RETURNING seq''',
@@ -275,11 +296,16 @@ def configure_discussions(app, engine, crm, auth, db_path, files_dir, push, role
                 return seq
 
             new = add - existing
+            logins = {key(login,u):login for login,u in auth.users.items()} if new else {}
             for person in sorted(new):
                 label = roster[person]['name']
                 sql('''INSERT INTO participant(room,uid,name,invited_by,joined) VALUES(?,?,?,?,?)
                     ON CONFLICT(room,uid) DO UPDATE SET joined=excluded.joined,invited_by=excluded.invited_by,name=excluded.name''',
                     (rid,person,label,uid,now))
+                # Preserve deal-based revocation for existing staff. External invitees
+                # have an explicit grant for this room only.
+                if not allowed(logins[person],deal):
+                    sql('INSERT INTO discussion_guest(room,uid) VALUES(?,?) ON CONFLICT DO NOTHING',(rid,person))
                 if action != 'open':
                     post('invite',label,{person})
             if action == 'resolve':

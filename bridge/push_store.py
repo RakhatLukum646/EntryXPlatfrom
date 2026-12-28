@@ -109,7 +109,7 @@ class PushStore:
                 if not db.execute('INSERT OR IGNORE INTO push_seen VALUES(?,?,?)',
                                   (device['id'], key, now)).rowcount:
                     continue
-                payload = {'agent':device['agent'], 'kind':'discussion', 'deal_id':notice['deal'],
+                payload = {'agent':device['agent'], 'kind':'discussion', 'deal_id':notice['deal'], 'room_id':dict(notice).get('room'),
                            'notification_id':key, 'recipient':notice['uid'], 'title':'EntryX · Обсуждения',
                            'body':'Есть обновления в обсуждении сделки'}
                 db.execute('INSERT INTO push_job(device_id,event_key,agent,payload,available_at) VALUES(?,?,?,?,?)',

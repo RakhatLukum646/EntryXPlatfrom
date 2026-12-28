@@ -17,7 +17,9 @@
 <div class="service-shell">
   <main class="service-main" id="main" aria-busy="true">
     <div id="service-pull" class="service-pull" role="status" aria-live="polite"><span aria-hidden="true">↓</span><span data-pull-label>Потяните вниз, чтобы обновить</span></div>
-    <div id="message" role="alert"></div>
+    <details id="discussion-inbox" hidden style="padding:12px;background:white;color:#192338"><summary style="cursor:pointer;font-weight:600">Обсуждения</summary><div></div></details>
+<script defer src="/discussions.js?v=7"></script>
+<div id="message" role="alert"></div>
     <div id="content"><div class="service-empty">Загружаю заявки…</div></div>
   </main>
 

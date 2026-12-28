@@ -25,6 +25,7 @@ def demo(path):
     app = FastAPI()
     users = {k:dict(account_id=k,name=v,agents=['manager'],roles=['manager'])
              for k,v in zip('abcd',['Данил','Юлия','Женя','Чужой'])}
+    app.state.discussion_users=users
     allowed = set('abc')
     accounts = SimpleNamespace(visible_deal=lambda deal,login:deal=='deal' and login in allowed,
                                visible=lambda task,login:login=='a')
@@ -66,9 +67,9 @@ def setup(tmp_path):
 
 def check_access_history_and_versions(setup):
     send,get,push,allowed,store=setup
-    assert set(get('a','/task/task')['people'])==set('abc')
+    assert set(get('a','/task/task')['people'])==set('abcd')
     send('b','open',403,task='task',text='x')
-    send('a','open',422,task='task',text='x',add=['d'])
+    send('a','open',422,task='task',text='x',add=['unknown'])
     rid=send('a','open',task='task',text='hello',add=['b'],nonce='start',file=b'first')
     assert send('a','open',task='task',text='hello',nonce='start')==rid
     send('a','open',409,task='task',text='duplicate')
@@ -164,6 +165,54 @@ class DiscussionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         self.enterContext(patch.dict(os.environ, {'DISCUSSIONS_DATABASE_URL': ''}))
+
+    def test_invite_outside_deal(self):
+        with setup(self.path) as (send,get,push,allowed,store):
+            old=send('a','open',task='task',text='private')
+            send('a','resolve',id=old)
+            rid=send('a','open',task='task',text='question',file=b'document')
+            send('c','invite',id=rid,add=['d'])
+            send('c','invite',id=rid,add=['d'])
+            send('c','text',403,id=rid,text='reader')
+            assert [r['id'] for r in get('d')]==[rid]
+            get('d','/'+old,403)
+            get('d','/task/task',403)
+            h=get('d','/'+rid)
+            assert h['write'] and not h['can_open_step']
+            assert len(h['posts'])==2
+            assert get('d','/files/'+h['posts'][0]['file'])==b'document'
+            push.flush_discussions()
+            job=push.store.claim()
+            assert job['login']=='d' and push.discussion_allowed('d',json.loads(job['payload']))
+            send('d','text',id=rid,text='reply')
+            send('d','invite',id=rid,add=['b'])
+            assert 'b' in get('a','/'+rid)['members']
+            send('d','resolve',403,id=rid)
+            send('a','resolve',id=rid)
+            send('d','invite',403,id=rid,add=['c'])
+
+    def test_external_member_at_creation(self):
+        with setup(self.path) as (send,get,*_):
+            rid=send('a','open',task='task',text='hello',add=['d'])
+            assert get('d','/'+rid)['write']
+            assert get('d','?deal=deal')[0]['id']==rid
+
+    def test_service_user_and_inactive_account(self):
+        app,_,_,_,store=demo(self.path)
+        self.addCleanup(store.db.close)
+        # Use the same user directory that the request middleware reads.
+        users=app.state.discussion_users
+        users['service']=dict(name='Мастер', agents=[],service_role='master')
+        users['disabled']=dict(name='Бывший сотрудник',agents=[],active=False)
+        with TestClient(app) as client:
+            def submit(who,action,**kw):
+                data=dict(action=action,nonce=uuid4().hex,**kw)
+                return client.post(BASE,headers={'user':who,'x-entryx':'discussion'},
+                                   data={'data':json.dumps(data)})
+            rid=submit('a','open',task='task',text='question',add=['admin:service']).json()['id']
+            assert submit('service','text',id=rid,text='reply').status_code==200
+            assert submit('service','invite',id=rid,add=['admin:disabled']).status_code==422
+            assert submit('service','invite',id=rid,add=['d']).status_code==200
 
     def test_access(self):
         with setup(self.path) as data:

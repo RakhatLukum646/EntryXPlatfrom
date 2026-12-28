@@ -58,7 +58,9 @@ body.modern{background:#f5f5f4;--paper:white;--ink:#16181d}
 #v4 summary{cursor:pointer;font-weight:500}
 @media(max-width:600px){body.modern{background:white}}
 </style>
-<main><div id="v4" hidden></div><header><a id="back" href="/app">‹ Entryx AI</a><h1>Монтаж</h1><div id="intro"></div></header>
+<main><details id="discussion-inbox" hidden style="padding:12px;background:white;color:#192338"><summary style="cursor:pointer;font-weight:600">Обсуждения</summary><div></div></details>
+<script defer src="/discussions.js?v=7"></script>
+<div id="v4" hidden></div><header><a id="back" href="/app">‹ Entryx AI</a><h1>Монтаж</h1><div id="intro"></div></header>
 <div role="status" id="msg"></div><div id="notices" aria-live="polite"></div><div id="view"></div></main>
 <script src="/api/installation/ui/chat.js"></script>
 <script>

@@ -182,20 +182,19 @@ window.Discussions = (() => {
   const composer=`<div class="dx-tags"></div><div class="dx-line"><button type="button" data-dx="file" aria-label="Прикрепить файл">${icon.plus}</button><textarea rows="1" maxlength="10000" placeholder="Сообщение"></textarea><button type="button" aria-label="Записать голосовое сообщение" data-dx="record">${icon.mic}</button><button class="dx-primary" data-dx="send" aria-label="Отправить">${icon.send}</button></div><input type="file" hidden><small class="dx-filename"></small>`;
   const tone=name=>['#2457D6','#BE185D','#0F7490','#6D3FD1','#B45309'][(name||'').charCodeAt(0)%5]||'#2457D6';
   const avatar=name=>`<span aria-hidden="true" class="dx-avatar" style="background:${tone(name)}">${esc((name||'?')[0])}</span>`;
-  const countPeople=n=>n+' '+(n%10===1&&n%100!==11?'человек':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'человека':'человек');
   function roster(a){
     const query=find('input[type=search]').value.trim().toLowerCase();
     const person=(id,p,author=false)=>`<div class="dx-person">${avatar(p.name)}<div><b>${esc(p.name)}</b><small>${esc(p.roles.join(', '))}</small></div>${author?'<small>Автор</small>':`<button data-dx="toggle" data-uid="${esc(id)}" aria-pressed="${a.selected.has(id)}">${a.selected.has(id)?'Убрать':'+ Добавить'}</button>`}</div>`;
     const others=Object.entries(a.people).filter(([id])=>id!==a.me);
     find('.dx-selected').innerHTML=person(a.me,a.people[a.me]||{name:'Вы',roles:[]},true)+others.filter(([id])=>a.selected.has(id)).map(([id,p])=>person(id,p)).join('');
-    find('.dx-available').innerHTML=others.filter(([id,p])=>!a.selected.has(id)&&[p.name,...p.roles].join(' ').toLowerCase().includes(query)).map(([id,p])=>person(id,p)).join('')||`<small>${query?'Никого не нашли':'Других участников нет'}</small>`;
+    find('.dx-available').innerHTML=others.filter(([id,p])=>!a.selected.has(id)&&[p.name,...p.roles].join(' ').toLowerCase().includes(query)).map(([id,p])=>person(id,p)).join('')||`<small>${query?'Никого не нашли':'Все сотрудники выбраны'}</small>`;
   }
   function rights(write){
     for(const b of dlg.querySelectorAll('[data-dx=rights]')) b.setAttribute('aria-pressed',String((b.dataset.mode==='write')===write));
   }
   function choices(a,exclude=[]){
     return Object.entries(a.people).filter(([id])=>id!==a.me&&!exclude.includes(id)).map(([id,p])=>
-      `<label><input type="checkbox" value="${esc(id)}"> ${esc(p.name)} <small>${esc(p.roles.join(', '))}</small></label>`).join('') || 'Других участников пока нет';
+      `<label><input type="checkbox" value="${esc(id)}"> ${esc(p.name)} <small>${esc(p.roles.join(', '))}</small></label>`).join('') || 'Все сотрудники уже в обсуждении';
   }
   // Only unacknowledged sends are kept here. Scope drafts to a person and a task/room.
   function pending(a,mode,value){
@@ -234,17 +233,16 @@ window.Discussions = (() => {
     if(a!==active)return;
     if(a.active)return openRoom(a.active);
     dlg.className='dx-new';
-    const total=new Set([...Object.keys(a.people),a.me]).size;
     dlg.innerHTML=`<div class="dx-head dx-line"><b>Новое обсуждение</b><button data-dx="close">Отмена</button></div>
       <div class="dx-scroll">
         <div class="dx-context">${avatar(project)}<div><b>${esc(project)}</b><small>Шаг «${esc(a.title)}»</small></div></div>
         <div class="dx-caption">Что обсудить</div>
         <textarea aria-label="Что обсудить" maxlength="10000" rows="3" placeholder="Напишите вопрос, позовите коллегу через @"></textarea><div class="dx-tags"></div>
-        <div class="dx-search">${icon.search}<input type="search" placeholder="Имя или роль"></div>
+        <small>Можно пригласить любого сотрудника. Он увидит переписку и файлы обсуждения.</small><div class="dx-search">${icon.search}<input type="search" placeholder="Поиск по имени или роли"></div>
         <div class="dx-caption dx-cap">Участники</div><div class="dx-selected"></div>
-        <div class="dx-caption dx-cap">Есть в сделке</div><div class="dx-available"></div>
-        <div class="dx-caption">Все участники сделки · ${countPeople(total)}</div>
-        <div class="dx-rights" role="group" aria-label="Все участники сделки"><button data-dx="rights" data-mode="read" aria-pressed="true">Могут читать</button><button data-dx="rights" data-mode="write" aria-pressed="false">Могут писать</button></div></div>
+        <div class="dx-caption dx-cap">Все сотрудники</div><div class="dx-available"></div>
+        <div class="dx-caption">Остальные участники сделки</div>
+        <div class="dx-rights" role="group" aria-label="Остальные участники сделки"><button data-dx="rights" data-mode="read" aria-pressed="true">Могут читать</button><button data-dx="rights" data-mode="write" aria-pressed="false">Могут писать</button></div></div>
       <div class="dx-error" role="alert"></div><div class="dx-bottom"><button class="dx-primary" data-dx="send">Открыть обсуждение</button></div>`;
     roster(a);
     await restore(a);
@@ -273,7 +271,7 @@ window.Discussions = (() => {
     a.id=id;
     Object.assign(a,await api('/'+id));
     if(active!==a)return;
-    dlg.innerHTML=`<div class="dx-head dx-line"></div><button data-dx="step">${icon.pin}<span>Шаг «${esc(a.room.title)}»</span>${icon.arrow}</button><div class="dx-menu" hidden></div>
+    dlg.innerHTML=`<div class="dx-head dx-line"></div><button data-dx="step" ${a.can_open_step===false?"disabled":""}>${icon.pin}<span>Шаг «${esc(a.room.title)}»</span>${a.can_open_step===false?"":icon.arrow}</button><div class="dx-menu" hidden></div>
       <div class="dx-scroll" role="log">${a.posts.map(m=>bubble(a,m)).join('')}</div>
       <div class="dx-error" role="alert"></div><div class="dx-bottom">${a.write?composer:'Только чтение'}</div>`;
     header(a);
@@ -318,8 +316,8 @@ window.Discussions = (() => {
     el.dataset.panel=action;
     if(action==='people')el.innerHTML=Object.values(a.members).map(name=>`<div class="dx-person">${avatar(name)}${esc(name)}</div>`).join('');
     else if(action==='files')el.innerHTML=a.posts.filter(m=>m.file).map(link).join('')||'Файлов пока нет';
-    else if(action==='add')el.innerHTML='<input type="search" placeholder="Имя или роль">'+choices(a,Object.keys(a.members))+item('invite','Добавить');
-    else el.innerHTML=(a.write?item('add','Добавить человека'):'')+item('people','Участники',Object.keys(a.members).length)+item('files','Файлы',a.posts.filter(m=>m.file).length)+
+    else if(action==='add')el.innerHTML='<small>Приглашённые увидят всю переписку и файлы этого обсуждения.</small><input type="search" placeholder="Поиск по имени или роли">'+choices(a,Object.keys(a.members))+item('invite','Добавить');
+    else el.innerHTML=(!a.room.resolved?item('add','Добавить человека'):'')+item('people','Участники',Object.keys(a.members).length)+item('files','Файлы',a.posts.filter(m=>m.file).length)+
       (a.members[a.me]&&!a.room.resolved?item('mute',a.muted?'Включить звук':'Без звука'):'');
   }
   dlg.addEventListener('input',e=>{
@@ -460,6 +458,15 @@ window.Discussions = (() => {
     refresh();
   });
   setInterval(poll,2200);
+  const inbox=document.getElementById('discussion-inbox');
+  if(inbox){
+    redraw=()=>{
+      inbox.hidden=!rooms.length;
+      inbox.querySelector('summary').textContent='Обсуждения · '+rooms.length;
+      inbox.querySelector('div').innerHTML=rooms.map(row).join('');
+    };
+    refresh();
+  }
   setInterval(refresh,9000);
   const events=p=>rooms.filter(d=>d.deal===p.id).flatMap(d=>[
     {at:d.opened,dx:d,title:d.creator+' открыл обсуждение'},
