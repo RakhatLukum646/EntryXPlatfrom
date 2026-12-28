@@ -101,6 +101,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 .today-actions{display:flex;align-items:center;gap:8px}
 #calculator-picker .calculator-options{display:grid;gap:8px}
 #calculator-picker > .calculator-options{padding:0 20px max(20px,env(safe-area-inset-bottom));max-height:55dvh;overflow:auto}
+#calculator-picker .calculator-header{padding:14px 20px;align-items:center}
 .calculator-options .btn{text-align:left;white-space:normal}
 .chips .deal-chip{color:#2457ed;background:#eef3ff;border:1px solid #2457ed}
 #new-deal-dialog{position:fixed;inset:auto 0 0;margin:0 auto;border-radius:24px 24px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.18);width:min(100%,500px);max-width:100%;max-height:94dvh;overflow:auto}
@@ -169,10 +170,10 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
 </form></dialog>
 <dialog class="feedback-sheet" id="calculator-picker" aria-labelledby="calculator-title">
-  <form method="dialog" class="sale-row">
+  <div class="sale-row calculator-header">
     <h2 id="calculator-title">Для какой сделки считаем?</h2>
-    <button class="btn" aria-label="Закрыть">Закрыть</button>
-  </form>
+    <button class="btn" type="button" id="calculator-close">Закрыть</button>
+  </div>
   <div class="calculator-options">
     <a class="btn" href="/sales/calculator">Без сделки, просто прикинуть цену</a>
     <div class="calculator-options" id="calculator-deals" aria-live="polite"></div>
@@ -1200,6 +1201,7 @@ $('step-feedback-form').addEventListener('submit', async e => {
 // «создать», «/создать», «создать сделку», «новая сделка» — форма новой сделки (правка Юсупа 18.12).
 const NEW_DEAL = /^\/?(создать( сделку)?|новая сделка|create|new)[.!]?$/i;
 function openNewDeal(){salesIntake.open()}
+$('calculator-close').addEventListener('click', () => $('calculator-picker').close());
 async function openCalculatorPicker() {
   const dialog = document.getElementById('calculator-picker');
   const list = document.getElementById('calculator-deals');
@@ -1767,9 +1769,9 @@ document.addEventListener('click', event => {
   preview.href = url;
 });
 document.addEventListener("submit", e => {
-  if (e.target.closest("#entryx-mobile-shell")) return;
+  const f = e.target.closest("form[data-form]");
+  if (!f || f.closest("#entryx-mobile-shell")) return;
   e.preventDefault();
-  const f = e.target.closest("form"); if (!f) return;
   const key = f.dataset.form, inp = f.querySelector("input"), v = inp.value.trim();
   if (!v || S.busy) return;
   inp.value = ""; S.draft[key === "today" ? "today" : key] = "";
