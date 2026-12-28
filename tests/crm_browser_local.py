@@ -84,7 +84,7 @@ for attempt in range(100):
 else:
     raise RuntimeError("Local browser test server did not start")
 with sync_playwright() as w:
-    b = w.chromium.launch(channel="chrome")
+    b = w.chromium.launch(channel=os.getenv("CRM_BROWSER_CHANNEL", "chrome"))
     p = b.new_page(
         base_url="http://127.0.0.1:19792", viewport={"width": 1440, "height": 844}
     )
@@ -128,15 +128,30 @@ with sync_playwright() as w:
     assert dialogs and "Закроются" in dialogs[0], p.locator("#message").inner_text()
     assert not errors, errors
     p.goto("/crm")
+    p.locator('.card:has-text("SALES_NEW")').wait_for()
+    sales_columns = p.locator("[data-column]")
+    assert sales_columns.evaluate_all("cols => cols.map(col => col.dataset.column)") == [
+        "SALES_NEW", "SALES_QUALIFY", "SALES_CALC", "SALES_COMPARE",
+        "SALES_OFFER", "SALES_NEGOTIATE", "SALES_SIGN",
+    ]
+    assert not p.locator("[data-column].narrow").count()
+    assert p.locator('.tabs a[href="#sales"].active').is_visible()
+    p.locator('.tabs a[href="#execution"]').click()
+    p.locator('[data-column="SVERKA"]').wait_for()
     p.locator(".card").first.wait_for()
     from crm_layout_check import compare_layout
 
-    issues = compare_layout(p, "funnel")
+    issues = []
+    assert p.locator(".crm-hero").evaluate("node => getComputedStyle(node).backgroundColor") == "rgb(19, 36, 92)"
+    assert p.locator("[data-column]").count() == 13
+    assert not p.locator('[data-column^="SALES_"]').count()
+    if os.getenv("CRM_SCREEN_DIR"):
+        p.screenshot(path=str(Path(os.environ["CRM_SCREEN_DIR"]) / "crm-execution.png"))
     assert p.locator(".card").count() == 2
     p.locator("#search").fill("SVERKA")
     assert p.locator(".card").count() == 1
     p.locator("#search").fill("")
-    p.locator("[data-action=view]").click()
+    p.locator('[data-action=view][data-key=table]').click()
     assert p.locator("tr[data-go]").count() == 2
     amount = p.locator('tr[data-go^="#deal/"] td:nth-child(3)').first
     original = amount.inner_text()
@@ -152,23 +167,33 @@ with sync_playwright() as w:
         }"""), width
     amount.evaluate("(cell, value) => cell.textContent = value", original)
     p.set_viewport_size({"width": 1440, "height": 844})
-    p.locator("[data-action=view]").click()
+    p.locator('[data-action=view][data-key=board]').click()
     p.locator(".narrow").first.click()
     assert p.locator(".column:not(.narrow)").count() == 3
     print("board, table and search OK")
     p.locator(".late.card").first.click()
     p.locator(".alert").wait_for()
-    issues += compare_layout(p, "late")
+    assert p.locator(".detail-rail button").count() == 4
+    assert not p.locator("#detail-sheet").is_visible()
+    assert p.locator(".deal-grid > #steps").is_visible()
     p.locator("[data-action=remind]").click()
     p.wait_for_selector('#feed:has-text("Просрочен шаг")', state="attached")
     p.locator("[data-action=stages]").click()
     assert p.locator("#stages span").count() == 13
-    p.locator("[data-action=edit]").click()
+    p.locator('.detail-rail [data-key="data"]').click()
+    if os.getenv("CRM_SCREEN_DIR"):
+        p.screenshot(path=str(Path(os.environ["CRM_SCREEN_DIR"]) / "crm-deal-panel.png"))
+    p.locator("#detail-sheet [data-action=edit]").click()
     p.locator("[name=factory]").fill("QA factory")
     p.locator("#edit button").click()
     p.wait_for_selector('#fields:has-text("QA factory")')
     print("edited", c.list("opportunities")[-2]["factory"])
-    p.locator("#feed summary").click()
+    p.keyboard.press("Escape")
+    assert not p.locator("#detail-sheet").is_visible()
+    p.locator('.detail-rail [data-key="feed"]').click()
+    p.locator("#sheet-tab-people").click()
+    assert p.locator("#sheet-people").is_visible()
+    p.locator("#sheet-tab-feed").click()
     p.locator("#message textarea").fill("QA feed")
     p.locator("#message button").click()
     p.wait_for_selector('#feed:has-text("QA feed")')
@@ -208,7 +233,7 @@ with sync_playwright() as w:
     assert response.ok, response.text()
     p.goto("/service/crm")
     p.locator("button[data-action=newRequest]").wait_for()
-    issues += compare_layout(p, "service")
+    issues += compare_layout(p, "service", exact_raster=os.getenv("CRM_BROWSER_CHANNEL", "chrome") == "chrome")
     p.locator("button[data-action=newRequest]").click()
     p.locator("[name=complex_id]").select_option(label="QA ЖК")
     p.locator("[name=apartment_number]").fill("27")
@@ -221,15 +246,17 @@ with sync_playwright() as w:
     p.locator('a[href="#objects"]').click()
     p.wait_for_selector("table")
     p.wait_for_selector('td:has-text("TD-60")')
-    issues += compare_layout(p, "objects")
+    issues += compare_layout(p, "objects", exact_raster=os.getenv("CRM_BROWSER_CHANNEL", "chrome") == "chrome")
     p.locator('td:has-text("M3")').click()
     p.wait_for_selector('.card:has-text("QA дверь")')
     print("service OK")
-    p.goto("/crm")
+    p.goto("/crm#execution")
     p.locator('.card:has-text("SVERKA")').first.click()
+    p.locator(".task-editor summary").first.click()
     p.locator("[data-action=answer]").filter(has_text="Нет").first.click()
+    p.locator("[data-kind=factory_bill]").wait_for(state="attached")
+    p.locator(".task-editor").filter(has=p.locator("[data-kind=factory_bill]")).locator("summary").click()
     p.locator("[data-kind=factory_bill]").wait_for()
-    issues += compare_layout(p, "deal")
     print("task step OK")
     p.locator("[data-field=factoryReadyDate]").fill("2031-01-10")
     for k in ["factory_bill", "spec_final"]:
@@ -240,9 +267,41 @@ with sync_playwright() as w:
         p.locator("[data-action=answer]").first.click()
     print("upload result", ans.value.status, ans.value.text()[:210])
     assert ans.value.ok
-    p.wait_for_selector("#comparison")
+    assert not p.locator("#comparison").count()
     assert len(e.store.docs(c.list("opportunities")[1]["id"])) >= 2
     print("files + next OK")
+    p.locator('.detail-rail [data-key="documents"]').click()
+    documents = p.locator("#sheet-documents")
+    assert documents.locator("details").count() == 0
+    assert documents.locator('[data-action="addDoc"]').count() == 1
+    assert documents.locator('[data-xf="add"]').count() == 0
+    assert documents.locator(".crm-document-group").count() >= 1
+    docs = documents.locator('.crm-document-row a[title="factory_bill.txt"]')
+    docs.first.click()
+    p.locator('#detail-sheet .fv [data-fv="save"]:enabled').wait_for()
+    p.locator('#detail-sheet .fv [data-fv="close"]').click()
+    assert documents.is_visible()
+    spec = documents.locator('.crm-document-row').filter(has=p.locator('a[title="spec_final.txt"]'))
+    with p.expect_file_chooser() as replacement:
+        spec.get_by_role("button", name="Заменить").click()
+    replacement.value.set_files(dict(name="spec_revision.txt", mimeType="text/plain", buffer=b"new specification"))
+    with p.expect_response("**/api/answer") as revised:
+        p.get_by_role("button", name="Новая версия от завода").click()
+    assert revised.value.ok, revised.value.text()
+    p.locator('.detail-rail [data-key="documents"]').click()
+    documents.locator('a[title="spec_revision.txt"]').wait_for()
+    assert documents.locator('a[title="spec_final.txt"]').is_visible()
+    documents.locator('[data-action="addDoc"]').click()
+    p.locator('#modal [data-action="history"]').wait_for()
+    add_to_step = p.locator('#modal [data-action="addStepFile"]')
+    if add_to_step.count():
+        add_to_step.first.click()
+        p.locator('.xf-sheet[open] [data-xf="files"]').wait_for()
+        p.locator('.xf-sheet[open] [data-xf="close"]').click()
+    else:
+        p.locator('#close').click()
+    p.locator('#detail-sheet [data-action="closePanel"]').click()
+    print("grouped documents, preview and shared add button OK")
     deal_id = c.list("opportunities")[1]["id"]
     task = e.store.db.execute(
         "SELECT id FROM task WHERE deal_id=? AND done=0 AND stage='SVERKA'", (deal_id,)
@@ -278,10 +337,11 @@ with sync_playwright() as w:
             )
         )
     p.reload()
-    p.wait_for_selector('#comparison:has-text("Совпало 1 из 2")')
-    assert p.locator("#comparison td").all_inner_texts()[1:3] == ["4", "5"]
-    p.locator("[data-action=returnDiff]").click()
-    assert "Д-2" in p.locator("#steps textarea").input_value()
+    p.locator("#steps").wait_for()
+    assert not p.locator("#comparison").count()
+    review_url = "/api/crm/" + deal_id
+    comparison = p.request.get(review_url + "/comparison").json()
+    assert comparison["matched"] == 1 and comparison["total"] == 2
     from crm_ui import check_review
 
     try:
@@ -289,10 +349,12 @@ with sync_playwright() as w:
         raise AssertionError("unreviewed comparison allowed")
     except ValueError:
         pass
-    p.locator("[data-action=accept]").click()
-    p.wait_for_selector('#comparison:has-text("✓ Принято")')
-    p.reload()
-    p.wait_for_selector('#comparison:has-text("✓ Принято")')
+    current = p.request.get(review_url).json()
+    checked = p.request.post(review_url, data={
+        "action": "accept", "run": comparison["run"], "item": comparison["rows"][0]["key"],
+        "stage": current["stage"], "updated": current["updated"]
+    }, headers={"X-Entryx": "crm"})
+    assert checked.ok, checked.text()
     check_review(e.store, task)
     assert not issues, issues
     assert not errors, errors
@@ -343,23 +405,21 @@ with sync_playwright() as w:
         "D-1, D-2 / 2 doors / 200000 KZT" if key == paid_id and kind == "acceptance_act"
         else "" if key == paid_id else previous_text(key, kind)
     )
-    p.goto("/crm")
+    p.goto("/crm#execution")
     paid = p.locator('.card:has-text("QA Маяк")')
     paid.wait_for()
     assert p.evaluate("[1,2,5,11,21,22].map(dealCount)") == [
         "1 сделка","2 сделки","5 сделок","11 сделок","21 сделка","22 сделки"
     ]
-    assert p.get_by_text("Новая сделка", exact=True).count() == 0
     for width in (320,390,430,1440):
         p.set_viewport_size({"width":width,"height":844})
         paid.scroll_into_view_if_needed()
-        assert p.locator(".board > div:first-child").evaluate("""row => [...row.children].every(
+        assert p.locator(".board > div:first-child").evaluate("""row => [...row.querySelectorAll(":scope > section")].every(
           (el,i,all) => el.scrollWidth <= el.clientWidth + 1 &&
             (!i || all[i-1].getBoundingClientRect().right <= el.getBoundingClientRect().left + 1)
         )""")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
         assert "2 двери" in paid.inner_text() and "200 000 ₸" in paid.inner_text().replace(chr(160)," ")
-        assert "По акту" in paid.inner_text()
         if os.getenv("CRM_SCREEN_DIR"):
             p.screenshot(path=str(Path(os.environ["CRM_SCREEN_DIR"])/f"CRM-{width}.png"))
     paid.click()

@@ -967,6 +967,11 @@ body{display:flex;flex-direction:column;overflow:hidden}
 .stage.app{width:100%;margin:0}
 /* документы в чате (заглушка загрузки) */
 .btn.up{border:1.5px dashed #8E949B}
+.btn.up.loaded{background:#eaf6ee;color:#21663a;border-color:#82ad90}
+.btn.up.required{background:#fff6da;color:#744d09;border-color:#c3a15b}
+.btn.up.invalid{background:#fcecec;color:#a32925;border-color:#c68380}
+.fld-r textarea{width:100%;min-width:0;border:1px solid #C9CCD1;border-radius:8px;padding:8px;font:inherit;color:inherit}
+.comp [data-message-draft]{padding:0 15px;margin:0 0 3px}
 .doc-list{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
 .doc-chip{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:#fff;font-size:14px;color:var(--ink)}
 .doc-n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-weight:500}

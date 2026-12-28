@@ -125,6 +125,9 @@ class SalesBook:
         with self.store.lock:
             self.store.db.execute('CREATE TABLE IF NOT EXISTS sales_record(id TEXT PRIMARY KEY,deal_id TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL)')
             self.store.db.execute('CREATE INDEX IF NOT EXISTS sales_record_deal ON sales_record(deal_id,kind)')
+            self.store.db.execute('''CREATE TABLE IF NOT EXISTS sales_calculation_draft(
+                deal_id TEXT PRIMARY KEY, revision TEXT NOT NULL, base_version TEXT,
+                body TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL)''')
             self.store.db.commit()
 
     def records(self, deal_id, kind):
@@ -325,6 +328,77 @@ class SalesBook:
     def version(self, deal_id):
         return self.latest(deal_id, 'calculation')
 
+    def calculation_draft(self, deal_id, base_version):
+        current = self.store.db.execute(
+            'SELECT revision, body, actor, at FROM sales_calculation_draft WHERE deal_id=? AND base_version IS ?',
+            (deal_id, base_version)).fetchone()
+        if current:
+            revision, body, actor, at = current
+            return {**json.loads(body), 'revision': revision, 'actor': actor, 'at': at}
+
+    def save_calculation_draft(self, deal_id, base_version, rows, common, actor):
+        body = {'rows': rows, 'common': common}
+        revision, at = str(uuid4()), datetime.now(timezone.utc).isoformat()
+        self.store.db.execute('''INSERT INTO sales_calculation_draft VALUES(?,?,?,?,?,?)
+            ON CONFLICT(deal_id) DO UPDATE SET revision=excluded.revision, base_version=excluded.base_version,
+            body=excluded.body, actor=excluded.actor, at=excluded.at''',
+            (deal_id, revision, base_version, json.dumps(body, ensure_ascii=False), actor, at))
+        self.store.db.commit()
+        return {**body, 'revision': revision, 'actor': actor, 'at': at}
+
+    def comparison_documents(self, deal_id):
+        requirements = self.store.docs(deal_id, 'sales_tz')
+        result = [{'id': requirements[-1]['id'], 'label': 'Что просит заказчик (ТЗ)'}] if requirements else []
+        selected = self.selection(deal_id)
+        if selected and selected.get('document'):
+            result.append({'id': selected['document'], 'label': 'Что предлагает ' + selected['factory']})
+        return result
+
+    def quote_progress(self, deal_id):
+        from sales_quote_reader import factory_key
+
+        accepted, pending = set(), []
+        for quote in self.quotes(deal_id):
+            if quote['status'] == 'received':
+                missing = [label for key, label in (('document', 'приложите файл'), ('price', 'укажите цену'),
+                           ('terms', 'укажите условия оплаты')) if not quote.get(key)]
+                if quote.get('lead_days') is None:
+                    missing.append('укажите срок')
+                if not missing:
+                    accepted.add(factory_key(quote['factory']))
+                    continue
+                reason = ', '.join(missing)
+            else:
+                reason = {'waiting': 'ждём ответ', 'no_response': 'завод не ответил'}.get(quote['status'], 'просчёт не принят')
+            pending.append(quote['factory'] + ': ' + reason)
+        return {'accepted': len(accepted), 'pending': pending}
+
+    def offer_document(self, deal, version, issued):
+        from business_calendar import add_bank_days
+        from docx import Document
+
+        document = Document()
+        document.add_heading('Коммерческое предложение', 0)
+        document.add_paragraph(str(deal.get('name') or deal['id']))
+        document.add_paragraph('Дата: ' + issued.strftime('%d.%m.%Y'))
+        table = document.add_table(rows=1, cols=4)
+        for cell, text in zip(table.rows[0].cells, ('Наименование', 'Количество', 'Цена за штуку, ₸', 'Сумма, ₸')):
+            cell.text = text
+        factories = {quote['factory'].strip() for quote in self.quotes(deal['id']) if quote.get('factory', '').strip()}
+        if deal.get('factory'):
+            factories.add(deal['factory'].strip())
+        names = '|'.join(re.escape(name) for name in sorted(factories - {''}, key=len, reverse=True))
+        supplier = re.compile(r'(?<!\w)(?:' + names + r')(?!\w)', re.I) if names else None
+        for row in version['rows']:
+            name = supplier.sub('', row['name']).strip(' «»()\t-–—,') if supplier else row['name']
+            for cell, text in zip(table.add_row().cells, (name or 'Двери', row['quantity'], row['unit_price'], row['contract'])):
+                cell.text = text
+        document.add_paragraph('Итого: ' + kzt(version['contract']))
+        document.add_paragraph('Срок действия: до ' + add_bank_days(issued, 10).isoformat())
+        stream = io.BytesIO()
+        document.save(stream)
+        return 'КП от ' + issued.strftime('%d.%m.%Y') + '.docx', stream.getvalue()
+
     def info(self, deal_id, role):
         version, quote = self.version(deal_id), self.selection(deal_id)
         from engine import money as display_money
@@ -335,8 +409,9 @@ class SalesBook:
                      for q in self.quotes(deal_id) if q.get('unchecked')]
         if version:
             rows += [{'label': label, 'value': value, 'link': False} for label, value in (
-                ('Калькуляция', 'v' + str(version['number'])), ('Сумма КП, ₸', display_money(version['contract'])),
-                ('Выручка без НДС, ₸', display_money(version['revenue'])), ('Маржа, %', str(version['margin']).replace('.', ',')))]
+                ('Калькуляция от', datetime.fromisoformat(version['at']).strftime('%d.%m.%Y')),
+                ('Сумма КП, ₸', display_money(version['contract'])), ('Выручка, ₸', display_money(version['revenue'])),
+                ('Валовая прибыль, ₸', display_money(version['profit'])), ('Маржа, %', str(version['margin']).replace('.', ',')))]
             if version.get('delivery_warning'):
                 rows.append({'label': 'Доставка', 'value': '0 ₸ — маржа завышена', 'link': False})
         if quote:
@@ -595,10 +670,11 @@ class SalesBook:
             due = datetime.fromisoformat(values['salesRequestedProductionDate']).date()
             values['salesRequestedProductionDays'] = str((due - datetime.now(BUSINESS_TZ).date()).days)
         if key == 'П3/1':
-            received = [q for q in self.quotes(deal_id) if q['status'] == 'received']
-            alternatives = {' '.join(q['factory'].casefold().split()) for q in received}
-            if not received or (len(alternatives) < 2 and not values.get('salesNoAlternative')):
-                raise ValueError('Нужны просчёты минимум двух заводов или объяснение, почему нет альтернативы.')
+            progress = self.quote_progress(deal_id)
+            count = progress['accepted']
+            if not count or (count < 2 and not values.get('salesNoAlternative')):
+                pending = ' ' + '; '.join(progress['pending']) + '.' if progress['pending'] else ''
+                raise ValueError(f'Принятые просчёты: {count} из 2.{pending} Нужны просчёты минимум двух заводов или объяснение, почему нет альтернативы.')
         if key == 'П2/1' and values.get('salesTzSource') == 'Составляю сам':
             if any(not values.get(k) for k in ('salesBudget', 'salesDoorsChoice', 'salesReplacements')):
                 raise ValueError('Для своего ТЗ укажите бюджет, подобранные двери и замены (или «без замен»).')
@@ -609,8 +685,10 @@ class SalesBook:
         if key == 'П7/6':
             if not values.get('siteChiefName') or not values.get('siteChiefPhone'):
                 raise ValueError('Укажите начальника участка или выберите контакт заказчика.')
-            if (values.get('salesSignMethod') == 'Внешняя ЭДО') != (values.get('salesOriginals') == 'Подписано через ЭДО'):
-                raise ValueError('Для ЭДО выберите «Подписано через ЭДО»; для бумажного договора укажите состояние оригиналов.')
+            if values.get('salesSignMethod') == 'Внешняя ЭДО':
+                values['salesOriginals'] = 'Подписано через ЭДО'
+            elif not values.get('salesOriginals') or values['salesOriginals'] == 'Подписано через ЭДО':
+                raise ValueError('Для бумажного договора укажите состояние оригиналов.')
             values['salesPaperOriginals'] = values.get('salesSignMethod') == 'Бумажное подписание' and values.get('salesOriginals') != 'Оригиналы сданы юристу'
         if key == 'П6/скидка' and not option.get('sales_discount_declined'):
             since = self.store.db.execute('SELECT at FROM task WHERE id=?', (task_id,)).fetchone()[0]

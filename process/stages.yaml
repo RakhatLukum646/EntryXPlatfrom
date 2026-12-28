@@ -344,7 +344,7 @@ stages:
           link: true
           collapse: true
         options:
-        - label: Создать сделку
+        - label: Перейти к ТЗ
           save: true
         sales_workspace: true
   - key: SALES_QUALIFY
@@ -482,27 +482,20 @@ stages:
         card: П4/1
         head: Продажи
         title: Выбрать завод и проверить экономику
-        ask: В рабочем столе выберите завод и сохраните калькуляцию. Условия оплаты вводит только Юлия. Сверьте техническое
-          задание со спецификацией выбранного завода и приложите её.
+        ask: Просчёты готовы. Выберите завод и проверьте цену по ТЗ и предложению завода.
         docs:
         - sales_tz
-        - sales_factory_quotes
         sales_rule: economics
         fields: []
         options:
-        - label: 'Расчёт сходится: к КП'
+        - label: 'Всё верно, перейти к КП'
           reply: 'Калькуляция сохранена. {salesNeedsMarginApproval?Низкая маржа — Женя получил задачу на согласование.:Маржа в норме — переходим к КП.}'
           save: true
-          upload: sales_factory_spec
-          slot: true
-          all_checks: true
         - label: 'Вернуть Юлии: нужны другие просчёты'
           stage: SALES_CALC
           restart: true
           reason: true
         sales_workspace: true
-        checks:
-        - ТЗ сверено со спецификацией выбранного завода
     - - id: П4/2
         role: zhenya
         card: П4/2
@@ -545,8 +538,7 @@ stages:
         card: П5/1
         head: Продажи
         title: Подготовить и отправить КП
-        ask: Возьмите позиции и суммы из последней версии калькуляции. Загрузите коммерческое предложение (КП). Срок
-          действия — 10 рабочих дней с даты КП, с учётом календаря компании.
+        ask: Откройте КП из последнего расчёта, проверьте и отправьте заказчику. Срок действия — 10 рабочих дней с даты КП.
         sales_rule: offer
         docs:
         - sales_calc
@@ -557,8 +549,6 @@ stages:
         options:
         - label: КП отправлено заказчику
           save: true
-          upload: sales_offer
-          slot: true
         - label: 'Вернуться к экономике: пересчитать'
           stage: SALES_COMPARE
           restart: true
@@ -740,7 +730,7 @@ stages:
           обеими сторонами, заполните реквизиты передачи. Подписание внутри приложения пока не подключено.
         fields:
         - key: salesChiefIsContact
-          label: Начальник участка — контакт из П1?
+          label: Начальник участка — контакт заказчика?
           type: bool
           choices:
           - Да
@@ -752,10 +742,16 @@ stages:
           - Внешняя ЭДО
           - Бумажное подписание
         - key: salesOriginals
-          label: ЭДО / состояние оригиналов
+          label: Состояние бумажных оригиналов
           type: select
+          required: false
+          required_when:
+            key: salesSignMethod
+            value: Бумажное подписание
+          show_when:
+            key: salesSignMethod
+            value: Бумажное подписание
           choices:
-          - Подписано через ЭДО
           - Оригиналы сданы юристу
           - Сканы есть, оригиналы ожидаются
         - key: ourCompany

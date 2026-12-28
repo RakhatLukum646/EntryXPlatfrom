@@ -73,6 +73,8 @@ class SalesFlowTests(unittest.TestCase):
                 str(__import__('uuid').uuid4()),'manager',Path(self.tmp.name)/'files','http://test',row[0])
         upload = options_of(step)[option].get("upload") or []
         upload = [upload] if isinstance(upload, str) else upload
+        if screen == 'П4/1' and 'sales_factory_spec' in (file_texts or {}):
+            upload = ['sales_factory_spec']  # simulate an older client explicitly sending the retired slot
         total=(self.book.version('sale') or {}).get('contract','116000')
         selected = self.book.selection('sale') if screen == 'П4/1' else None
         factory_spec = (f"Спецификация завода {selected['factory']}. Двери {values.get('doorsCount') or self.crm.get('opportunities', 'sale').get('doorsCount') or 10} шт. "

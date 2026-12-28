@@ -26,7 +26,7 @@ class SalesWorkspaceTests(unittest.TestCase):
         app = FastAPI()
         @app.middleware('http')
         async def session(request: Request, next):
-            request.state.user = 'tester'
+            request.state.user = request.headers.get('x-test-login', 'tester')
             request.state.agents = ['manager'] if request.headers.get('x-manager') else None
             return await next(request)
         configure_workspace(app, self.flow.crm, self.flow.engine, threading.Lock())
@@ -367,25 +367,61 @@ class SalesWorkspaceTests(unittest.TestCase):
         from doc_table import meta
         self.assertEqual(meta('Коммерческое предложение от 15/12/2026')['date'], '15.12.2026')
 
-    def test_document_kind_and_previously_uploaded_other_file_cannot_bypass_validation(self):
+    def test_offer_does_not_use_files_from_other_slots(self):
         self.ready();self.flow.finish('П4/1')
         task=self.flow.row('П5/1')
         for files in [[('menu.txt','Меню кафе. Итого 116000'.encode(),'other')], [('menu.txt','Меню кафе. Итого 116000'.encode(),'sales_calc')]]:
             with self.assertRaises(ValueError):
                 self.flow.engine.answer(task[0],0,fields={'salesOfferDate':'2026-12-10'},files=files,files_dir=Path(self.flow.tmp.name)/'files')
         self.flow.engine.save_files('sale',task[0],'other',[('menu.txt',b'menu')],'manager',Path(self.flow.tmp.name)/'files','http://test')
-        with self.assertRaises(ValueError):
-            self.flow.engine.answer(task[0],0,fields={'salesOfferDate':'2026-12-10'},files_dir=Path(self.flow.tmp.name)/'files')
+        self.flow.engine.answer(task[0], 0, files_dir=Path(self.flow.tmp.name) / 'files')
+        generated = self.flow.store.docs('sale', 'sales_offer')
+        self.assertEqual(len(generated), 1)
+        self.assertTrue(generated[0]['name'].endswith('.docx'))
+        self.assertEqual(self.flow.store.docs('sale', 'other')[-1]['name'], 'menu.txt')
 
     def test_offer_draft_uses_saved_version_and_company_working_days(self):
         self.ready()
-        result=self.client.post(self.url('/calculations','П4/1','manager'),json={'request_id':str(uuid4()),'rows':[self.row_input()]}).json()
+        result=self.client.post(self.url('/calculations','П4/1','manager'),json={'request_id':str(uuid4()),'rows':[self.row_input(name='Завод А — Двери')]}).json()
         response=self.client.get(self.url('/offer-draft','П4/1','manager')+'&issued=2026-12-08')
         self.assertEqual(response.status_code,200,response.text[:100])
         from delivery_docs import extract
         parsed=extract('offer.docx',response.content)
         self.assertIn('116000.00',parsed['text'])
         self.assertIn('2026-12-23',parsed['text'])
+        self.assertNotIn('Завод А',parsed['text'])
+
+    def test_calculation_draft_is_restored_and_rejects_concurrent_overwrite(self):
+        self.ready()
+        url = self.url('/calculation-draft', 'П4/1', 'manager')
+        draft = {'rows': [self.row_input(factory_price='')], 'common': {'delivery': 5000}}
+        saved = self.client.post(url, json=draft, headers={'x-test-login': 'danil'})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        initial = saved.json()
+
+        reopened = self.client.get(self.url('', 'П4/1', 'manager'), headers={'x-test-login': 'vlada'}).json()
+        self.assertEqual(reopened['calculation_draft'], initial)
+        stale = self.client.post(url, json={**draft, 'common': {'delivery': 7000}}, headers={'x-test-login': 'vlada'})
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertIn('danil', stale.json()['detail'])
+        self.assertEqual(self.client.get(self.url('', 'П4/1', 'manager')).json()['calculation_draft']['common'],
+                         {'delivery': 5000})
+
+    def test_offer_saves_generated_file_with_prefilled_date(self):
+        self.ready()
+        self.flow.finish('П4/1')
+        task_id = self.flow.row('П5/1')[0]
+        self.flow.engine.answer(task_id, 0, files_dir=Path(self.flow.tmp.name) / 'files', public_url='http://test')
+        offer = self.flow.book.latest('sale', 'offer')
+        files = self.flow.store.docs('sale', 'sales_offer')
+        self.assertEqual(offer['documents'], [files[-1]['id']])
+        self.assertTrue(files[-1]['name'].endswith('.docx'))
+        from delivery_docs import extract
+        path = next((Path(self.flow.tmp.name) / 'files' / 'sale').glob(files[-1]['id'] + '_*'))
+        rendered = extract(files[-1]['name'], path.read_bytes())['text']
+        self.assertIn('Коммерческое предложение', rendered)
+        self.assertNotIn('Завод А', rendered)
+        self.assertNotIn('Маржа', rendered)
 
     def test_low_margin_revision_in_p6_has_its_own_approval_and_stale_versions_cannot_pass(self):
         self.ready();self.flow.finish('П4/1');self.flow.finish('П5/1');self.flow.finish('П6/1')
@@ -475,7 +511,7 @@ class SalesWorkspaceTests(unittest.TestCase):
             row=self.flow.row(key)
             card=card_of(views,step_of(row),deal,row)
             self.assertEqual([i['value'] for i in card['info'] if i['label']=='Сумма КП, ₸'],['116 000'])
-            self.assertEqual([i['value'] for i in card['info'] if i['label']=='Выручка без НДС, ₸'],['100 000'])
+            self.assertEqual([i['value'] for i in card['info'] if i['label']=='Выручка, ₸'],['100 000'])
         for key in ('П7/2', 'П7/3', 'П7/4'):
             self.flow.finish(key)
         lawyer = self.flow.row('П7/5')

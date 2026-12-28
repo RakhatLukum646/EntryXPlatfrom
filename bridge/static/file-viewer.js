@@ -13,7 +13,8 @@
 .fv-body img{max-width:100%;max-height:100%;object-fit:contain}
 .fv-note{max-width:320px;text-align:center;color:#666;padding:24px}
 .fv-toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;border-radius:18px;padding:8px 16px;font-size:14px}
-@media(max-width:480px){.fv-bar{flex-wrap:wrap}.fv-name{flex-basis:100%}.fv-bar button,.fv-bar a{flex:1;justify-content:center}}`;
+.fv-bar button{flex:none;width:40px;padding:0;justify-content:center}.fv-bar button[hidden]{display:none}
+@media(max-width:480px){.fv-bar{gap:5px;padding-left:8px;padding-right:8px}}`;
   style.textContent += `.fv-excel{flex:1;align-self:stretch;min-height:0;min-width:0;overflow:auto;background:#fff;padding:12px}
 .fv-excel select{max-width:100%;font:inherit;margin-bottom:10px}.fv-excel table{border-collapse:collapse;font-size:13px}
 .fv-excel td,.fv-excel th{padding:5px 9px;border:1px solid #ddd;min-width:50px;max-width:440px;overflow-wrap:anywhere}.fv-excel th{background:#f3f3f0;color:#666}.fv-excel p{font-size:13px;color:#666}`;
@@ -23,6 +24,12 @@
   const close = () => { if (!open) return; URL.revokeObjectURL(open.url || ""); open.root.remove(); open = null; document.removeEventListener("keydown", onKey, true); };
   const onKey = e => { if (e.key === "Escape") { e.preventDefault(); close(); } };
   const toast = (root, text) => { const t = document.createElement("div"); t.className = "fv-toast"; t.textContent = text; root.appendChild(t); setTimeout(() => t.remove(), 2200); };
+  const controls = [
+    ['close', 'Закрыть', 'M6 6l12 12M18 6 6 18', ''],
+    ['share', 'Поделиться', 'M12 15V4M8 8l4-4 4 4M6 12H5v8h14v-8h-1', 'hidden'],
+    ['save', 'Скачать', 'M12 4v12m-4-4 4 4 4-4M5 17v3h14v-3', 'disabled']
+  ];
+  const button = ([key, label, path, state]) => `<button type="button" data-fv="${key}" aria-label="${label}" title="${label}" ${state}><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg></button>`;
   const nameOf = (res, fallback) => {
     const h = res.headers.get("content-disposition") || "";
     const star = /filename\*=UTF-8''([^;]+)/i.exec(h), plain = /filename="?([^";]+)"?/i.exec(h);
@@ -53,12 +60,12 @@
     }
   }
 
-  async function view(href, label) {
+  async function view(href, label, host = document.body) {
     close();
     const root = document.createElement("div");
     root.className = "fv"; root.setAttribute("role", "dialog"); root.setAttribute("aria-label", "Просмотр файла");
-    root.innerHTML = `<div class="fv-bar"><span class="fv-name">${esc(label || "Файл")}</span><button type="button" data-fv="share" hidden>Поделиться</button><button type="button" class="fv-main" data-fv="save" disabled>Скачать</button><button type="button" data-fv="close">Закрыть</button></div><div class="fv-body"><div class="fv-note">Загружаю файл…</div></div>`;
-    document.body.appendChild(root);
+    root.innerHTML = `<div class="fv-bar">${button(controls[0])}<span class="fv-name">${esc(label || "Файл")}</span>${button(controls[1])}${button(controls[2])}</div><div class="fv-body"><div class="fv-note">Загружаю файл…</div></div>`;
+    host.appendChild(root);
     open = {root, url: ""};
     document.addEventListener("keydown", onKey, true);
     const body = root.querySelector(".fv-body"), q = k => root.querySelector(`[data-fv="${k}"]`);
@@ -70,7 +77,7 @@
       if (!open || open.root !== root) return;
       open.url = URL.createObjectURL(blob);
       root.querySelector(".fv-name").textContent = name;
-      if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}" title="${esc(name)}"></iframe>`;
+      if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}#view=FitH" title="${esc(name)}"></iframe>`;
       else if (/^image\//i.test(type)) body.innerHTML = `<img src="${open.url}" alt="${esc(name)}">`;
       else if (/\.(xlsx|xls|xlsm|ods|csv)$/i.test(name)) void showExcel(body, href);
       else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Скачайте его или отправьте в нужное приложение.</p></div>`;
@@ -100,6 +107,6 @@
     if (url.origin !== location.origin || !/^\/files\/[^/]+\/?$/.test(url.pathname)) return;
     const href = url.pathname;
     e.preventDefault(); e.stopImmediatePropagation();
-    view(href, (el.textContent || "").replace(/^[\s▤▧]+/, "").trim());
+    view(href, (el.textContent || "").replace(/^[\s▤▧]+/, "").trim(), el.closest("dialog[open]") || document.body);
   }, true);
 })();

@@ -512,6 +512,16 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             step = t["spec"]
             if t["mine"] and not t["done"]:
                 context = engine.trucks.view(d, step)
+                suggested = engine.suggested(step, context)
+                if step.get("id") in ("П3/1", "П4/1", "П5/1"):
+                    from sales_book import book_of
+                    book = book_of(engine)
+                    if step["id"] == "П3/1":
+                        item["salesQuoteProgress"] = book.quote_progress(d["id"])
+                    elif step["id"] == "П4/1":
+                        item["salesComparisonDocs"] = book.comparison_documents(d["id"])
+                    else:
+                        item["salesOfferReady"] = bool(book.version(d["id"]))
                 item["checks"] = checks_of(step, context)
                 item["inputs"] = [
                     {
@@ -520,7 +530,8 @@ def configure_crm(app, engine, crm, auth, lock, pto):
                         "type": f.get("type"),
                         "choices": f.get("choices"),
                         "required": f.get("required", True),
-                        "value": field_value(f, context.get(f["key"])),
+                        "show_when": f.get("show_when") if step.get("id") == "П7/6" else None,
+                        "value": field_value(f, context.get(f["key"])) or suggested.get(f["key"], ""),
                     }
                     for f in step.get("fields") or []
                 ]

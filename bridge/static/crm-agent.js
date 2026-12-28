@@ -132,6 +132,7 @@ button{border:0;background:none;padding:0}
     <div class="pfoot">
       <div class="pchips" id="pchips"></div>
       <div class="pinput"><input id="pin" autocomplete="off" aria-label="Вопрос агенту" placeholder=""><button class="ibtn" aria-label="Отправить"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>
+      <div id="message-draft" class="sys" hidden>Вы не отправили это сообщение</div>
     </div>
   </div>
 </div>`;
@@ -144,6 +145,16 @@ button{border:0;background:none;padding:0}
   const btn=(action,label,cls='btn')=>`<button class="${cls}" data-do="${action}">${esc(label)}</button>`;
   const local=(key,fallback='')=>{try{return localStorage.getItem(key)||fallback}catch{return fallback}};
   let hints=[],index=0,context='',mobile,agent,login,history=[],pending=false,notice='',speech,revision=0;
+  let draftDeal;
+  const messageKey = deal => login && deal ? 'entryx.message.' + encodeURIComponent(login) + ':' + encodeURIComponent(deal) : '';
+  const draftHint = () => { el('#message-draft').hidden = !draftDeal || !input.value; };
+  const restoreMessage = () => { input.value = local(messageKey(draftDeal)); draftHint(); };
+  function saveMessage(){
+    const key=messageKey(draftDeal);
+    if(key)try{if(input.value)localStorage.setItem(key,input.value);else localStorage.removeItem(key)}catch{}
+    draftHint();
+  }
+  input.addEventListener('input',saveMessage);
   const isOpen=()=>!panel.inert;
   function rotate(reset=false){
     if(!hints.length)return;
@@ -157,6 +168,7 @@ button{border:0;background:none;padding:0}
   }
   function sync(){
     const d=current(),t=d&&primary(d);
+    if(draftDeal!==d?.id){draftDeal=d?.id;restoreMessage();}
     const key=JSON.stringify([route,d?.id,d?.stage,d?.person,d?.late,t?.id,d?.name]);
     if(context===key)return;
     context=key;
@@ -240,6 +252,7 @@ button{border:0;background:none;padding:0}
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
   const identity=api('/api/whoami').then(w=>{
     login=w.login;
+    if(!input.value)restoreMessage();
     if(w.switched){
       const link=document.createElement('a');
       link.href='/app#home';
@@ -293,10 +306,12 @@ button{border:0;background:none;padding:0}
     return [block.title,block.name,block.text,block.meta,block.turn,block.value,
       ...(block.facts||[]).map(f=>f.join(' — ')),...(Array.isArray(rows)?rows.map(describe):[])].filter(Boolean).join('\n');
   }
-  async function ask(query){
+  async function ask(query, fromInput=false){
     const q=query.trim();if(!q||pending)return;
     const started=context;
-    pending=true;input.value='';
+    const draftKey=fromInput?messageKey(draftDeal):'';
+    pending=true;
+    if(fromInput){input.value='';draftHint();}
     await identity;
     if(started!==context){pending=false;input.value=q;return}
     const d=current(),{tasks}=data();
@@ -325,7 +340,11 @@ button{border:0;background:none;padding:0}
         const reply=await api('/api/crm-agent/query',{agent,query:q,deal_id:d?.id||''});
         h.text=reply.blocks.map(describe).filter(Boolean).join('\n')||'Уточните вопрос о задаче, сроке, документе или сделке.';
       }
-    }catch(e){h.text=e.message}
+      if(draftKey && local(draftKey).trim()===q)try{localStorage.removeItem(draftKey)}catch{}
+    }catch(e){
+      h.text=e.message;
+      if(draftKey && draftKey===messageKey(draftDeal) && !input.value)restoreMessage();
+    }
     finally{pending=false;save();if(isOpen())render(true)}
   }
   async function act(action){
@@ -356,7 +375,7 @@ button{border:0;background:none;padding:0}
     const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
     if(!Speech){input.placeholder='Диктовка недоступна в этом браузере';return}
     speech=new Speech();speech.lang='ru-RU';
-    speech.onresult=e=>{input.value=e.results[0][0].transcript;input.focus()};
+    speech.onresult=e=>{input.value=e.results[0][0].transcript;saveMessage();input.focus()};
     speech.onerror=()=>{if(isOpen())input.placeholder='Проверьте доступ к микрофону'};
     speech.start();
   }
@@ -372,7 +391,7 @@ button{border:0;background:none;padding:0}
       if(q==='Написать в ленту')return act('feed');
       return ask(q);
     }
-    if(hit('.pinput button'))return ask(input.value);
+    if(hit('.pinput button'))return ask(input.value,true);
     if(hit('a'))close();
   });
   window.addEventListener('keydown',e=>{
@@ -382,7 +401,7 @@ button{border:0;background:none;padding:0}
       return;
     }
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close()}
-    if(e.key==='Enter'&&ui.activeElement===input&&!e.isComposing){e.preventDefault();ask(input.value)}
+    if(e.key==='Enter'&&ui.activeElement===input&&!e.isComposing){e.preventDefault();ask(input.value,true)}
     if(e.key==='Tab'){
       const first=el('.act button'),last=el('.pinput button');
       if(e.shiftKey&&ui.activeElement===first){e.preventDefault();last.focus()}

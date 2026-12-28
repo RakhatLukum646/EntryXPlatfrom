@@ -254,6 +254,9 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         # Задачу заявки на логистику закрывают формой: машина, точки погрузки, порядок разгрузки.
         "request_form": views.engine.requests.uses_form(row[0]),
         "sales_workspace": bool(step.get('sales_workspace')),
+        "sales_comparison_docs": sales_book.comparison_documents(row[1]) if step.get('id') == 'П4/1' else [],
+        "sales_quote_progress": sales_book.quote_progress(row[1]) if step.get('id') == 'П3/1' else None,
+        "sales_offer_ready": bool(sales_book.version(row[1])) if step.get('id') == 'П5/1' else False,
         "step_id": step.get('id'),
         "source_tz": source_tz,
         "intake_quantity": (intake or {}).get("doorsCount"),

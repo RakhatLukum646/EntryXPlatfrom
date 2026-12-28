@@ -9,6 +9,7 @@ window.StepExtras = (() => {
   .xf-sheet::backdrop{background:#101d3c66}
   .xf-sheet button,.xf-panel button,.xf-sheet a{font:600 14px system-ui;cursor:pointer;border:none;background:#edf4ff;color:#1954dd;border-radius:12px;padding:12px;min-height:42px;text-align:center;display:block;width:100%;box-sizing:border-box;margin:6px 0;text-decoration:none}
   .xf-panel{margin:8px 0}.xf-panel:empty{display:none}
+  .xf-panel .xf-compact{width:auto;padding:4px 0;min-height:32px;background:none;text-align:left}
   section.art>.xf-panel{margin:0;padding:12px 18px 14px;border-top:1px solid #e6ebf4}section.art>.xf-panel:empty{display:none}
   .xf-sheet .xf-main{background:#2457ed;color:white}.xf-sheet .xf-remove{color:#b42336;background:#fff1f2}
   .xf-sheet button:disabled{opacity:.6;cursor:wait}
@@ -29,21 +30,35 @@ window.StepExtras = (() => {
   const btn=(a,title,cl='')=>`<button type="button" class="${cl}" data-xf="${esc(a)}">${title}</button>`;
   const link=f=>`/step-files/${encodeURIComponent(f.id)}`;
   const count=n=>n+' '+(n%100>=11&&n%100<=14?'файлов':n%10===1?'файл':n%10>=2&&n%10<=4?'файла':'файлов');
-  function panel(tid,t,crm){
+  function panel(tid,t,crm,mode){
     const rows=t.files.map(f=>`<div class="xf-row"><div><a href="${link(f)}" target="_blank" rel="noopener">${esc(f.name)}</a>
       <small>${esc(f.note||'Без описания')}</small><small>${esc(f.author)} · ${esc(new Date(f.at).toLocaleString('ru-RU'))}</small>
       ${f.late?'<small class="xf-late">Добавлен после завершения</small>':''}</div>
       <button type="button" aria-label="Меню файла ${esc(f.name)}" data-xf="menu" data-fid="${esc(f.id)}">⋯</button></div>`).join('');
-    if(!t.add&&!rows)return '';
+    const add=t.add && mode!=='read';
+    if(!add&&!rows)return '';
     return `<div data-xid="${esc(tid)}">${crm?'<small>'+esc(t.step)+' · '+esc(t.title)+(t.done?' · Завершён':'')+'</small>':''}
       ${rows?'<b>Дополнительные файлы · '+t.files.length+'</b>'+rows:''}
-      ${t.add?btn('add','＋ Добавить ещё файл'):''}</div>`;
+      ${add?mode==='compact'?btn('add','+ ещё файл','xf-compact'):btn('add','＋ Добавить ещё файл'):''}</div>`;
+  }
+  function documentRows(data) {
+    const shortDay = new Intl.DateTimeFormat('ru-RU', {day:'2-digit', month:'2-digit', timeZone:'Asia/Almaty'});
+    const rows = Object.entries(data).flatMap(([tid, task]) => task.files.map(f =>
+      `<div class="crm-document-row" data-xid="${esc(tid)}">
+        <a href="${link(f)}" target="_blank" rel="noopener" title="${esc(f.note || task.title)}">${esc(f.name)}</a>
+        <small>${esc(f.author)} · ${esc(shortDay.format(new Date(f.at)))}</small>
+        <button type="button" class="crm-document-menu" data-xf="menu" data-fid="${esc(f.id)}" aria-label="Меню файла ${esc(f.name)}">⋯</button></div>`)).join('');
+    return rows ? `<section class="crm-document-group"><h3>Дополнительные файлы</h3>${rows}</section>` : '';
   }
   function paint(deal,data){
     document.querySelectorAll('[data-xdeal]').forEach(el=>{
       if(el.dataset.xdeal!==deal)return;
+      if(el.dataset.xmode==='documents'){
+        el.innerHTML=documentRows(data);
+        return;
+      }
       const id=el.dataset.xstep;
-      el.innerHTML=id?(data[id]?panel(id,data[id],false):''):
+      el.innerHTML=id?(data[id]?panel(id,data[id],false,el.dataset.xmode):''):
         Object.entries(data).map(([k,v])=>panel(k,v,true)).join('');
     });
   }
@@ -143,5 +158,15 @@ window.StepExtras = (() => {
     }catch(err){sheet.querySelector('[role=alert]').textContent=err.message;}
     finally{s.busy=false;sheet.querySelectorAll('button,input').forEach(x=>x.disabled=false);if(sheet.open&&s.replace)b.textContent='Повторить';}
   },true);
-  return {refresh,slot:(deal,id='')=>`<div class="xf-panel" data-xdeal="${esc(deal)}" data-xstep="${esc(id)}"></div>`};
+  async function targets(deal) {
+    try { await refresh(deal, !cache.has(deal)); } catch { return []; }
+    return Object.entries(cache.get(deal)?.data || {}).filter(([,task]) => task.add)
+      .map(([id,task]) => ({id,title:task.title}));
+  }
+  function openAdd(deal,tid) {
+    if (!cache.get(deal)?.data[tid]?.add || state?.busy) return;
+    state={deal,tid,items:[]};
+    source();
+  }
+  return {refresh,targets,openAdd,slot:(deal,id='',mode='')=>`<div class="xf-panel" data-xdeal="${esc(deal)}" data-xstep="${esc(id)}" data-xmode="${esc(mode)}"></div>`};
 })();

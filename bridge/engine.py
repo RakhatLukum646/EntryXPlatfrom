@@ -734,11 +734,13 @@ def step_of(row: tuple) -> dict | None:
             for option in step.get("options") or []:
                 if upload_kinds(option) == ["sales_tz"]:
                     option["slot"] = True
-        elif step_id == "П5/1":
-            step["checks"] = [
-                check for check in step.get("checks") or []
-                if check != "Сумму КП сверил с последней калькуляцией"
-            ]
+        elif step_id in ("П4/1", "П5/1"):
+            current = STEP_CATALOG[step_id]
+            step.update(ask=current["ask"], docs=current["docs"], options=current["options"], checks=[])
+        elif step_id == "П7/6":
+            definitions = {f["key"]: f for f in STEP_CATALOG[step_id]["fields"]
+                           if f["key"] in ("salesChiefIsContact", "salesOriginals")}
+            step["fields"] = [definitions.get(f["key"], f) for f in step.get("fields") or []]
         elif step_id == "П6/скидка" and role == "yulia":
             step["sales_workspace"] = True
             options = step.get("options") or []
@@ -1503,6 +1505,8 @@ class Engine:
 
     def suggested(self, step: dict, deal: dict) -> dict:
         """Чем заполнить пустые поля карточки из сделки и её документов."""
+        if step.get("id") == "П5/1":
+            return {"salesOfferDate": datetime.now(BUSINESS_TZ).date().isoformat()}
         if step.get("id") in ("П1/1", "П2/1"):
             out = {}
             if not deal.get("salesDoorType"):
@@ -1679,6 +1683,14 @@ class Engine:
         extra = [f for f in files if len(f) > 2 and f[2] in optional]
         files = [f for f in files if not (len(f) > 2 and f[2] in optional)]
         kinds = upload_kinds(opt)
+        sales_kind = {"П4/1": "sales_factory_spec", "П5/1": "sales_offer"}.get(step.get("id"))
+        if sales_kind and opt.get("save"):
+            # Ответ от старого интерфейса ещё может содержать документ из убранного слота.
+            if any(len(f) > 2 and f[2] != sales_kind for f in files):
+                raise ValueError("Этот тип файла не относится к действию.")
+            if files:
+                opt = {**opt, "upload": sales_kind}
+                kinds = [sales_kind]
         if step.get("id") == "П2/1" and kinds == ["sales_tz"] and not files:
             from sales_intake import MAX_SOURCE, SOURCE_KIND
             if fields.get("salesTzSource", deal.get("salesTzSource")) == "От заказчика":
@@ -1699,6 +1711,8 @@ class Engine:
         suggested = self.suggested(step, deal)
         if "salesDoorType" in field_defs and not fields.get("salesDoorType") and fields.get("techDoors"):
             fields = {**fields, "salesDoorType": fields["techDoors"]}  # ответ старым полем «Тип дверей»
+        if step.get("id") == "П7/6" and (fields.get("salesSignMethod") or deal.get("salesSignMethod")) == "Внешняя ЭДО":
+            fields["salesOriginals"] = ""  # состояние бумажных оригиналов сюда не переносим
         values = {k: str(fields.get(k) if k in fields else field_value(f, deal.get(k)) or suggested.get(k) or "").strip()
                   for k, f in field_defs.items()}
         required_fields = [f for f in step.get('fields') or [] if f.get('required', True) or (
@@ -1812,6 +1826,10 @@ class Engine:
             others = self.trucks.record(deal_id, step, stored, fields)
             stored = others.pop(deal_id, stored)
 
+        if sales_kind == "sales_offer" and opt.get("save") and sales_book:
+            issued = datetime.fromisoformat(stored["salesOfferDate"]).date()
+            files = [sales_book.offer_document(deal, sales_book.version(deal_id), issued)]
+            kinds = [sales_kind]
         if len(kinds) > 1:
             saved = []
             for kind in kinds:

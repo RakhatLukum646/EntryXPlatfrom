@@ -3,7 +3,6 @@ import base64
 import json
 import os
 import re
-import io
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -58,13 +57,21 @@ class Calculation(BaseModel):
     base_version: UUID | None = None
     rows: list[dict] = Field(min_length=1, max_length=100)
     common: dict[str, str | float] | None = None
+    draft_revision: UUID | None = None
+
+
+class CalculationDraft(BaseModel):
+    base_version: UUID | None = None
+    revision: UUID | None = None
+    rows: list[dict] = Field(max_length=100)
+    common: dict[str, str | float]
 
 
 class OfferInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     issued: date
-    name: str = Field(min_length=1, max_length=250)
-    data: str = Field(max_length=36_000_000)
+    name: str = Field(default='', max_length=250)
+    data: str = Field(default='', max_length=36_000_000)
     confirm_checks: bool = False
 
 
@@ -177,7 +184,7 @@ def configure_workspace(app, crm, engine, lock):
     @app.get('/api/sales/workspace')
     def workspace(request: Request, task_id: str, agent: str):
         with lock:
-            _, row, deal = context(request, task_id, agent)
+            login, row, deal = context(request, task_id, agent)
             quotes = book.quotes(deal['id'])
             for quote in quotes:
                 days = quote.get('calendar_days', quote.get('lead_days'))
@@ -193,6 +200,7 @@ def configure_workspace(app, crm, engine, lock):
                        for q in book.quote_history(deal['id'])]
             selected = book.selection(deal['id'])
             latest = book.version(deal['id'])
+            can_calculate = row[4] == 'manager' and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE')
             return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'),
                              'door_kind': {'Технические': 'technical', 'Межкомнатные': 'interior', 'Разные': ''}.get(
                                  door_kind(deal), 'apartment'),
@@ -203,37 +211,26 @@ def configure_workspace(app, crm, engine, lock):
                     'quotes': quotes, 'quote_history': history, 'selection': selection, 'versions': versions,
                     'discount_history': book.discount_history(deal['id']) if row[4] in ('yulia', 'manager', 'zhenya') else [],
                     'calculation_stale': bool(selected and latest and latest.get('quote_revision') != selected['id']),
-                    'can_quote': row[4] == 'yulia', 'can_calculate': row[4] == 'manager' and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE'),
+                    'can_quote': row[4] == 'yulia', 'can_calculate': can_calculate,
+                    'quote_progress': book.quote_progress(deal['id']) if row[4] == 'yulia' else None,
+                    'draft_login': login if can_calculate else None,
+                    'calculation_draft': book.calculation_draft(deal['id'], (latest or {}).get('id')) if can_calculate else None,
                     'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',
                     'calculator_note': 'Правила из бизнес-прототипа. НДС 16%, двери 10%, замки 20%; технические двери: растаможка 0% по формуле файла. Значения настраиваются на сервере.',
                     'confirmed': book.latest(deal['id'], 'confirmed'), 'register': book.latest(deal['id'], 'contract_register')}
 
     @app.get('/api/sales/workspace/offer-draft')
-    def offer_draft(request: Request, task_id: str, agent: str, issued: date):
-        from business_calendar import add_bank_days
-        from docx import Document
+    def offer_draft(request: Request, task_id: str, agent: str, issued: date | None = None):
         with lock:
             _, _, deal = context(request, task_id, agent)
             version = book.version(deal['id'])
             if not version:
                 raise HTTPException(422, 'Сначала сохраните калькуляцию')
-            document = Document()
-            document.add_heading('Коммерческое предложение', 0)
-            document.add_paragraph(str(deal.get('name') or deal['id']))
-            document.add_paragraph('Дата: ' + issued.isoformat() + ' · версия калькуляции ' + str(version['number']))
-            table = document.add_table(rows=1, cols=4)
-            for cell, text in zip(table.rows[0].cells, ('Наименование', 'Количество', 'Цена за штуку, ₸', 'Сумма, ₸')):
-                cell.text = text
-            for row in version['rows']:
-                for cell, text in zip(table.add_row().cells, (row['name'], row['quantity'], row['unit_price'], row['contract'])):
-                    cell.text = text
-            from sales_book import kzt
-            document.add_paragraph('Итого: ' + kzt(version['contract']))
-            document.add_paragraph('Срок действия: до ' + add_bank_days(issued, 10).isoformat())
-            document.add_paragraph('Перед отправкой проверьте реквизиты заказчика и условия поставки.')
-            stream = io.BytesIO(); document.save(stream)
-            return Response(stream.getvalue(), media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                            headers={'Content-Disposition': 'attachment; filename="offer-v' + str(version['number']) + '.docx"'})
+            from urllib.parse import quote
+            name, content = book.offer_document(deal, version, issued or datetime.now(BUSINESS_TZ).date())
+            return Response(content, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                            headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name),
+                                     'Cache-Control': 'no-store'})
 
     @app.post('/api/sales/workspace/quotes')
     def quote(value: QuoteInput, request: Request, task_id: str, agent: str):
@@ -249,7 +246,7 @@ def configure_workspace(app, crm, engine, lock):
                 from sales_book import number
                 total = number(value.manual_total, 'Сумма по просчёту', .01) if value.manual_total else None
                 quantity = value.manual_quantity
-                positions = [{'name': value.factory.strip() or 'Двери', 'quantity': quantity,
+                positions = [{'name': 'Двери', 'quantity': quantity,
                               'factory_price': str((total / quantity).quantize(Decimal('.01')))}] if total and quantity else []
                 marks = ['Не проверено системой'] + ([] if total else ['Цена не введена'])
                 return {'price': str(total) if total else None, 'currency': None, 'quantity': quantity,
@@ -286,7 +283,9 @@ def configure_workspace(app, crm, engine, lock):
                 if value.lead_date and not 0 <= days <= 3650:
                     raise ValueError('Выберите дату изготовления начиная с сегодняшнего дня, в пределах 10 лет.')
                 if value.status == 'received' and (not terms or days is None):
-                    raise ValueError('Для полученного просчёта укажите срок изготовления и условия оплаты.')
+                    missing = (['укажите срок изготовления'] if days is None else []) + (
+                        ['укажите условия оплаты'] if not terms else [])
+                    raise ValueError(factory + ': ' + ', '.join(missing) + '.')
                 existing = next((q for q in book.quotes(deal['id']) if factory_key(q['factory']) == factory_key(factory)), None)
                 if value.quote_id and existing and existing['quote_id'] != str(value.quote_id):
                     raise HTTPException(409, 'Это название уже используется в другом предложении завода.')
@@ -374,6 +373,12 @@ def configure_workspace(app, crm, engine, lock):
                     return retry  # An old network retry must not overwrite a later calculation in CRM.
                 if not retry and (latest or {}).get('id') != (str(value.base_version) if value.base_version else None):
                     raise HTTPException(409, 'Расчёт уже обновлён. Откройте последнюю версию.')
+                if not retry:
+                    draft = book.calculation_draft(deal['id'], (latest or {}).get('id'))
+                    if draft and draft['revision'] != str(value.draft_revision):
+                        changed_by = draft['actor']
+                        changed_at = datetime.fromisoformat(draft['at']).astimezone(BUSINESS_TZ).strftime('%d.%m.%Y %H:%M')
+                        raise HTTPException(409, f'Расчёт изменил {changed_by} · {changed_at}. Откройте актуальный черновик.')
                 directory, public = paths()
                 result = book.save_version(deal, value.rows, str(value.request_id), login, directory, public, task_id,
                                            value.common)
@@ -386,6 +391,30 @@ def configure_workspace(app, crm, engine, lock):
                 return result
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+
+    @app.post('/api/sales/workspace/calculation-draft')
+    def save_calculation_draft(value: CalculationDraft, request: Request, task_id: str, agent: str):
+        with lock:
+            login, row, deal = context(request, task_id, agent, True, ('manager',))
+            if row[2] not in ('SALES_COMPARE', 'SALES_NEGOTIATE'):
+                raise HTTPException(403, 'Калькуляция редактируется при выборе завода и в переговорах.')
+            if len(json.dumps(value.model_dump(mode='json'))) > 110_000:
+                raise HTTPException(422, 'Слишком много данных в черновике.')
+            latest = book.version(deal['id'])
+            base_version = str(value.base_version) if value.base_version else None
+            if (latest or {}).get('id') != base_version:
+                changed_at = (datetime.fromisoformat(latest['at']).astimezone(BUSINESS_TZ).strftime('%d.%m.%Y %H:%M')
+                              if latest else '')
+                raise HTTPException(409, f"Расчёт изменил {(latest or {}).get('actor', 'другой сотрудник')} · {changed_at}. "
+                                         'Откройте актуальный расчёт.')
+            current = book.calculation_draft(deal['id'], base_version)
+            if (current or {}).get('revision') != (str(value.revision) if value.revision else None):
+                if current and current['actor'] == login and current['rows'] == value.rows and current['common'] == value.common:
+                    return current  # the server may already have accepted a retry before navigation
+                changed_at = datetime.fromisoformat(current['at']).astimezone(BUSINESS_TZ).strftime('%d.%m.%Y %H:%M') if current else ''
+                raise HTTPException(409, f"Черновик изменил {(current or {}).get('actor', 'другой сотрудник')} · {changed_at}. "
+                                         'Откройте актуальный черновик.')
+            return book.save_calculation_draft(deal['id'], base_version, value.rows, value.common, login)
 
     @app.post('/api/sales/workspace/preview')
     def preview(value: Calculation, request: Request, task_id: str, agent: str):
@@ -401,8 +430,10 @@ def configure_workspace(app, crm, engine, lock):
         from sales import sales_fields
         try:
             context(request, task_id, agent, True, ('manager',))
-            content = raw(value.data)
-            if engine.document_reviewer:
+            if bool(value.name) != bool(value.data):
+                raise ValueError('Передайте имя и содержимое файла вместе.')
+            content = raw(value.data) if value.data else b''
+            if content and engine.document_reviewer:
                 engine.document_reviewer.read(value.name, content)
             with lock:
                 login, row, deal = context(request, task_id, agent, True, ('manager',))
@@ -416,18 +447,20 @@ def configure_workspace(app, crm, engine, lock):
                     raise ValueError('Калькуляцию с низкой маржой должен согласовать Женя.')
                 fields = sales_fields({'sales_rule': 'offer'}, {'save': True}, {**deal, 'salesNeedsMarginApproval': False},
                                       {'salesOfferDate': value.issued.isoformat()}, date.today())
-                try:
-                    read, _ = book.verify('sales_offer', value.name, content, deal, version['contract'])
-                    from doc_table import meta
-                    found_date = (read.get('summary') or {}).get('date') or meta(read['text']).get('date')
-                    if found_date and found_date != value.issued.strftime('%d.%m.%Y'):
-                        raise ValueError(f"В файле дата КП {found_date}, в поле {value.issued.strftime('%d.%m.%Y')}.")
-                except ValueError as exc:
-                    if not value.confirm_checks:
-                        return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
-                    engine.store.log(deal['id'], 'doc_check_skipped', f'{login}: {value.name}. {exc}'[:900])
+                if content:
+                    try:
+                        read, _ = book.verify('sales_offer', value.name, content, deal, version['contract'])
+                        from doc_table import meta
+                        found_date = (read.get('summary') or {}).get('date') or meta(read['text']).get('date')
+                        if found_date and found_date != value.issued.strftime('%d.%m.%Y'):
+                            raise ValueError(f"В файле дата КП {found_date}, в поле {value.issued.strftime('%d.%m.%Y')}.")
+                    except ValueError as exc:
+                        if not value.confirm_checks:
+                            return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
+                        engine.store.log(deal['id'], 'doc_check_skipped', f'{login}: {value.name}. {exc}'[:900])
                 directory, public = paths()
-                saved = engine.save_files(deal['id'], task_id, 'sales_offer', [(value.name, content)], 'manager', directory, public)
+                generated = book.offer_document(deal, version, value.issued)
+                saved = engine.save_files(deal['id'], task_id, 'sales_offer', [generated], 'manager', directory, public)
                 crm.update('opportunities', deal['id'], fields)
                 book.after({'id': 'П5/1'}, {'save': True}, {**deal, **fields}, task_id, saved)
                 book.close_price_recalculation(deal, version)
