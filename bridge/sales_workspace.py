@@ -5,15 +5,16 @@ import os
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from core_context import can_see_task
 from engine import BUSINESS_TZ, PROCESS, STAGES, step_of, door_kind
-from sales_book import book_of
+from sales_book import book_of, calculate
 from sales_quote_reader import factory_key, factory_names, metadata, quote_ocr, structured_quote
 
 
@@ -75,8 +76,92 @@ class OfferInput(BaseModel):
     confirm_checks: bool = False
 
 
+def calculator_door_kind(deal):
+    return {'Технические': 'technical', 'Межкомнатные': 'interior', 'Разные': ''}.get(door_kind(deal), 'apartment')
+
+
+def calculate_preview(value):
+    try:
+        if len(json.dumps(value.rows)) > 100_000:
+            raise ValueError('Слишком много данных в калькуляции.')
+        return calculate(value.rows, value.common)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 def configure_workspace(app, crm, engine, lock):
     book = book_of(engine)
+
+    def calculator_login(request):
+        agents = request.state.agents
+        if agents is not None and 'manager' not in agents:
+            raise HTTPException(403, 'Калькулятор доступен менеджеру.')
+        return request.state.user
+
+    def manager_deals(login):
+        accounts = getattr(engine, 'accounts', None)
+        return accounts.visible_deal_ids(login, role='manager') if accounts else set()
+
+    def calculator_deal(request, deal_id):
+        login = calculator_login(request)
+        deal = crm.get('opportunities', deal_id)
+        if not deal or (request.state.agents is not None and not owns_deal(deal, login, manager_deals(login))):
+            raise HTTPException(404, 'Сделка не найдена.')
+        return deal
+
+    def owns_deal(deal, login, assigned):
+        owner = deal.get('managerLogin')
+        return owner == login if owner else deal['id'] in assigned
+
+    @app.get('/api/sales/calculator/deals')
+    def calculator_deals(request: Request):
+        login = calculator_login(request)
+        deals = crm.list('opportunities')
+        assigned = manager_deals(login) if request.state.agents is not None else set()
+        return [{'id': d['id'], 'name': d.get('name') or 'Без названия', 'quantity': d.get('doorsCount')}
+                for d in deals if request.state.agents is None or owns_deal(d, login, assigned)]
+
+    @app.get('/sales/calculator', include_in_schema=False)
+    def calculator_page(request: Request, project: UUID | None = None):
+        calculator_login(request)
+        if project:
+            key = str(project)
+            deal = calculator_deal(request, key)
+            if deal.get('stage') in ('SALES_COMPARE', 'SALES_NEGOTIATE'):
+                with engine.store.lock:
+                    tasks = engine.store.db.execute(
+                        "SELECT id FROM task WHERE deal_id=? AND stage=? AND role='manager' AND done=0",
+                        (key, deal['stage']),
+                    ).fetchall()
+                for (task_id,) in tasks:
+                    if can_see_task(engine, task_id) and (step_of(engine.store.task_row(task_id)) or {}).get('sales_workspace'):
+                        return RedirectResponse('/sales/workspace?' + urlencode({'task_id': task_id, 'agent': 'manager'}), 303)
+        return FileResponse(Path(__file__).with_name('static') / 'sales-workspace.html', headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/sales/calculator')
+    def calculator_state(request: Request, project: UUID | None = None):
+        login = calculator_login(request)
+        deal = calculator_deal(request, str(project)) if project else {}
+        key = deal.get('id')
+        with lock:
+            quotes = [{k: v for k, v in q.items() if k != 'terms'}
+                      for q in book.quotes(key) if q['status'] == 'received'] if key else []
+            return {
+                'deal': {'id': key, 'name': deal.get('name') or 'Калькулятор без сделки',
+                         'quantity': deal.get('doorsCount'), 'door_kind': calculator_door_kind(deal)},
+                'task': {'stage': STAGES.get(deal.get('stage'), {}).get('label', '')},
+                'quotes': quotes, 'quote_history': [], 'selection': book.selection(key) if key else None,
+                'versions': book.records(key, 'calculation') if key else [], 'can_calculate': True,
+                'draft_login': login, 'calculator_note': 'Предварительный расчёт. Черновик сохраняется в этом браузере.',
+            }
+
+    @app.post('/api/sales/calculator/preview')
+    def calculator_preview(value: Calculation, request: Request, project: UUID | None = None):
+        calculator_login(request)
+        if project:
+            calculator_deal(request, str(project))
+        return calculate_preview(value)
+
     def context(request, task_id, agent, write=False, roles=None):
         login = getattr(request.state, 'user', None)
         agents = getattr(request.state, 'agents', [])
@@ -202,8 +287,7 @@ def configure_workspace(app, crm, engine, lock):
             latest = book.version(deal['id'])
             can_calculate = row[4] == 'manager' and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE')
             return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'),
-                             'door_kind': {'Технические': 'technical', 'Межкомнатные': 'interior', 'Разные': ''}.get(
-                                 door_kind(deal), 'apartment'),
+                             'door_kind': calculator_door_kind(deal),
                              'requested_days': deal.get('salesRequestedProductionDays'),
                              'requested_date': deal.get('salesRequestedProductionDate')},
                     'task': {'id': row[0], 'step': (step_of(row) or {}).get('id'), 'role': row[4],
@@ -418,12 +502,8 @@ def configure_workspace(app, crm, engine, lock):
 
     @app.post('/api/sales/workspace/preview')
     def preview(value: Calculation, request: Request, task_id: str, agent: str):
-        from sales_book import calculate
         context(request, task_id, agent, True, ('manager',))
-        try:
-            return calculate(value.rows, value.common)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
+        return calculate_preview(value)
 
     @app.post('/api/sales/workspace/offer')
     def offer(value: OfferInput, request: Request, task_id: str, agent: str):

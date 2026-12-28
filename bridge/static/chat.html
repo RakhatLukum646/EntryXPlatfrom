@@ -98,6 +98,10 @@ body.today-view:not(.mobile-shell-open){--entryx-header-height:env(safe-area-ins
 body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 .td-row h1 a{color:inherit;text-decoration:none}
 .deal-add{border:none;border-radius:50%;width:44px;height:44px;display:grid;place-items:center;background:#16181d;color:white}
+.today-actions{display:flex;align-items:center;gap:8px}
+#calculator-picker .calculator-options{display:grid;gap:8px}
+#calculator-picker > .calculator-options{padding:0 20px max(20px,env(safe-area-inset-bottom));max-height:55dvh;overflow:auto}
+.calculator-options .btn{text-align:left;white-space:normal}
 .chips .deal-chip{color:#2457ed;background:#eef3ff;border:1px solid #2457ed}
 #new-deal-dialog{position:fixed;inset:auto 0 0;margin:0 auto;border-radius:24px 24px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.18);width:min(100%,500px);max-width:100%;max-height:94dvh;overflow:auto}
 .sale-submit,.sale-edit,.sale-note{text-align:center}
@@ -162,6 +166,16 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <button type="submit" class="sale-submit" id="new-deal-send">Создать сделку</button>
 <small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
 </form></dialog>
+<dialog class="feedback-sheet" id="calculator-picker" aria-labelledby="calculator-title">
+  <form method="dialog" class="sale-row">
+    <h2 id="calculator-title">Для какой сделки считаем?</h2>
+    <button class="btn" aria-label="Закрыть">Закрыть</button>
+  </form>
+  <div class="calculator-options">
+    <a class="btn" href="/sales/calculator">Без сделки, просто прикинуть цену</a>
+    <div class="calculator-options" id="calculator-deals" aria-live="polite"></div>
+  </div>
+</dialog>
 <script src="/logistics.js?v=3"></script>
 <script src="/form-validation.js"></script>
 <script src="/sales-intake.js?v=4"></script>
@@ -194,6 +208,7 @@ const P = {
   bat: '<rect x="2" y="7.5" width="18" height="9" rx="2.6"/><rect x="4" y="9.5" width="12" height="5" rx="1.2" fill="currentColor" stroke="none"/><path d="M22 10.6v2.8"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  calculator: '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M8 6h8M8 11h1m6 0h1m-8 4h1m6 0h1m-8 4h1m6 0h1"/>',
   doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   up: '<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M5 20h14"/>',
 };
@@ -388,7 +403,7 @@ function todayHTML() {
   for (const p of active) if (p.turn) empty += `<span><b style="font-weight:600">${esc(p.name)}.</b> ${esc(p.turn)}</span>`;
   empty += "</div>";
   const prow = p => `<button class="pr-row${p.closed ? " done" : ""}" data-pid="${p.id}">${pjIcon(p)}<span class="pr-t"><b>${esc(p.name)}</b><span>${esc(p.stage)}${p.turn && !p.closed ? " · " + esc(p.turn.replace(/^Сейчас шаг[^:]*:\s*/, "")) : ""}</span></span>${badge(tasksOf(p.id).length)}</button>`;
-  return `<div class="body"><div class="td-head"><div class="td-row"><h1><a href="#home">Сегодня</a></h1>${S.agent==='manager'?'<button class="deal-add" data-sale-open aria-label="Новая сделка">'+ic("plus",22)+'</button>':''}</div></div>
+  return `<div class="body"><div class="td-head"><div class="td-row"><h1><a href="#home">Сегодня</a></h1>${S.agent==='manager'?`<div class="today-actions"><button class="ib" data-calculator aria-label="Калькулятор" title="Калькулятор">${ic("calculator",22)}</button><button class="deal-add" data-sale-open aria-label="Новая сделка">${ic("plus",22)}</button></div>`:''}</div></div>
   <div class="td-list">${(me.alerts||[]).map(a=>`<div class="td-empty"><b>${esc(a.text)}</b><span>${esc(a.owner||'')}</span></div>`).join('')}${errands.map(erow).join("") + tasks.map(row).join("") || empty}</div>${autoClosedHTML(me.auto_closed)}<div class="cap">Мои проекты</div>${active.map(prow).join("") || '<p class="mut" style="padding:4px 24px">Пока нет сделок в работе.</p>'}${finished.length ? `<div class="cap cap-done">Завершённые</div>${finished.map(prow).join("")}` : ""}<div style="height:12px"></div></div>
   <div class="td-ask"><div class="chips">${S.agent==='manager'?'<button class="chip deal-chip" data-sale-open>＋ Сделка</button>':''}${QUICK.map(q => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>
   <form class="askbar" data-form="today"><label class="sr" for="q-today">Вопрос ассистенту</label><input id="q-today" data-k="today" autocomplete="off" placeholder="${S.agent==='manager'?'Спросите или «новая сделка…»':'Спросите про любой проект'}" value="${esc(S.draft.today || "")}"><button class="rbtn" aria-label="Спросить">${ic("send", 18)}</button></form></div>
@@ -1183,10 +1198,33 @@ $('step-feedback-form').addEventListener('submit', async e => {
 // «создать», «/создать», «создать сделку», «новая сделка» — форма новой сделки (правка Юсупа 18.12).
 const NEW_DEAL = /^\/?(создать( сделку)?|новая сделка|create|new)[.!]?$/i;
 function openNewDeal(){salesIntake.open()}
+async function openCalculatorPicker() {
+  const dialog = document.getElementById('calculator-picker');
+  const list = document.getElementById('calculator-deals');
+  if (S.agent !== 'manager' || dialog.open) return;
+  list.textContent = 'Загружаю сделки…';
+  dialog.showModal();
+  try {
+    const response = await fetch('/api/sales/calculator/deals');
+    if (!response.ok || response.redirected) throw Error();
+    const deals = await response.json();
+    list.replaceChildren(...deals.map(deal => {
+      const link = document.createElement('a');
+      link.className = 'btn';
+      link.href = '/sales/calculator?project=' + encodeURIComponent(deal.id);
+      link.textContent = deal.name + (deal.quantity ? ' · ' + deal.quantity + ' шт.' : '');
+      return link;
+    }));
+    if (!deals.length) list.textContent = 'У вас пока нет сделок.';
+  } catch {
+    list.textContent = 'Не удалось загрузить сделки. Закройте окно и попробуйте ещё раз.';
+  }
+}
 function pchatHTML() {
   const p = projectOf(S.pid), now = Date.now();
   const name = p ? p.name : "Сделка";
-  const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div><button class="ib" data-progress="1" aria-label="Ход сделки" title="Ход сделки">${ic("panel", 22, 1.8)}</button><button class="ib" data-feedback="1" aria-label="Сообщить о проблеме" title="Сообщить о проблеме">${ic("report", 22, 1.8)}</button></div>`;
+  const calculator = p && S.agent === 'manager' ? `<a class="ib" href="/sales/calculator?project=${encodeURIComponent(p.id)}" aria-label="Калькулятор сделки" title="Калькулятор сделки">${ic("calculator",22)}</a>` : '';
+  const head = `<div class="hdr"><button class="ib" data-back="1" aria-label="Назад">${ic("back", 22)}</button><div class="hdr-t"><b>${esc(name)}</b><span>${esc(p ? p.stage : "")}</span></div>${calculator}<button class="ib" data-progress="1" aria-label="Ход сделки" title="Ход сделки">${ic("panel", 22, 1.8)}</button><button class="ib" data-feedback="1" aria-label="Сообщить о проблеме" title="Сообщить о проблеме">${ic("report", 22, 1.8)}</button></div>`;
   // Закреплённая плашка со списком шагов заменена одной кнопкой (правка Юсупа): по нажатию — к текущему шагу в чате.
   // Ход сделки целиком остаётся за кнопкой в шапке.
   const progOpen = !!S.prog;
@@ -1485,6 +1523,7 @@ document.addEventListener("click", e => {
   const t = e.target.closest("button, a");
   if (!t) { if (S.pop) { S.pop = false; renderTop(); } return; }
   const ds = t.dataset;
+  if ('calculator' in ds) { openCalculatorPicker(); return; }
   if (ds.external) {
     const task = S.me?.tasks.find(x => x.id === ds.external);
     if (!task) return;

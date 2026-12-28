@@ -444,5 +444,25 @@ with sync_playwright() as w:
     assert not c.get("opportunities",paid_id).get("customerContractSum")
     assert not errors, errors
     print("Paid card, plural forms and mobile headers OK")
+    p.set_viewport_size({"width": 390, "height": 844})
+    p.goto("/app?agent=manager&section=funnel")
+    p.get_by_role("button", name="Калькулятор", exact=True).click()
+    picker = p.get_by_role("dialog", name="Для какой сделки считаем?")
+    picker.get_by_role("link", name="Без сделки, просто прикинуть цену").click()
+    p.get_by_label("Название позиции").fill("Пробный расчёт")
+    p.get_by_label("Цена за штуку у завода").fill("100000")
+    p.get_by_role("button", name="Рассчитать", exact=True).click()
+    p.locator("#totals").get_by_text("Сумма КП:", exact=False).wait_for()
+    p.reload()
+    p.get_by_label("Название позиции").wait_for()
+    assert p.get_by_label("Название позиции").input_value() == "Пробный расчёт"
+    p.get_by_role("link", name="← Сегодня").click()
+    p.get_by_role("button", name="Калькулятор", exact=True).click()
+    picker.get_by_role("link", name="SALES_NEW", exact=False).click()
+    p.get_by_role("heading", name="SALES_NEW", exact=True).wait_for()
+    p.get_by_role("link", name="← К сделке").click()
+    p.get_by_role("link", name="Калькулятор сделки").wait_for()
+    assert not errors, errors
+    print("Manager calculator picker, deal and standalone draft OK")
     b.close()
 sv.should_exit = True

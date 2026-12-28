@@ -353,7 +353,7 @@ class CoreAccounts:
         assigned = self.assignment(task_id)
         return bool(assigned and assigned['active'] and assigned['login']==login and assigned['role'] in json.loads(assigned['roles']))
 
-    def visible_deal_ids(self, login):
+    def visible_deal_ids(self, login, *, role=None):
         """Board equivalent of visible_deal, one connection for all deals."""
         with self.connect() as db:
             account = db.execute("SELECT roles,deal_scope FROM core_accounts WHERE login=? AND active=1",
@@ -361,10 +361,10 @@ class CoreAccounts:
             if not account:
                 return set()
             roles = json.loads(account["roles"])
-            if roles == ["foreman"]:
+            if roles == ["foreman"] and role is None:
                 return set(json.loads(account["deal_scope"] or "[]"))
             rows = db.execute("SELECT deal_id,role FROM core_assignments WHERE login=?", (login,))
-            return {row["deal_id"] for row in rows if row["role"] in roles}
+            return {row["deal_id"] for row in rows if row["role"] in roles and (role is None or row["role"] == role)}
 
     def visible_deal(self, deal_id, login, *, include_manager=True):
         with self.connect() as db:

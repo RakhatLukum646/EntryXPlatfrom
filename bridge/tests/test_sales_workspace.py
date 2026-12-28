@@ -27,7 +27,8 @@ class SalesWorkspaceTests(unittest.TestCase):
         @app.middleware('http')
         async def session(request: Request, next):
             request.state.user = request.headers.get('x-test-login', 'tester')
-            request.state.agents = ['manager'] if request.headers.get('x-manager') else None
+            role = request.headers.get('x-test-role')
+            request.state.agents = [role or 'manager'] if role or request.headers.get('x-manager') else None
             return await next(request)
         configure_workspace(app, self.flow.crm, self.flow.engine, threading.Lock())
         self.client = TestClient(app); self.client.__enter__(); self.addCleanup(self.client.__exit__, None, None, None)
@@ -51,6 +52,23 @@ class SalesWorkspaceTests(unittest.TestCase):
 
     def row_input(self, **updates):
         return {'name':'Двери','kind':'apartment','quantity':10,'factory_price':8000,'currency':'KZT','rate':1,'markup':25,'sez':False,**updates}
+
+    def test_quick_calculator_uses_same_math_and_only_opens_owned_deals(self):
+        own, other = str(uuid4()), str(uuid4())
+        deals = self.flow.crm.data['opportunities']
+        deals[own] = {'id': own, 'name': 'Мой объект', 'stage': 'SALES_NEW', 'managerLogin': 'tester'}
+        deals[other] = {'id': other, 'name': 'Чужой объект', 'stage': 'SALES_NEW', 'managerLogin': 'other'}
+        manager = {'x-test-role': 'manager'}
+        purchaser = {'x-test-role': 'zakupka'}
+        url = '/api/sales/calculator'
+        self.assertEqual([row['id'] for row in self.client.get(url + '/deals', headers=manager).json()], [own])
+        self.assertEqual(self.client.get(url + '?project=' + other, headers=manager).status_code, 404)
+        self.assertEqual(self.client.get(url, headers=purchaser).status_code, 403)
+        self.assertEqual(self.client.get(url + '?project=' + own, headers=manager).json()['deal']['name'], 'Мой объект')
+        rows = [self.row_input()]
+        response = self.client.post(url + '/preview', headers=manager, json={'request_id': str(uuid4()), 'rows': rows})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), calculate(rows))
 
     def test_quote_requires_real_content_and_alternatives(self):
         bad=self.client.post(self.url('/quotes'),json={'factory':'Кафе','lead_days':30,'terms':'50%',
