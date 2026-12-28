@@ -146,7 +146,8 @@ const salesIntake = (() => {
       (d.startStage === 'DOGOVOR' ? '' : row('ТЗ',file?.name))+
       row('Начальный этап',d.startStage === 'DOGOVOR' ? 'Договор с заказчиком' : 'Новая сделка')+
       row('Ответственный',(S.who?.split(' · ')[0]||S.login)+' (вы)')+(startsWithContract?'':fileActions())+warning()+
-      '<div class="sale-row"><button class="sale-submit" data-sale-create>'+(dups.length?'Всё равно создать':'Создать сделку')+'</button><button class="sale-edit" data-sale-edit>Изменить</button></div></div>');
+      '<div class="sale-row"><button class="sale-submit" data-sale-create>'+(dups.length?'Всё равно создать':'Создать сделку')+'</button><button class="sale-edit" data-sale-edit>Изменить</button></div>'+
+      '<button type="button" class="sale-discard" data-sale-discard'+(sending?' disabled':'')+'>Удалить</button></div>');
   }
   async function request(path,options) {
     const r=await fetch('/api/sales/'+path,{method:'POST',...options});
@@ -218,6 +219,14 @@ const salesIntake = (() => {
     if(b.dataset.saleCheck){checked=b.dataset.saleCheck;refresh();}
     if(b.dataset.saleUp){const i=+b.dataset.saleUp;picked=[...picked];[picked[i-1],picked[i]]=[picked[i],picked[i-1]];readFiles();}
     if(b.matches('[data-sale-edit]'))open(true);
+    if(b.matches('[data-sale-discard]') && chat && !sending){
+      if(!confirm('Удалить черновик сделки? Введённые данные и вложения будут очищены.'))return;
+      reset();
+      EntryxValidation.clear(form);
+      renderPhone();
+      el('in-a')?.focus();
+      return;
+    }
     if(b.matches('[data-sale-create]'))create();
     if(b.id==='q-today'&&S.agent==='manager'){go('achat');el('in-a')?.focus();}
   });

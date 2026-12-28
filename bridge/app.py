@@ -162,7 +162,8 @@ async def require_login(request: Request, call_next):
             return JSONResponse({'detail':'Страница не найдена'},status_code=404)
         if agents == ['foreman'] and path not in {'/api/logout','/api/whoami'}:
             return JSONResponse({'detail':'Доступ приостановлен'},status_code=403)
-    if agents == ['foreman']:
+    discussion_path = path in {'/discussions.js','/api/discussions'} or path.startswith('/api/discussions/')
+    if agents == ['foreman'] and not discussion_path:
         if path in {'/','/app'}:
             return RedirectResponse('/installation',status_code=303)
         if path not in {'/installation','/app.css','/api/installation','/api/installation-notices','/api/logout','/api/whoami'} and not path.startswith(('/api/installation/','/files/')):
@@ -171,7 +172,7 @@ async def require_login(request: Request, call_next):
     if path in INTERNAL and agents is not None and (path in {'/sync','/twenty/webhook'} or request.query_params.get('agent') not in agents):
         return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
     if auth.users[login].get('service_role') and not agents:
-        if not (path.startswith('/api/service/') or path.startswith('/api/advances') or path.startswith('/service') or
+        if not (discussion_path or path.startswith('/api/service/') or path.startswith('/api/advances') or path.startswith('/service') or
                 path.startswith('/api/payments') or path in {'/payments','/payments.js','/payment-assets/payment-form.js'} or
                 path in {'/app','/','/api/agents','/api/whoami','/api/session/return','/api/logout','/mobile-shell.js','/mobile-shell.css'}):
             return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
