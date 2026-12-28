@@ -152,6 +152,7 @@ def configure_workspace(app, crm, engine, lock):
                          'quantity': deal.get('doorsCount'), 'door_kind': calculator_door_kind(deal)},
                 'task': {'stage': STAGES.get(deal.get('stage'), {}).get('label', '')},
                 'quotes': quotes, 'quote_history': [], 'selection': book.selection(key) if key else None,
+                'discount_history': book.discount_history(key) if key else [],
                 'versions': book.records(key, 'calculation') if key else [], 'can_calculate': True,
                 'draft_login': login, 'calculator_note': 'Предварительный расчёт. Черновик сохраняется в этом браузере.',
             }

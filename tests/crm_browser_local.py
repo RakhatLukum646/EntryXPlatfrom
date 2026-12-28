@@ -472,7 +472,22 @@ with sync_playwright() as w:
     p.get_by_role("button", name="Расчёт 1", exact=False).click()
     assert p.get_by_label("Цена за штуку у завода").input_value() == "100000"
     assert p.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    from sales_book import book_of
+
+    sverka = next(deal for deal in c.list("opportunities") if deal["name"] == "SVERKA")
+    book_of(e).add(sverka["id"], "quote", {
+        "quote_id": str(uuid4()), "factory": "Тестовый завод", "status": "received",
+        "price": "150000", "quantity": 10, "currency": "KZT",
+    })
     p.get_by_role("link", name="← Сегодня").click()
+    p.get_by_role("button", name="Калькулятор", exact=True).click()
+    picker.get_by_role("link", name="SVERKA", exact=False).click()
+    p.get_by_role("heading", name="SVERKA", exact=True).wait_for()
+    p.get_by_role("heading", name="Тестовый завод", exact=True).wait_for()
+    p.get_by_role("button", name="Выбрать завод", exact=True).click()
+    p.get_by_label("Цена за штуку у завода").wait_for()
+    assert p.get_by_label("Цена за штуку у завода").input_value() == "15000"
+    p.goto("/app?agent=manager&section=funnel")
     p.get_by_role("button", name="Калькулятор", exact=True).click()
     picker.get_by_role("link", name="SALES_NEW", exact=False).click()
     p.get_by_role("heading", name="SALES_NEW", exact=True).wait_for()

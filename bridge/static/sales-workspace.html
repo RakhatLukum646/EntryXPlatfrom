@@ -149,7 +149,7 @@ function quotePositions(q) {
 }
 function quoteHistory(box, quote) {
   const history = state.quote_history.filter(entry => entry.quote_id === quote.quote_id);
-  const declines = state.discount_history.filter(entry => entry.quote_id === quote.quote_id);
+  const declines = (state.discount_history ?? []).filter(entry => entry.quote_id === quote.quote_id);
   if (!history.length && !declines.length) return;
   const list = node('ul');
   const date = new Intl.DateTimeFormat('ru-RU', {day:'2-digit', month:'2-digit', timeZone:'Asia/Almaty'});
