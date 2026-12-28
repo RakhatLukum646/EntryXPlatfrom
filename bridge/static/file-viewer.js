@@ -15,12 +15,8 @@
 .fv-body img{max-width:100%;max-height:100%;object-fit:contain}
 .fv-note{max-width:320px;text-align:center;color:#666;padding:24px}
 .fv-toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;border-radius:18px;padding:8px 16px;font-size:14px}
-<<<<<<< HEAD
 .fv-bar button{flex:none;width:40px;padding:0;justify-content:center}.fv-bar button[hidden]{display:none}
 @media(max-width:480px){.fv-bar{gap:5px;padding-left:8px;padding-right:8px}}`;
-=======
-@media(max-width:480px){.fv-bar{flex-wrap:wrap}.fv-name{flex-basis:100%}.fv-bar button,.fv-bar a{flex:1;justify-content:center;padding:0 6px;font-size:14px}}`;
->>>>>>> 457de01e94b5756ebeccadd2c96ae370433ff0ca
   style.textContent += `.fv-excel{flex:1;align-self:stretch;min-height:0;min-width:0;overflow:auto;background:#fff;padding:12px}
 .fv-excel select{max-width:100%;font:inherit;margin-bottom:10px}.fv-excel table{border-collapse:collapse;font-size:13px}
 .fv-excel td,.fv-excel th{padding:5px 9px;border:1px solid #ddd;min-width:50px;max-width:440px;overflow-wrap:anywhere}.fv-excel th{background:#f3f3f0;color:#666}.fv-excel p{font-size:13px;color:#666}`;
@@ -54,7 +50,7 @@
       select.replaceChildren(...data.sheets.map((sheet, index) => new Option(sheet.name, index)));
       select.onchange = () => {
         const sheet = data.sheets[Number(select.value)];
-        panel.innerHTML = (data.limited ? '<p>Предпросмотр до 150 строк и 24 столбцов на лист. Полная таблица доступна при скачивании.</p>' : '') +
+        panel.innerHTML = (data.limited ? '<p>Предпросмотр до 10 листов, по 150 строк и 24 столбца. Полная таблица доступна при скачивании.</p>' : '') +
           (sheet?.rows.length ? '<table aria-label="' + esc(sheet.name) + '"><tbody>' +
             sheet.rows.map((row, i) => '<tr><th scope="row">' + (i+1) + '</th>' +
               row.map(cell => '<td>' + esc(cell) + '</td>').join('') + '</tr>').join('') +
@@ -70,11 +66,7 @@
     close();
     const root = document.createElement("div");
     root.className = "fv"; root.setAttribute("role", "dialog"); root.setAttribute("aria-label", "Просмотр файла");
-<<<<<<< HEAD
     root.innerHTML = `<div class="fv-bar">${button(controls[0])}<span class="fv-name">${esc(label || "Файл")}</span>${button(controls[1])}${button(controls[2])}</div><div class="fv-body"><div class="fv-note">Загружаю файл…</div></div>`;
-=======
-    root.innerHTML = `<div class="fv-bar"><span class="fv-name">${esc(label || "Файл")}</span><button type="button" data-fv="share" hidden>Поделиться</button><button type="button" class="fv-main" data-fv="save" disabled>Скачать</button><button type="button" data-fv="close">Закрыть</button></div><div class="fv-body"><div class="fv-note">Загружаю файл…</div></div>`;
->>>>>>> 457de01e94b5756ebeccadd2c96ae370433ff0ca
     host.appendChild(root);
     open = {root, url: ""};
     document.addEventListener("keydown", onKey, true);
@@ -99,11 +91,7 @@
       const file = new File([blob], name, {type});
       open.url = URL.createObjectURL(file);
       root.querySelector(".fv-name").textContent = name;
-<<<<<<< HEAD
       if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}#view=FitH" title="${esc(name)}"></iframe>`;
-=======
-      if (type === "application/pdf") body.innerHTML = `<iframe src="${open.url}" title="${esc(name)}"></iframe>`;
->>>>>>> 457de01e94b5756ebeccadd2c96ae370433ff0ca
       else if (/^image\//i.test(type)) body.innerHTML = `<img src="${open.url}" alt="${esc(name)}">`;
       else if (/\.(xlsx|xls|xlsm|ods|csv)$/i.test(name)) void showExcel(body, href);
       else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Нажмите «Скачать», чтобы открыть файл в другом приложении.</p></div>`;

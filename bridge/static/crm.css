@@ -1340,10 +1340,7 @@ body > main { padding-bottom: 132px !important; }
 }
 .task-controls {
   padding: 2px 0 14px 30px;
-<<<<<<< HEAD
-=======
   max-width: 670px;
->>>>>>> 457de01e94b5756ebeccadd2c96ae370433ff0ca
 }
 .task-controls > label {
   display: block;
@@ -1598,8 +1595,6 @@ body:has(#detail-sheet[open]) {
     padding-right: 12px;
   }
 }
-<<<<<<< HEAD
-=======
 
 /* Шаг сделки выглядит как в телефонном чате: поля в рамках, кнопки во всю ширину. */
 .task-controls > label:not(.drop) {
@@ -1644,4 +1639,3 @@ body:has(#detail-sheet[open]) {
   width: 100%;
   min-height: 44px;
 }
->>>>>>> 457de01e94b5756ebeccadd2c96ae370433ff0ca

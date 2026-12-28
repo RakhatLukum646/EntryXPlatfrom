@@ -1,6 +1,7 @@
 """Local browser regression. Run from repository root, separate disposable data only."""
 
 import os, sys, tempfile, secrets, threading, time, logging
+from io import BytesIO
 from uuid import uuid4
 from types import SimpleNamespace
 
@@ -38,6 +39,7 @@ os.environ.update(
     TWENTY_API_KEY="test",
 )
 import app as a, uvicorn
+from openpyxl import Workbook
 from playwright.sync_api import sync_playwright
 
 logging.disable(logging.WARNING)
@@ -259,10 +261,21 @@ with sync_playwright() as w:
     p.locator("[data-kind=factory_bill]").wait_for()
     print("task step OK")
     p.locator("[data-field=factoryReadyDate]").fill("2031-01-10")
-    for k in ["factory_bill", "spec_final"]:
-        p.locator("[data-kind=" + k + "]").set_input_files(
-            dict(name=k + ".txt", mimeType="text/plain", buffer=k.encode())
-        )
+    invoice = Workbook()
+    invoice.active.title = "Счёт"
+    invoice.active.append(["Сумма", 150000])
+    invoice.create_sheet("Итог").append(["К оплате", 150000])
+    content = BytesIO()
+    invoice.save(content)
+    invoice.close()
+    p.locator("[data-kind=factory_bill]").set_input_files(dict(
+        name="factory_bill.xlsx",
+        mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        buffer=content.getvalue(),
+    ))
+    p.locator("[data-kind=spec_final]").set_input_files(
+        dict(name="spec_final.txt", mimeType="text/plain", buffer=b"spec_final")
+    )
     with p.expect_response("**/api/answer") as ans:
         p.locator("[data-action=answer]").first.click()
     print("upload result", ans.value.status, ans.value.text()[:210])
@@ -276,8 +289,12 @@ with sync_playwright() as w:
     assert documents.locator('[data-action="addDoc"]').count() == 1
     assert documents.locator('[data-xf="add"]').count() == 0
     assert documents.locator(".crm-document-group").count() >= 1
-    docs = documents.locator('.crm-document-row a[title="factory_bill.txt"]')
+    docs = documents.locator('.crm-document-row a[title="factory_bill.xlsx"]')
     docs.first.click()
+    viewer = p.locator("#detail-sheet .fv")
+    viewer.get_by_role("cell", name="Сумма").wait_for()
+    viewer.get_by_label("Лист Excel").select_option(label="Итог")
+    viewer.get_by_role("cell", name="К оплате").wait_for()
     p.locator('#detail-sheet .fv [data-fv="save"]:enabled').wait_for()
     p.locator('#detail-sheet .fv [data-fv="close"]').click()
     assert documents.is_visible()
