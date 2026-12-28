@@ -53,6 +53,19 @@ class SalesWorkspaceTests(unittest.TestCase):
     def row_input(self, **updates):
         return {'name':'Двери','kind':'apartment','quantity':10,'factory_price':8000,'currency':'KZT','rate':1,'markup':25,'sez':False,**updates}
 
+    def test_calculator_rounds_unit_price_before_quantity_and_shows_profit_after_vat(self):
+        row = self.row_input(kind='technical', quantity=170, factory_price=23500,
+                             currency='RUB', rate='5.45', markup=30, sez=True)
+        result = calculate([row])
+        self.assertEqual(result['rows'][0]['unit_price'], '193137.00')
+        self.assertEqual(result['contract'], '32833290.00')
+        self.assertEqual(result['cost'], '21772750.00')
+        self.assertEqual(result['profit'], '11060540.00')
+        self.assertEqual(result['profit_after_vat'], '7576900.00')
+        self.assertEqual(result['margin'], '33.69')
+        outside = calculate([{**row, 'sez': False}])
+        self.assertEqual(outside['profit_after_vat'], outside['profit'])
+
     def test_quick_calculator_uses_same_math_and_only_opens_owned_deals(self):
         own, other = str(uuid4()), str(uuid4())
         deals = self.flow.crm.data['opportunities']

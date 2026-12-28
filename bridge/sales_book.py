@@ -97,22 +97,27 @@ def calculate(rows, common=None):
         if row.get('duty_override') not in (None, ''):
             duty = number(row['duty_override'], 'Растаможка')
         tax = (cost + delivery + duty if currency in ('USD', 'CNY', 'EUR') else cost) * vat
-        unit = (cost + tax + delivery + duty + installation + other) * (1 + markup / 100)
+        unit = ((cost + tax + delivery + duty + installation + other) * (1 + markup / 100)).quantize(
+            D('1'), rounding=ROUND_HALF_UP)
+        if not unit:
+            raise ValueError('Цена за штуку после округления должна быть не меньше 1 ₸.')
         contract = unit * qty
         if row.get('sez') not in (True, False):
             raise ValueError('Укажите, относится ли объект к СЭЗ.')
         revenue = contract if row['sez'] else contract / (1 + vat)
         total_cost = (cost + delivery + duty + installation + other + commission) * qty
         profit = revenue - total_cost
+        profit_after_vat = profit - tax * qty if row['sez'] else profit
         margin = profit * 100 / revenue
         threshold = number(os.getenv('SALES_LOCK_MARGIN_PERCENT' if kind == 'lock' else 'SALES_DOOR_MARGIN_PERCENT', '20' if kind == 'lock' else '10'))
         out.append({'input': {**row, 'rate': str(rate)}, 'name': name, 'quantity': str(qty),
                     'delivery_unknown': delivery_mode == 'unknown', 'delivery_per_unit': money(delivery),
                     **{k: money(v) for k, v in {'factory_kzt': cost, 'duty': duty, 'vat': tax, 'unit_price': unit,
                                                'contract': contract, 'revenue': revenue, 'cost': total_cost,
-                                               'profit': profit, 'profit_unit': profit / qty, 'margin': margin}.items()},
+                                               'profit': profit, 'profit_after_vat': profit_after_vat,
+                                               'profit_unit': profit / qty, 'margin': margin}.items()},
                     'threshold': str(threshold), 'needs_approval': margin < threshold})
-    sums = {key: sum(D(r[key]) for r in out) for key in ('contract', 'revenue', 'cost', 'profit')}
+    sums = {key: sum(D(r[key]) for r in out) for key in ('contract', 'revenue', 'cost', 'profit', 'profit_after_vat')}
     return {'rows': out, 'delivery_warning': any(r['delivery_unknown'] or D(r['delivery_per_unit']) == 0 for r in out),
             **{k: money(v) for k, v in sums.items()},
             'margin': money(sums['profit'] * 100 / sums['revenue']),
@@ -626,9 +631,9 @@ class SalesBook:
             self.engine.create_tasks(deal, STAGES[deal['stage']], self.store.deal(deal['id'])[1], [step])
             self.add(deal['id'], 'quote_reminder', {'quote_revision': quote['id']})
 
-    def save_version(self, deal, rows, request_id, actor, files_dir, public_url, task_id, common=None):
+    def save_version(self, deal, rows, request_id, actor, files_dir, public_url, task_id, common=None, reason=''):
         if old := next((v for v in self.records(deal['id'], 'calculation') if v.get('request_id') == request_id), None):
-            if old.get('inputs') != rows or old.get('common') != common:
+            if old.get('inputs') != rows or old.get('common') != common or old.get('reason', '') != reason:
                 raise ValueError('Этот запрос уже сохранён с другими данными. Обновите страницу.')
             return old
         quote = self.selection(deal['id'])
@@ -640,16 +645,20 @@ class SalesBook:
         from openpyxl import Workbook
         workbook = Workbook(); sheet = workbook.active; sheet.title = 'Калькуляция'
         sheet.append(['Калькуляция сделки', deal.get('name'), 'Версия', count])
-        sheet.append(['Позиция', 'Количество', 'Цена', 'Сумма договора', 'Выручка', 'Себестоимость', 'Прибыль', 'Маржа %'])
+        sheet.append(['Позиция', 'Количество', 'Цена', 'Сумма договора', 'Выручка', 'Себестоимость',
+                      'Валовая прибыль', 'Прибыль после НДС', 'Маржа %'])
         for r in result['rows']:
-            sheet.append([r['name'], *[float(r[k]) for k in ('quantity', 'unit_price', 'contract', 'revenue', 'cost', 'profit', 'margin')]])
-        sheet.append(['Итого', '', '', *[float(result[k]) for k in ('contract', 'revenue', 'cost', 'profit', 'margin')]])
+            sheet.append([r['name'], *[float(r[k]) for k in ('quantity', 'unit_price', 'contract', 'revenue',
+                                                            'cost', 'profit', 'profit_after_vat', 'margin')]])
+        sheet.append(['Итого', '', '', *[float(result[k]) for k in ('contract', 'revenue', 'cost', 'profit',
+                                                                   'profit_after_vat', 'margin')]])
         if result['delivery_warning']:
             sheet.append(['Внимание', 'Доставка не учтена — маржа завышена'])
         output = io.BytesIO(); workbook.save(output)
         docs = self.engine.save_files(deal['id'], task_id, 'sales_calc', [(f'Калькуляция v{count}.xlsx', output.getvalue())], 'manager', files_dir, public_url)
         return self.add(deal['id'], 'calculation', {**result, 'number': count, 'inputs': rows, 'common': common, 'quote_id': quote['quote_id'],
-                        'quote_revision': quote['id'], 'request_id': request_id, 'document': docs[-1]['id']}, actor)
+                        'quote_revision': quote['id'], 'request_id': request_id, 'document': docs[-1]['id'],
+                        'reason': reason}, actor)
 
     def prepare(self, step, option, deal, values, files, task_id, checks, files_dir=None):
         """Validate against persisted records before file writes or task completion."""

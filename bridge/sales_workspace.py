@@ -59,6 +59,7 @@ class Calculation(BaseModel):
     rows: list[dict] = Field(min_length=1, max_length=100)
     common: dict[str, str | float] | None = None
     draft_revision: UUID | None = None
+    reason: str = Field(default='', max_length=300)
 
 
 class CalculationDraft(BaseModel):
@@ -451,7 +452,9 @@ def configure_workspace(app, crm, engine, lock):
                     raise ValueError('Слишком много данных в калькуляции.')
                 latest = book.version(deal['id'])
                 retry = next((v for v in book.records(deal['id'], 'calculation') if v.get('request_id') == str(value.request_id)), None)
-                if retry and (retry.get('inputs') != value.rows or retry.get('common') != value.common):
+                reason = value.reason.strip()
+                if retry and (retry.get('inputs') != value.rows or retry.get('common') != value.common or
+                              retry.get('reason', '') != reason):
                     raise ValueError('Этот запрос уже сохранён с другими данными.')
                 if retry and latest['id'] != retry['id']:
                     return retry  # An old network retry must not overwrite a later calculation in CRM.
@@ -465,7 +468,7 @@ def configure_workspace(app, crm, engine, lock):
                         raise HTTPException(409, f'Расчёт изменил {changed_by} · {changed_at}. Откройте актуальный черновик.')
                 directory, public = paths()
                 result = book.save_version(deal, value.rows, str(value.request_id), login, directory, public, task_id,
-                                           value.common)
+                                           value.common, reason)
                 approval = book.latest(deal['id'], 'margin_approval')
                 crm.update('opportunities', deal['id'], {'salesRevenue': result['revenue'], 'salesCost': result['cost'],
                     'salesMargin': result['margin'], 'salesNeedsMarginApproval': result['needs_approval'],

@@ -6,6 +6,33 @@
 .position-table td,.position-table th{padding:8px 6px;border-bottom:1px solid #ebebeb}
 .position-table td:first-child{overflow-wrap:anywhere}.position-table small{display:block;color:#4767b8}
 .remove-position{background:#a32925;color:#fff;border-color:#a32925}
+.calc-group{border:1px solid #e3e6eb;border-radius:14px;padding:12px;margin:12px 0}
+.calc-group legend{padding:0 5px;font-weight:650}
+.calc-summary{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.calc-summary p{margin:0}
+#calculator input,#calculator select{height:44px}
+.position-toggle{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;text-align:left;background:#edf3ff;border-color:#dce6fb;color:#244d9a}
+.position-toggle small{font-weight:400}
+.position-toggle[aria-expanded="true"] .position-arrow{transform:rotate(180deg)}
+.position-details{background:#f7f8fb;padding:10px}
+.position-details details{margin:10px 0}
+.position-details summary{cursor:pointer;font-weight:650;padding:8px 0}
+.position-details .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.calc-total-row{display:flex;justify-content:space-between;gap:12px;padding:4px 0}
+.calc-total-row strong{text-align:right}
+.calc-version{text-align:left}
+.calc-version small{display:block;color:#626c7b}
+.calc-current{color:#226949;font-weight:650}
+@media(max-width:600px){
+  .position-table{display:block;min-width:0}
+  .position-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .position-table tbody{display:block;width:100%}
+  .position-table tr[data-position]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:10px;border:1px solid #e3e6eb;border-radius:12px}
+  .position-table tr[data-position] td:first-child{grid-column:1/-1}
+  .position-table tr[data-position] td:not(:first-child)::before{content:attr(data-label);display:block;color:#626c7b;font-size:12px}
+  .position-table td{min-width:0;overflow-wrap:anywhere}
+  .position-table .position-detail-row,.position-table .position-detail-row td{display:block}
+}
 .quote-file-picker{position:relative;display:grid;align-content:center;min-height:44px;padding:0 12px;border:1px dashed #9ca3ae;border-radius:12px;background:#fff}
 .quote-file-picker input{position:absolute;inset:0;opacity:0;cursor:pointer}
 .quote-file-picker:focus-within{outline:2px solid #2457d6;outline-offset:2px}
@@ -23,10 +50,14 @@
 <div id="quote-manual" class="grid" hidden><label>Сумма по файлу (можно пропустить)<input id="quote-manual-total" type="number" min="0.01" step="0.01"></label>
 <label>Количество, шт.<input id="quote-manual-quantity" type="number" min="1" step="1"></label></div>
 <div class="actions"><button class="primary" type="submit">Сохранить предложение</button><div id="quote-override" hidden><button type="button" id="quote-other">Загрузить другой файл</button> <button type="submit" id="quote-continue">Продолжить без проверки</button></div><button type="button" id="reset-quote">Новое предложение</button></div></form></section>
-<section class="panel" id="calculator"><h2>Калькулятор сделки</h2><p class="muted" id="calculator-note"></p><p id="calc-draft-status" role="status" hidden></p><h3 id="history-title">История расчётов</h3><div class="versions" id="versions"></div><div id="positions"></div>
+<section class="panel" id="calculator"><h2>Позиции и расходы</h2><p class="muted" id="calculator-note"></p><p id="calc-draft-status" role="status" hidden></p>
 <div id="common-costs"></div>
-<div class="actions" id="calc-actions"><button id="from-quote" hidden>Обновить позиции по просчёту</button><button id="add-position">Добавить позицию</button><button id="restore-position" hidden>Вернуть позицию</button><button class="primary" id="save-version">Готово: собрать КП</button></div>
-<div id="totals" class="summary" hidden></div><div class="actions"><button id="copy-offer">Копировать текст для КП</button><a id="calc-file" hidden>Открыть калькуляцию</a></div><div id="draft-offer"><label>Дата для проекта КП<input type="date" id="draft-date"></label><a id="draft-file">Скачать проект КП (Word)</a></div><pre id="offer-text"></pre></section>
+<div id="positions"></div>
+<div class="actions" id="position-actions"><button id="from-quote" hidden>Обновить позиции по просчёту</button><button id="add-position">Добавить позицию</button><button id="restore-position" hidden>Вернуть удалённую</button></div>
+<div id="totals" class="summary" aria-live="polite" hidden></div>
+<div id="calc-actions"><label>Причина расчёта (необязательно)<input id="calc-reason" maxlength="300"></label><div class="actions"><button class="primary" id="save-version">Готово: собрать КП</button></div></div>
+<div class="actions"><a id="calc-file" hidden>Открыть калькуляцию</a></div><div id="draft-offer"><label>Дата для проекта КП<input type="date" id="draft-date"></label><a id="draft-file">Скачать проект КП (Word)</a></div>
+<section id="calculation-history" hidden><h3>История расчётов</h3><div class="versions" id="versions"></div></section></section>
 <section class="panel" id="new-offer" hidden><h2>Обновлённое КП в переговорах</h2><p class="muted">Проверьте КП из последнего сохранённого расчёта и отправьте заказчику.</p><form id="offer-form"><label>Дата КП<input id="offer-date" type="date" required></label><div class="actions"><a id="updated-offer-file" hidden>Открыть КП</a><button>КП передано заказчику</button></div></form></section>
 <section class="panel" id="confirmation" hidden><h2>Подтверждение заказчика</h2><pre id="confirmation-text"></pre></section>
 </main><script src="/form-validation.js"></script><script>
@@ -41,6 +72,7 @@ const query='?'+new URLSearchParams(estimate
 let state=null, positions=[], editQuote=null, viewed=null, requestId=null, busy=false;
 let quoteReview=null, quoteReviewPending=false;
 let draftRevision=null, draftTimer, draftWrite, pendingDraft, draftConflict=false, removedPosition=null;
+let commonCollapsed=false, estimateVersions=[];
 const commonDefaults={rate:1,markup:20,delivery_mode:'unit',delivery:0,installation:0,other:0,commission:0};
 let common={...commonDefaults};
 const node=(tag,text,cls)=>{const el=document.createElement(tag);el.textContent=text||'';if(cls)el.className=cls;return el;};
@@ -106,7 +138,7 @@ window.addEventListener('pagehide', () => {
   navigator.sendBeacon('/api/sales/workspace/calculation-draft' + query,
     new Blob([JSON.stringify({...pendingDraft,revision:draftRevision})], {type:'application/json'}));
 });
-async function action(fn){if(busy)return;busy=true;notice('Сохраняю…');document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();notice(estimate?'Расчёт готов.':'Сохранено.');}catch(e){notice(e.message,true);}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
+async function action(fn){if(busy)return;busy=true;notice('Сохраняю…');document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();notice('Сохранено.');}catch(e){notice(e.message,true);}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
 async function file(input){const f=input.files[0];if(!f)throw Error('Выберите файл.');if(f.size>25*1024*1024)throw Error('Файл больше 25 МБ.');const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('Не удалось прочитать файл.'));r.readAsDataURL(f);});return {name:f.name,data};}
 function defaultPosition(){return {name:'',kind:state?.deal?.door_kind||'apartment',quantity:estimate?Number(state?.deal?.quantity)||1:1,factory_price:'',currency:'KZT',rate:1,delivery_mode:'unit',delivery:0,installation:0,other:0,commission:0,markup:20,sez:false,duty_override:''};}
 function quotePositions(q) {
@@ -199,72 +231,120 @@ function control([key,label,type], value, change) {
   wrap.append(input);
   return wrap;
 }
+const moneyLabel = value => fmt(value) + ' ₸';
+const currencySigns = {KZT:'₸',RUB:'₽',EUR:'€',USD:'$',CNY:'¥'};
+const factoryPrice = row => Number(row.factory_price)>0 ? fmt(row.factory_price)+' '+(currencySigns[row.currency]||'') : '—';
+const ownNames = {rate:'Свой курс',markup:'Своя наценка',delivery:'Своя доставка',
+  installation:'Свой монтаж',other:'Свои прочие',commission:'Свои агентские'};
+const rateMissing = () => positions.some(row => row.currency !== 'KZT' &&
+  !(Number(row.manual?.includes('rate') ? row.rate : common.rate)>0));
 function renderCommon() {
   const host=$('common-costs');
-  host.replaceChildren(node('h3','Общие параметры расчёта'));
-  const grid=node('div','','grid');
-  for(const field of commonFields) grid.append(control(field,common[field[0]],(k,v)=>{
-    common[k]=v;
+  if(commonCollapsed){
+    const summary=node('div','','calc-group calc-summary');
+    const delivery=common.delivery_mode==='unknown'||!Number(common.delivery)
+      ? 'Доставка не указана' : 'Доставка '+moneyLabel(common.delivery)+' '+deliveryModes[common.delivery_mode].toLowerCase();
+    const edit=node('button','Изменить');
+    edit.onclick=()=>{commonCollapsed=false;renderCommon();host.querySelector('input')?.focus();};
+    summary.append(node('p',[
+      common.rate!==''?'Курс '+fmt(common.rate):'', 'Наценка '+fmt(common.markup)+'%', delivery,
+    ].filter(Boolean).join(' · ')),edit);
+    host.replaceChildren(summary);
+    return;
+  }
+  const group=node('fieldset','','calc-group'), grid=node('div','','grid');
+  const error=node('p','','warning');
+  error.setAttribute('role','alert');
+  for(const field of commonFields) grid.append(control(field,common[field[0]],(key,value)=>{
+    common[key]=value;
     viewed=null;
+    if(!rateMissing())error.textContent='';
   }));
-  host.append(grid);
-  $('positions').before(host);
+  const hide=node('button','Готово, скрыть');
+  hide.type='button';
+  hide.onclick=()=>{
+    if(rateMissing()){error.textContent='Укажите курс к тенге';grid.querySelector('input')?.focus();return;}
+    commonCollapsed=true;renderCommon();host.querySelector('button')?.focus();
+  };
+  group.append(node('legend','Общие параметры'),grid,error,hide);
+  host.replaceChildren(group);
 }
 function renderPositions() {
   renderCommon();
-  const host=$('positions');
-  host.replaceChildren();
-  const table=node('table','','position-table');
+  const host=$('positions'), table=node('table','','position-table');
+  const titles=['Позиция','Кол-во','Цена завода','Цена заказчику','Сумма'];
   const header=table.createTHead().insertRow();
-  for(const title of ['Позиция','Кол-во','Цена завода','Цена заказчику','Сумма']) header.append(node('th',title));
+  for(const title of titles) header.append(node('th',title));
   const body=table.createTBody();
   positions.forEach((row,index)=>{
     const line=body.insertRow();
     line.dataset.position=index;
-    const calculated=viewed?.rows[index];
-    const name=line.insertCell();
-    const toggle=node('button',row.name||'Позиция '+(index+1));
-    name.append(toggle);
-    const mark=node('small',row.manual?.length?' Изменено вручную':'');
-    name.append(mark);
-    const cells=[row.quantity,row.factory_price||'—',calculated?fmt(calculated.unit_price)+' ₸':'—',calculated?fmt(calculated.contract)+' ₸':'—'];
-    for(const value of cells) line.insertCell().textContent=value;
+    const current=viewed?.rows[index];
+    const toggle=node('button','','position-toggle');
+    const caption=node('span'), title=node('strong',row.name||'Позиция '+(index+1)), mark=node('small');
+    const arrow=node('span','⌄','position-arrow');
+    arrow.setAttribute('aria-hidden','true');
+    caption.append(title,mark);
+    toggle.append(caption,arrow);
+    line.insertCell().append(toggle);
+    const values=[row.quantity,factoryPrice(row),current?moneyLabel(current.unit_price):'—',current?moneyLabel(current.contract):'—'];
+    values.forEach((value,i)=>{
+      const cell=line.insertCell();cell.textContent=value;cell.dataset.label=titles[i+1];
+    });
     const details=body.insertRow();
-    details.hidden=!(estimate && positions.length===1);
+    details.className='position-detail-row';
+    details.hidden=positions.length!==1;
     const cell=details.insertCell();
+    cell.className='position-details';
     cell.colSpan=5;
-    toggle.onclick=()=>{details.hidden=!details.hidden;toggle.setAttribute('aria-expanded',String(!details.hidden));};
+    toggle.onclick=()=>{
+      details.hidden=!details.hidden;
+      toggle.setAttribute('aria-expanded',String(!details.hidden));
+    };
     toggle.setAttribute('aria-expanded',String(!details.hidden));
-    const grid=node('div','','grid');
-    const manual = new Set(row.manual||[]);
-    for(const field of [...positionFields,...commonFields]){
-      const key=field[0], shared=Object.hasOwn(commonDefaults,key);
-      grid.append(control(field, shared&&!manual.has(key)?common[key]:row[key],(k,v)=>{
-        if(shared){
-          if(k==='delivery'||k==='delivery_mode'){
-            for(const field of ['delivery','delivery_mode']) if(!manual.has(field)) row[field]=common[field];
-            manual.add('delivery');
-            manual.add('delivery_mode');
-          }
-          manual.add(k);
+    const grid=node('div','','grid'), advanced=node('details'), advancedGrid=node('div','','grid');
+    const manual=new Set(row.manual||[]);
+    const updateMark=()=>{
+      const labels=Object.entries(ownNames).filter(([key])=>manual.has(key) && row[key]!=='')
+        .map(([key,label])=>label+' '+fmt(row[key])+(key==='markup'?'%':key==='rate'?'':' ₸'));
+      mark.textContent=labels.length>2?'Своих значений: '+labels.length:labels.join(' · ');
+    };
+    function editPosition(key,value){
+      row[key]=value;
+      if(key in ownNames){
+        if(value==='')manual.delete(key);
+        else manual.add(key);
+        if(key==='delivery'){
+          if(value==='')manual.delete('delivery_mode');
+          else if(!manual.has('delivery_mode')){manual.add('delivery_mode');row.delivery_mode='unit';}
         }
-        row[k]=v;row.manual=[...manual];
-        if(k==='name')toggle.textContent=v||'Позиция '+(index+1);
-        if(k==='quantity')line.cells[1].textContent=v;
-        if(k==='factory_price')line.cells[2].textContent=v;
-        mark.textContent=manual.size?' Изменено вручную':'';
-        if(k==='delivery_mode'){
-          const input=grid.querySelector('[data-cost="delivery"] input');
-          if(input)input.disabled=v==='unknown';
-        }
-      }));
-      grid.lastElementChild.dataset.cost=key;
+        row.manual=[...manual];
+      }
+      if(key==='name')title.textContent=value||'Позиция '+(index+1);
+      if(key==='quantity')line.cells[1].textContent=value;
+      if(key==='factory_price'||key==='currency')line.cells[2].textContent=factoryPrice(row);
+      if(commonCollapsed && rateMissing()){
+        commonCollapsed=false;
+        renderCommon();
+      }
+      updateMark();
     }
-    cell.append(grid);
+    for(const field of positionFields){
+      const basic=['name','quantity','factory_price','currency'].includes(field[0]);
+      (basic?grid:advancedGrid).append(control(field,row[field[0]],editPosition));
+    }
+    for(const [key,label] of Object.entries(ownNames)){
+      if(key==='delivery' && manual.has('delivery_mode') && row.delivery_mode!=='unit'){
+        advancedGrid.append(control(['delivery_mode','Как учесть свою доставку',deliveryModes],row.delivery_mode,editPosition));
+      }
+      const field=control([key,label,'number'],manual.has(key)?row[key]:'',editPosition);
+      field.querySelector('input').placeholder='Как в общих';
+      advancedGrid.append(field);
+    }
+    advanced.append(node('summary','Ещё'),advancedGrid);
+    cell.append(grid,advanced);
+    updateMark();
     if(state.can_calculate){
-      const reset=node('button','Сбросить ручные параметры');
-      reset.hidden=!manual.size;
-      reset.onclick=()=>{row.manual=[];requestId=null;viewed=null;renderPositions();scheduleDraft();};
       const remove=node('button','Удалить позицию','remove-position');
       remove.onclick=()=>{
         removedPosition={row,index};
@@ -273,10 +353,10 @@ function renderPositions() {
         $('restore-position').hidden=false;
         renderPositions();scheduleDraft();
       };
-      cell.append(reset,remove);
+      cell.append(remove);
     }
   });
-  host.append(table);
+  host.replaceChildren(table);
 }
 
 function loadInputs(version) {
@@ -292,9 +372,45 @@ function loadInputs(version) {
     }
   }
 }
-function showResult(v){viewed=v;$('totals').hidden=false;$('totals').textContent='Сумма КП: '+fmt(v.contract)+' ₸\nВыручка: '+fmt(v.revenue)+' ₸\nСебестоимость: '+fmt(v.cost)+' ₸\nВаловая прибыль: '+fmt(v.profit)+' ₸\nМаржа: '+fmt(v.margin)+'%\n'+(v.needs_approval?'Требуется согласование Жени.':'Маржа соответствует порогам.')+(v.delivery_warning?'\nДоставка 0 ₸ — маржа завышена.':'');$('offer-text').textContent=v.rows.map(r=>r.name+' · '+r.quantity+' шт. × '+fmt(r.unit_price)+' ₸ = '+fmt(r.contract)+' ₸').join('\n')+'\nИтого: '+fmt(v.contract)+' ₸';$('calc-file').hidden=!v.document;if(v.document) $('calc-file').href='/files/'+encodeURIComponent(v.document);}
+function showResult(v){
+  viewed=v;
+  const totals=$('totals');
+  totals.hidden=false;
+  const net=v.profit_after_vat ?? Number(v.profit)-v.rows.reduce((sum,row)=>
+    sum+(row.input?.sez?Number(row.vat)*Number(row.quantity):0),0);
+  const measures=[
+    ['Сумма КП',moneyLabel(v.contract)],['Себестоимость',moneyLabel(v.cost)],
+    ['Валовая прибыль',moneyLabel(v.profit)],['Прибыль после НДС',moneyLabel(net)],['Маржа',fmt(v.margin)+'%'],
+  ];
+  totals.replaceChildren(...measures.map(([label,value])=>{
+    const row=node('div','','calc-total-row');
+    row.append(node('span',label),node('strong',value));
+    return row;
+  }));
+  if(v.delivery_warning)totals.append(node('p','Доставка не указана, реальная маржа будет ниже.','warning'));
+  if(v.needs_approval)totals.append(node('p','Маржа ниже порога. Требуется согласование Жени.','warning'));
+  $('calc-file').hidden=!v.document;
+  if(v.document)$('calc-file').href='/files/'+encodeURIComponent(v.document);
+}
+function renderHistory(){
+  const versions=[...state.versions,...estimateVersions];
+  $('calculation-history').hidden=!versions.length;
+  $('versions').replaceChildren(...versions.map((version,index)=>{
+    const button=node('button','','calc-version');
+    button.append(node('strong','Расчёт '+(index+1)),
+      node('small',new Date(version.at).toLocaleString('ru-RU')+' · '+moneyLabel(version.contract)));
+    if(version.reason)button.append(node('small',version.reason));
+    if(index===versions.length-1)button.append(node('span','Действует','calc-current'));
+    button.onclick=()=>{
+      loadInputs(version);showResult(version);renderPositions();
+      requestId=null;
+      $('calc-reason').value='';
+    };
+    return button;
+  }));
+}
 async function refreshTotals() {
-  if (estimate && (!positions.length || positions.some(row => !row.name.trim() || !(Number(row.factory_price)>0)))) {
+  if (!positions.length || rateMissing() || positions.some(row => !String(row.name||'').trim() || !(Number(row.factory_price)>0))) {
     $('totals').hidden=true;
     return;
   }
@@ -333,10 +449,9 @@ if(estimate){
   $('back').textContent=state.deal.id?'← К сделке':'← Сегодня';
   $('factory-offers').hidden=!state.quotes.length;
   $('draft-offer').hidden=true;
-  $('copy-offer').hidden=true;
-  $('save-version').textContent='Рассчитать';
+  $('save-version').textContent='Сохранить расчёт';
 }
-$('calculator').querySelector('h2').textContent=estimate?'Позиции и расходы':state.can_calculate?'Калькулятор сделки':'Расчёт сделки';$('calculator-note').textContent=(state.calculation_stale?'Калькуляция устарела: завод обновил цену. Обновите позиции по просчёту и сохраните новый расчёт. ':'')+state.calculator_note;$('quote-form').hidden=!state.can_quote;$('calc-actions').hidden=!state.can_calculate;$('new-offer').hidden=!state.can_offer;$('calculator').hidden=!state.can_calculate&&!state.versions.length;$('from-quote').hidden=!state.can_calculate||!(state.quotes.find(q=>q.quote_id===state.selection?.quote_id)?.positions||[]).length;
+$('calculator').querySelector('h2').textContent=estimate?'Позиции и расходы':state.can_calculate?'Калькулятор сделки':'Расчёт сделки';$('calculator-note').textContent=(state.calculation_stale?'Калькуляция устарела: завод обновил цену. Обновите позиции по просчёту и сохраните новый расчёт. ':'')+state.calculator_note;$('quote-form').hidden=!state.can_quote;$('position-actions').hidden=!state.can_calculate;$('calc-actions').hidden=!state.can_calculate;$('new-offer').hidden=!state.can_offer;$('calculator').hidden=!state.can_calculate&&!state.versions.length;$('from-quote').hidden=!state.can_calculate||!(state.quotes.find(q=>q.quote_id===state.selection?.quote_id)?.positions||[]).length;
 $('quotes').replaceChildren();for(const q of state.quotes){const selected=state.selection&&state.selection.quote_id===q.quote_id,box=node('div','','quote'+(selected?' selected':''));box.append(node('h3',q.factory+(selected?' · выбран':'')),node('p',({received:'Получен',waiting:'Ожидаем ответ',no_response:'Завод не ответил'})[q.status]+' · срок '+(q.lead_date ? new Date(q.lead_date+'T00:00:00').toLocaleDateString('ru-RU') : q.lead_days==null?'не указан':q.lead_days+' дней')+(q.price?' · '+fmt(q.price)+' '+(q.currency||'(валюта в файле)')+' (сумма из файла)':'')));
 if (q.terms) box.append(node('p', 'Условия оплаты: ' + q.terms));
 if (q.lead_kind === 'business') box.append(node('p', q.lead_days + ' рабочих ≈ ' + q.calendar_days + ' календарных дней'));
@@ -358,12 +473,16 @@ const buttons=node('div','','actions');if(state.can_calculate&&q.status==='recei
 if(!state.quotes.length)$('quotes').append(node('p','Предложений пока нет.','muted'));
 $('quote-progress').hidden=!state.quote_progress;
 if(state.quote_progress)$('quote-progress').textContent=['Принятые просчёты · '+state.quote_progress.accepted+' из 2',...state.quote_progress.pending].join(' · ');
-$('versions').replaceChildren();for(const v of state.versions){const b=node('button',new Date(v.at).toLocaleString('ru-RU')+' · '+fmt(v.contract)+' ₸');b.onclick=()=>{loadInputs(v);showResult(v);renderPositions();};$('versions').append(b);}
+renderHistory();
 renderPositions();$('confirmation').hidden=!state.confirmed;if(state.confirmed)$('confirmation-text').textContent='Заказчик согласовал сумму '+fmt(state.confirmed.total)+' ₸\nВерсия расчёта: '+state.confirmed.version+'\n'+new Date(state.confirmed.at).toLocaleString('ru-RU');}
 async function load(reset=true){
   state=await api();
   if(reset){
-    const last=state.versions.at(-1);
+    if(estimate){
+      try {estimateVersions=JSON.parse(localStorage.getItem(draftKey()+':history'))||[];}catch{}
+      if(!Array.isArray(estimateVersions))estimateVersions=[];
+    }
+    const last=estimateVersions.at(-1)||state.versions.at(-1);
     loadInputs(last);
     if(last)showResult(last);
     if(state.can_calculate){
@@ -503,23 +622,38 @@ $('from-quote').onclick=()=>{
   scheduleDraft();
   notice('Позиции обновлены. Проверьте сохранённые затраты и сохраните расчёт.');
 };
-const payload=()=>({request_id:requestId||=(uid()),base_version:baseVersion(),draft_revision:draftRevision,rows:positions,common});
+const payload=()=>({request_id:requestId||=(uid()),base_version:baseVersion(),draft_revision:draftRevision,
+  rows:positions,common,reason:$('calc-reason').value.trim()});
+$('calc-reason').oninput=()=>{requestId=null;};
 $('save-version').onclick=()=>action(async()=>{
-  if(estimate){
-    showResult(await api('/preview',payload()));
-    return;
-  }
   const fields=[...$('calculator').querySelectorAll('input:not(:disabled),select:not(:disabled)')];
   fields.forEach(field=>field.disabled=true);
   try {
+    if(estimate){
+      const input=payload();
+      const result=await api('/preview',input);
+      const version={...result,id:input.request_id,at:new Date().toISOString(),
+        inputs:structuredClone(input.rows),common:{...input.common},reason:input.reason};
+      const next=[...estimateVersions,version];
+      try {localStorage.setItem(draftKey()+':history',JSON.stringify(next));}
+      catch {throw Error('В браузере не удалось сохранить расчёт. Освободите место и повторите.');}
+      estimateVersions=next;
+      requestId=null;
+      pendingDraft=null;
+      rememberDraft();
+      $('calc-reason').value='';
+      showResult(version);
+      renderHistory();
+      return;
+    }
     await flushDraft();
     const v=await api('/calculations',payload());
     draftRevision=null;requestId=null;
+    $('calc-reason').value='';
     showResult(v);await load(false);
     $('draft-file').focus();
   } finally { fields.forEach(field=>field.disabled=false); }
 });
-$('copy-offer').onclick=async()=>{if(!viewed){notice('Сначала рассчитайте или откройте версию.',true);return;}try{await navigator.clipboard.writeText($('offer-text').textContent);notice('Текст для КП скопирован.');}catch(e){notice('Выделите и скопируйте текст под кнопкой.');}};
 $('offer-form').onsubmit=e=>{
   e.preventDefault();
   action(async()=>{
