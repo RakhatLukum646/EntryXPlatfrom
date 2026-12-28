@@ -36,6 +36,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 from role_navigation import ROLE_COOKIE, RoleNavigation, is_service, SERVICE_LEAD
 from auth import COOKIE, INTERNAL, PUBLIC, SESSION_DAYS, Auth  # noqa: E402
 from engine import (  # noqa: E402
+    BUSINESS_TZ,
     DOC_TYPES, PROCESS, STAGES, STEP_CATALOG, Agents, Engine, Pending, Store, chain_next, options_of, slim_deal, spawned,
     checks_of, fill, payment_rest, step_of, upload_kinds,
 )
@@ -587,12 +588,19 @@ def deal_facts(deal: dict) -> list[str]:
     return out
 
 
+def today_line(now: datetime) -> str:
+    """Без этой строки модель не знает дату и называет «сегодня» ближайший срок."""
+    day = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")[now.weekday()]
+    return f"Сегодня: {day}, {now:%d.%m.%Y}. Сроки считай от этой даты."
+
+
 @app.get("/context", response_class=PlainTextResponse)
 def context(agent: str = "") -> str:
     """Живые данные для агента Dify: сделки и открытые задачи ролей агента. Без lock: Dify зовёт это, пока мост ждёт Dify."""
     roles = PROCESS["agents"].get(agent, {}).get("roles", [])
     # Первая строка-метка: флоу Dify по ней отправит следующее сообщение в мост как причину ответа.
     lines = [PENDING_MARK] if engine.store.pending(agent) else []
+    lines.append(today_line(datetime.now(BUSINESS_TZ)))
     lines.append("Сделки:")
     deals = [d for d in crm.list("opportunities") if can_see_deal(engine,d['id'])]
     for deal in deals:
@@ -816,7 +824,15 @@ async def crm_agent_query(request: Request):
             "summary", "projects", "news", "journal", "order", "hot", "overview",
             "manager_orders", "managers", "factory_orders", "factories", "stage_orders",
             "deferred", "cancelled", "money", "analytics", "people_load", "upcoming", "closed"}
-    return await rule_answer(agent, request.state.user, query, scope, only=info) or {"blocks": []}
+    login = request.state.user
+    if widget := await rule_answer(agent, login, query, scope, only=info):
+        return widget
+    # Правила не подошли — отвечает та же модель, что и в телефоне. Команды моста сюда не пропускаем.
+    if not query or query.startswith(COMMANDS) or not webchat.available(agent):
+        return {"blocks": []}
+    access = auth.context_token(login, agent) if request.state.agents is not None and auth.users[login].get('account_id') else ''
+    answer = await run_in_threadpool(webchat.answer_text, webchat.stream(agent, query, "", scope, access=access))
+    return {"blocks": [{"t": "text", "text": answer}] if answer else []}
 
 
 @app.post("/api/chat")

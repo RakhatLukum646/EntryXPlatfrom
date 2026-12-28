@@ -50,6 +50,15 @@ window.StepExtras = (() => {
         <button type="button" class="crm-document-menu" data-xf="menu" data-fid="${esc(f.id)}" aria-label="Меню файла ${esc(f.name)}">⋯</button></div>`)).join('');
     return rows ? `<section class="crm-document-group"><h3>Дополнительные файлы</h3>${rows}</section>` : '';
   }
+  function documentRows(data) {
+    const shortDay = new Intl.DateTimeFormat('ru-RU', {day:'2-digit', month:'2-digit', timeZone:'Asia/Almaty'});
+    const rows = Object.entries(data).flatMap(([tid, task]) => task.files.map(f =>
+      `<div class="crm-document-row" data-xid="${esc(tid)}">
+        <a href="${link(f)}" target="_blank" rel="noopener" title="${esc(f.note || task.title)}">${esc(f.name)}</a>
+        <small>${esc(f.author)} · ${esc(shortDay.format(new Date(f.at)))}</small>
+        <button type="button" class="crm-document-menu" data-xf="menu" data-fid="${esc(f.id)}" aria-label="Меню файла ${esc(f.name)}">⋯</button></div>`)).join('');
+    return rows ? `<section class="crm-document-group"><h3>Дополнительные файлы</h3>${rows}</section>` : '';
+  }
   function paint(deal,data){
     document.querySelectorAll('[data-xdeal]').forEach(el=>{
       if(el.dataset.xdeal!==deal)return;

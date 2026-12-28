@@ -95,10 +95,10 @@ def person(role: str, case: str = "person") -> str:
 
 
 # Дательный и винительный — для «Передал Жене», «Спросил Юлию».
-DATIVE = {"manager": "Данилу", "yulia": "Юлии", "zhenya": "Жене", "madina": "Мадине", "anara": "Анаре",
+DATIVE = {"manager": "менеджеру", "yulia": "Юлии", "zhenya": "Жене", "madina": "Мадине", "anara": "Анаре",
           "sveta": "Светлане", "ruslan": "Руслану", "erkanat": "Ерканату", "alex": "Александру", "sultan": "Султану",
           "lawyer": "юристу", "igor": "Игорю", "samal": "Самал", "buh": "бухгалтерии"}
-ACCUSATIVE = {"manager": "Данила", "yulia": "Юлию", "zhenya": "Женю", "madina": "Мадину", "anara": "Анару",
+ACCUSATIVE = {"manager": "менеджера", "yulia": "Юлию", "zhenya": "Женю", "madina": "Мадину", "anara": "Анару",
               "sveta": "Светлану", "ruslan": "Руслана", "erkanat": "Ерканата", "alex": "Александра", "sultan": "Султана",
               "lawyer": "юриста", "igor": "Игоря", "samal": "Самал", "buh": "бухгалтерию"}
 

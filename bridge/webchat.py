@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import hashlib
@@ -177,3 +178,32 @@ def history(agent: str, conversation_id: str = "", scope: str = "") -> dict:
             for m in r.json().get("data") or []
         ]
         return out
+
+
+def answer_text(stream: Iterator[str]) -> str:
+    """Поток модели одной строкой: окно агента в CRM не показывает ответ по частям."""
+    answer = ""
+    for line in stream:
+        try:
+            event = json.loads(line.removeprefix("data:").strip())
+        except ValueError:
+            continue
+        kind = event.get("event")
+        if kind in {"message", "agent_message"}:
+            answer += event.get("answer") or ""
+        elif kind == "message_replace":
+            answer = event.get("answer") or ""
+        elif kind == "error":
+            logging.getLogger("bridge").warning("crm agent model: %s", event.get("message"))
+            return "Модель сейчас не ответила. Повторите вопрос чуть позже."
+    return plain_text(re.sub(r"<think>.*?(</think>|$)", "", answer, flags=re.S))
+
+
+def plain_text(answer: str) -> str:
+    """Разметка телефонного чата (кнопки, ссылки, жирный) в окне CRM не рисуется — убираем её."""
+    answer = re.sub(r"""<button\b(?:"[^"]*"|'[^']*'|[^>"'])*>.*?</button>""", "", answer, flags=re.S)
+    answer = re.sub(r"(?m)^[ \t]*\[[^\]\n]*\]\([^)\n]*\)[ \t]*$", "", answer)
+    answer = re.sub(r"\[([^\]\n]*)\]\([^)\n]*\)", r"\1", answer)
+    answer = re.sub(r"\*\*(.+?)\*\*", r"\1", answer)
+    answer = re.sub(r"(?m)^#{1,6}[ \t]+", "", answer)
+    return re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", re.sub(r"(?m)[ \t]+$", "", answer)).strip()

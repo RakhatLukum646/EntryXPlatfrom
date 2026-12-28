@@ -1190,7 +1190,7 @@ class TargetFlowTests(unittest.TestCase):
         again = step_of(self.find("2.1/2"))
         self.assertEqual(again["title"], "Исправить договор на монтаж")
         self.assertIn("замечания (Мадина): «Предоплата должна быть 50%»", again["ask"])
-        self.assertIn("вернул договор Данилу", res["reply"])
+        self.assertIn("вернул договор менеджеру", res["reply"])
         for screen, label, kw in (("2.1/2", "Загрузить", {"files": [("m2.pdf", b"m2")]}),
                                   ("2.1/3", "Согласовать", {}), ("2.1/4", "Согласовать", {}),
                                   ("2.1/5", "Согласовать", {})):
