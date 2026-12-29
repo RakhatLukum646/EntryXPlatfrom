@@ -2,11 +2,15 @@
 const el=(tag,text)=>{let x=document.createElement(tag);x.textContent=text??'';return x};
 const style=el('style','.p7{font:14px/1.45 system-ui;color:#232634;background:white;padding:14px;border:1px solid #dedfe5;border-radius:16px;display:block;margin:14px 0;overflow-wrap:anywhere}.p7>div{border-top:1px solid #eee;padding:9px 0}.p7 b{display:block}.p7 details{font-size:13px;margin:6px 0}.p7 summary{cursor:pointer}.p7 button{background:#eef2ff;color:#274ab7;font:inherit;border-radius:9px;padding:7px 11px;border:0;margin-top:7px;cursor:pointer}.p7 small{display:block;color:#696e80}.p7 .advisory{color:#875700;font-weight:600}');
 document.head.append(style);
-window.p7Block=(id,agent,step)=>{let x=el('section','Проверка ИИ…');x.className='p7';Object.assign(x.dataset,{id,agent,step});return x.outerHTML};
+window.p7Block=(id,agent,step,hasSaved=false)=>{let x=el('section','Проверка ИИ…');x.className='p7';x.hidden=true;Object.assign(x.dataset,{id,agent,step,saved:String(hasSaved)});return x.outerHTML};
+style.textContent += '.p7[hidden]{display:none}';
 const cache=new Map(), refs=new WeakMap();let seq=0;
+const stepLabel=step=>({'П7/1':'Договор на согласование','П7/2':'Финансовое согласование','П7/3':'Операционное согласование',
+ 'П7/4':'Проверка реквизитов','П7/5':'Юридическое согласование','П7/6':'Передача в закуп'})[step]||'Согласование договора';
 function render(x,d){
  const n=Number(d.step.slice(-1)),f=d.facts;
- x.replaceChildren(el('b','Проверка ИИ · '+d.step));
+ x.replaceChildren(el('b','Проверка ИИ'));
+ const remaining=el('details'); remaining.append(el('summary','Остальные пункты проверки'));
  if(n===2||n===4||n===5)x.append(el('p',f.finance),el('small','НДС '+(f.vat||'не найден')));
  for(let r of d.rows){
   if(({2:[4,7],3:[1,2,3],4:[9],6:[6,7,8,11]})[n]&&!({2:[4,7],3:[1,2,3],4:[9],6:[6,7,8,11]})[n].includes(r.n)&&!r.accepted&&r.state!=='red')continue;
@@ -19,8 +23,9 @@ function render(x,d){
    const b=el('button',r.n===10?'Номер новый, так и задумано':'Принимаю риск');b.type='button';
    b.onclick=()=>{let reason=r.n===10?'Номер новый, так и задумано':prompt('Причина принятия риска (от 10 символов)');if(!reason)return;if(reason.trim().length<10)return alert('Укажите причину от 10 символов');review(x,{n:r.n,reason,fingerprint:d.fingerprint})};line.append(b)
   }
-  x.append(line)
+  (r.state==='red' ? x : remaining).append(line)
  }
+ if(remaining.childElementCount>1)x.append(remaining);
  const evidence=el('details');evidence.append(el('summary','Извлечённые данные и цитаты'));
  for(const v of new Set(Object.values(f.evidence||{})))evidence.append(el('p',v));
  for(const p of f.positions||[])evidence.append(el('p',p.quote));
@@ -34,8 +39,8 @@ function render(x,d){
  }
  if(Object.keys(d.retained||{}).length)x.append(el('p','Договор изменён после вашего согласования. Сохранены согласования: '+Object.keys(d.retained).join(', ')));
  if(d.history.length||d.versions.length){let det=el('details');det.append(el('summary','История согласований и проверок'));
- for(let a of d.history)det.append(el('p',[a.step,a.actor,new Date(a.at).toLocaleString('ru'),a.label].join(' · ')));
- for(let a of d.versions)det.append(el('small',a.step+' · '+new Date(a.at).toLocaleString('ru')+' · '+(a.issues.join(', ')||'Без блокировок')));x.append(det)}
+ for(let a of d.history)det.append(el('p',[stepLabel(a.step),a.actor,new Date(a.at).toLocaleString('ru'),a.label].join(' · ')));
+ for(let a of d.versions)det.append(el('small',stepLabel(a.step)+' · '+new Date(a.at).toLocaleString('ru')+' · '+(a.issues.join(', ')||'Без блокировок')));x.append(det)}
  if(d.blocked.length){
   const note=el('p','Проверка носит рекомендательный характер. Проверьте отмеченные пункты.');
   for(const reason of d.blocked){
@@ -60,6 +65,8 @@ async function review(x,decision,refer,annex){
  const chat=typeof S!=='undefined'&&S.slots;
  let files=chat?Object.entries(S.slots[id]||{}):Array.from(box.querySelectorAll('input[data-kind]'),i=>[i.dataset.kind,i.files[0]]);
  files=files.filter(([k,f])=>f&&['sales_contract_draft','sales_spec_draft','sales_our_signed','contract','spec'].includes(k));
+ x.hidden=(step==='П7/1'||step==='П7/5'||step==='П7/6')&&!files.length&&!decision&&!annex&&x.dataset.saved!=='true';
+ if(x.hidden)return;
  let token=JSON.stringify([id,fields,...files.map(([k,f])=>[k,refs.get(f)||refs.set(f,++seq).get(f)])]);
  const draw=d=>{
   render(x,d);

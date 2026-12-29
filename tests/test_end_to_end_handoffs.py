@@ -131,7 +131,7 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
                     str(uuid4()),'fixture',reviewer.files_dir,'http://test',row[0])
             payloads = {
                 "contract": "Договор поставки №1\nПредмет договора: поставка дверей. Стоимость договора 125 000 тенге.\nТОО «ENTRYX» и заказчик.",
-                "spec": "Спецификация №1\n" + TABLE,
+                "spec": "Спецификация №1\n" + TABLE.replace("| 100 | 1000 |", "| 12500 | 125000 |"),
                 "spec_final": "Спецификация №1\n" + TABLE,
                 "driver_poa": POA, "customer_poa": POA,
                 "factory_scans": PACKET,
@@ -149,7 +149,7 @@ def run_scenario(customer_advance=False, factory_advance=False, trucks=None):
             if screen == "П7/5":
                 values['salesContractRegistry'] = '1'
             if screen == "П7/6":
-                values.update(salesChiefIsContact="Нет", siteChiefName="Иван", siteChiefPhone="+77000000000")
+                values.update(siteChiefName="Иван", siteChiefPhone="+77000000000")
             if step.get("positions") == "fact":  # «по факту» = сколько в накладной
                 values = {**values, **{f"fact:{i}": r["qty"] for i, r in enumerate(reviewer.positions(row[1]))}}
             if step.get("document_review"):

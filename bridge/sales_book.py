@@ -14,7 +14,7 @@ D = Decimal
 def quote_facts(read):
     """Only explicit factory terms and complete priced rows are safe to prefill."""
     text = read.get('text') or ''
-    lead = re.search(r'(?:срок\s+(?:изготовления|производства)|изготовление)[^\d\n]{0,35}(\d{1,3})\s*(?:календарных\s+|рабочих\s+)?дн', text, re.I)
+    lead = re.search(r'(?:срок\s+(?:изготовления|производства)|изготовление)[^\d\n]{0,35}(\d{1,3})\s*(?:(календарн\w*|рабоч\w*)\s+)?(?:дн|день)', text, re.I)
     terms = re.search(r'(?:условия\s+оплаты|порядок\s+оплаты|оплата)\s*[:—-]\s*([^\n|]{4,200})', text, re.I)
     items = (read.get('summary') or {}).get('items') or []
     positions = []
@@ -27,6 +27,7 @@ def quote_facts(read):
             break
         positions.append({'name': item['name'], 'quantity': int(qty), 'factory_price': str(price)})
     return {'file_lead_days': int(lead.group(1)) if lead else None,
+            'file_lead_kind': 'business' if lead and (lead.group(2) or '').lower().startswith('рабоч') else 'calendar',
             'file_terms': terms.group(1).strip(' .;') if terms else '', 'positions': positions}
 
 
@@ -203,25 +204,29 @@ class SalesBook:
             amount = contract_values(text).get('customerContractSum') or amount
         if total is not None and (amount is None or abs(D(str(amount)) - D(str(total))) > D('.02')):
             actual = kzt(amount) if amount is not None else 'сумма не распознана'
-            raise ValueError(f'В файле «{name}»: {actual}; в калькуляторе: {kzt(total)}. Исправьте расхождение.')
+            difference = f' Разница {kzt(abs(D(str(amount)) - D(str(total))))}.' if amount is not None else ''
+            raise ValueError(f'В файле «{name}»: {actual}. В расчёте: {kzt(total)}.{difference}')
         if kind in ('contract', 'spec', 'sales_our_signed'):
+            from core_context import SignatureReview, signature_reviewed
+            if signature_reviewed.get():
+                return read, amount
             checker = getattr(self.engine, 'sales_checker', None)
             if not checker or not checker.seal_client:
-                raise ValueError('Проверка подписей не подключена. Нужна настройка сценария doc-seal перед приёмом подписанных документов.')
+                raise SignatureReview('Проверка подписей не подключена.')
             from doc_check import sha
             state = checker.start_seal(name, data, True)
             state = checker.seal(sha(data))
             if state.get('status') != 'done':
-                raise ValueError('Проверяются подписи. Подождите и повторите отправку, выбрав те же файлы.')
+                raise SignatureReview('Не удалось автоматически подтвердить подписи.')
             raw = self.store.db.execute('SELECT result FROM doc_seal WHERE sha=?', (sha(data),)).fetchone()
             sig = json.loads(raw[0]) if raw and raw[0] else {}
             # Checker exposes `ok` for both signatures. A sole company signature is checked separately below.
             if kind == 'sales_our_signed':
                 if not (sig.get('supplier_signature') == 'yes' or state.get('ok')):
-                    raise ValueError('Не подтверждена подпись нашей стороны в договоре.')
+                    raise SignatureReview('Не подтверждена подпись нашей стороны в договоре.')
             elif not all(sig.get(k) == 'yes' for k in ('customer_signature', 'supplier_signature')):
                 missing = ', '.join(label for k,label in [('supplier_signature','поставщика'),('customer_signature','заказчика')] if sig.get(k)!='yes')
-                raise ValueError(f'В файле «{name}» не подтверждены подписи: {missing}. Загрузите подписанный документ.')
+                raise SignatureReview(f'В файле «{name}» не подтверждены подписи: {missing}.')
         return read, amount
 
     def verify_factory_spec(self, deal, read, amount):
@@ -386,6 +391,8 @@ class SalesBook:
         document.add_heading('Коммерческое предложение', 0)
         document.add_paragraph(str(deal.get('name') or deal['id']))
         document.add_paragraph('Дата: ' + issued.strftime('%d.%m.%Y'))
+        for label, value in self.offer_terms(deal):
+            document.add_paragraph(f'{label}: {value}')
         table = document.add_table(rows=1, cols=4)
         for cell, text in zip(table.rows[0].cells, ('Наименование', 'Количество', 'Цена за штуку, ₸', 'Сумма, ₸')):
             cell.text = text
@@ -396,13 +403,26 @@ class SalesBook:
         supplier = re.compile(r'(?<!\w)(?:' + names + r')(?!\w)', re.I) if names else None
         for row in version['rows']:
             name = supplier.sub('', row['name']).strip(' «»()\t-–—,') if supplier else row['name']
-            for cell, text in zip(table.add_row().cells, (name or 'Двери', row['quantity'], row['unit_price'], row['contract'])):
-                cell.text = text
+            for cell, text in zip(table.add_row().cells, (name or 'Двери', row['quantity'], kzt(row['unit_price']), kzt(row['contract']))):
+                cell.text = str(text)
         document.add_paragraph('Итого: ' + kzt(version['contract']))
-        document.add_paragraph('Срок действия: до ' + add_bank_days(issued, 10).isoformat())
+        document.add_paragraph('Срок действия: до ' + add_bank_days(issued, 10).strftime('%d.%m.%Y'))
         stream = io.BytesIO()
         document.save(stream)
         return 'КП от ' + issued.strftime('%d.%m.%Y') + '.docx', stream.getvalue()
+
+    def offer_terms(self, deal):
+        delivery = deal.get('readyDate')
+        if delivery and re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(delivery)):
+            delivery = datetime.fromisoformat(delivery).strftime('%d.%m.%Y')
+        terms = [
+            ('Заказчик', deal.get('customerCompany')),
+            ('Поставщик', deal.get('ourCompanyName') or deal.get('ourCompany')),
+            ('НДС', os.getenv('SALES_VAT_PERCENT', '16') + '%'),
+            ('Срок поставки', delivery),
+            ('Условия оплаты', f'В течение {deal["paymentDays"]} дн. после поставки' if deal.get('paymentDays') else None),
+        ]
+        return [(label, value) for label, value in terms if value]
 
     def info(self, deal_id, role):
         version, quote = self.version(deal_id), self.selection(deal_id)
@@ -578,7 +598,7 @@ class SalesBook:
                 continue
             self.crm.update('tasks', task_id, {'status': 'DONE'})
             self.store.mark_done(task_id)
-            self.store.log(deal_id, 'info', f"Пересчёт после новой цены завода завершён. Сохранена калькуляция v{version['number']}.")
+            self.store.log(deal_id, 'info', f"Пересчёт после новой цены завода завершён. Сохранён расчёт {version['number']}.")
 
     def poll(self, deal):
         from engine import STAGES, BUSINESS_TZ
@@ -655,7 +675,7 @@ class SalesBook:
         if result['delivery_warning']:
             sheet.append(['Внимание', 'Доставка не учтена — маржа завышена'])
         output = io.BytesIO(); workbook.save(output)
-        docs = self.engine.save_files(deal['id'], task_id, 'sales_calc', [(f'Калькуляция v{count}.xlsx', output.getvalue())], 'manager', files_dir, public_url)
+        docs = self.engine.save_files(deal['id'], task_id, 'sales_calc', [(f'Расчёт {count}.xlsx', output.getvalue())], 'manager', files_dir, public_url)
         return self.add(deal['id'], 'calculation', {**result, 'number': count, 'inputs': rows, 'common': common, 'quote_id': quote['quote_id'],
                         'quote_revision': quote['id'], 'request_id': request_id, 'document': docs[-1]['id'],
                         'reason': reason}, actor)
@@ -688,12 +708,9 @@ class SalesBook:
             if any(not values.get(k) for k in ('salesBudget', 'salesDoorsChoice', 'salesReplacements')):
                 raise ValueError('Для своего ТЗ укажите бюджет, подобранные двери и замены (или «без замен»).')
             number(values['salesBudget'], 'Бюджет', D('.01'))
-        if key == 'П7/6' and values.get('salesChiefIsContact'):
-            values['siteChiefName'] = deal.get('salesContactName') or ''
-            values['siteChiefPhone'] = deal.get('salesContactPhone') or ''
         if key == 'П7/6':
             if not values.get('siteChiefName') or not values.get('siteChiefPhone'):
-                raise ValueError('Укажите начальника участка или выберите контакт заказчика.')
+                raise ValueError('Укажите имя и телефон начальника участка.')
             if values.get('salesSignMethod') == 'Внешняя ЭДО':
                 values['salesOriginals'] = 'Подписано через ЭДО'
             elif not values.get('salesOriginals') or values['salesOriginals'] == 'Подписано через ЭДО':
@@ -735,6 +752,8 @@ class SalesBook:
         for kind in kinds:
             if not any(f[2] == kind for f in verify_files if len(f) > 2):
                 saved = [d for d in self.store.docs(deal_id, kind) if d['task_id'] == task_id]
+                if not saved and (prior := self.store.contract_draft(deal_id, key, kind)):
+                    saved = [prior]
                 if not saved:
                     from engine import DOC_TYPES
                     raise ValueError('Загрузите документ: ' + DOC_TYPES.get(kind, kind) + '.')
@@ -744,7 +763,7 @@ class SalesBook:
                         raise ValueError('Не удалось прочитать ранее загруженный файл. Выберите его заново.')
                     verify_files.append((doc['name'], path.read_bytes(), kind))
         reviewed_amounts = {}
-        from core_context import Advisory, advisory_ok, identity
+        from core_context import Advisory, SignatureReview, advisory_ok, identity, signature_reviewed
 
         def issue(message):
             if not advisory_ok.get():
@@ -755,12 +774,16 @@ class SalesBook:
         for name, data, kind in verify_files:
             if kind.startswith('sales_') and kind not in ('sales_render', 'sales_design') or key == 'П7/6' and kind in ('contract', 'spec'):
                 expected = None
-                if kind in ('sales_offer', 'sales_contract_draft', 'sales_our_signed', 'contract') and key not in ('П7/1', 'П5/1'):
+                if kind in ('sales_offer', 'sales_contract_draft', 'sales_our_signed', 'contract') and key not in ('П7/1', 'П7/6', 'П5/1'):
                     version = self.version(deal_id)
                     expected = version['contract'] if version else None
                 try:
                     read, amount = self.verify(kind, name, data, deal, expected)
+                except SignatureReview:
+                    raise
                 except ValueError as exc:
+                    if key in ('П7/5', 'П7/6') and kind in ('contract', 'spec', 'sales_our_signed') and not signature_reviewed.get():
+                        raise SignatureReview(str(exc)) from exc
                     issue(str(exc))
                     if kind in ('contract', 'spec', 'sales_our_signed'):
                         signature_ok = False
@@ -780,22 +803,22 @@ class SalesBook:
                         issue(f"Не нашёл итог КП в файле. Последний расчёт: {kzt(version['contract'])}.")
                     if amount is not None and abs(D(str(amount)) - D(str(version['contract']))) > D('.02'):
                         issue(f"В КП вижу {kzt(amount)}, в последнем расчёте {kzt(version['contract'])}.")
-                if key == 'П7/1' and kind in ('sales_contract_draft', 'sales_spec_draft'):
+                if key in ('П7/1', 'П7/6') and kind in ('sales_contract_draft', 'sales_spec_draft', 'contract', 'spec'):
                     if amount is None:
                         issue(f'Не удалось определить итоговую сумму файла «{name}».')
                     else:
                         reviewed_amounts[kind] = D(str(amount)).quantize(D('.01'), rounding=ROUND_HALF_UP)
-        if key == 'П7/1' and option.get('save'):
-            contract = reviewed_amounts.get('sales_contract_draft')
-            spec = reviewed_amounts.get('sales_spec_draft')
+        if key in ('П7/1', 'П7/6') and option.get('save'):
+            contract = reviewed_amounts.get('sales_contract_draft' if key == 'П7/1' else 'contract')
+            spec = reviewed_amounts.get('sales_spec_draft' if key == 'П7/1' else 'spec')
             offer = self.latest(deal_id, 'offer')
             if not offer or offer.get('total') is None:
                 raise ValueError('Нет последнего КП с подтверждённой суммой. Сначала отправьте КП заказчику.')
             offer_total = D(str(offer['total'])).quantize(D('.01'), rounding=ROUND_HALF_UP)
             if spec is not None and contract is not None and spec != contract:
-                issue(f'Спецификация {kzt(spec)} ≠ договор {kzt(contract)}.')
+                issue(f'Спецификация {kzt(spec)} ≠ договор {kzt(contract)}. Разница {kzt(abs(spec - contract))}.')
             if contract is not None and contract != offer_total:
-                issue(f'Договор {kzt(contract)} ≠ последнее КП {kzt(offer_total)}.')
+                issue(f'Договор {kzt(contract)} ≠ последнее КП {kzt(offer_total)}. Разница {kzt(abs(contract - offer_total))}.')
         if key in ('П7/1', 'П7/6'):
             from doc_check import contract_facts, PERCENT, advance_terms
             from delivery_docs import contract_values
@@ -895,7 +918,7 @@ class SalesBook:
                                            'total': self.version(deal_id)['contract'], 'margin': deal.get('salesMargin')})
         if key == 'П7/6' and not option.get('stage'):
             info=(self.latest(deal_id,'p7_checked') or {}).get('facts',{})
-            self.add(deal_id, 'contract_register', {**info,'advanceDue':deal.get('customerAdvanceDue'),'signedAt':datetime.now(timezone.utc).isoformat(),'customer':deal.get('customerCompany') or info.get('buyer'),'manager':deal.get('salesManager') or (self.latest(deal_id,'p7_checked') or {}).get('actor'),'amount':(self.version(deal_id) or {}).get('contract'),'method':deal.get('salesSignMethod'),'number': deal.get('salesContractRegistry'), 'deal_name': deal.get('name'),
+            self.add(deal_id, 'contract_register', {**info,'advanceDue':deal.get('customerAdvanceDue'),'signedAt':datetime.now(timezone.utc).isoformat(),'customer':deal.get('customerCompany') or info.get('buyer'),'manager':self.engine.person(deal,'manager'),'amount':(self.version(deal_id) or {}).get('contract'),'method':deal.get('salesSignMethod'),'number': deal.get('salesContractRegistry'), 'deal_name': deal.get('name'),
                       'state': 'signed' if key == 'П7/6' else 'approved', 'originals': deal.get('salesOriginals'),
                       'documents': [d['id'] for d in saved], 'version': (self.version(deal_id) or {}).get('id')})
         if key == 'П7/6' and deal.get('needCustomerAdvance') and deal.get('customerAdvanceSum') and files_dir:

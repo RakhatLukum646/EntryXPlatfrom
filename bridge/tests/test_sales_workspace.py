@@ -163,6 +163,19 @@ class SalesWorkspaceTests(unittest.TestCase):
         different = self.quote('Лидер', data=data)
         self.assertTrue(any('поставщик' in warning for warning in different.json()['warnings']))
 
+    def test_quote_keeps_currency_and_requires_confirmation_for_conflict(self):
+        no_currency = base64.b64encode('Коммерческое предложение. Итого 80 000.'.encode()).decode()
+        first = self.quote(currency='RUB', data=no_currency)
+        self.assertEqual(first.status_code, 200, first.text)
+        updated = self.quote(quote_id=first.json()['quote_id'], revision=first.json()['id'], data=no_currency)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()['currency'], 'RUB')
+        self.assertEqual(self.quote(currency='RUB').status_code, 422)
+        confirmed = self.quote(currency='RUB', confirm_currency=True, payment_mode='prepaid', prepayment_percent=25)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()['prepayment_percent'], 25)
+        self.assertEqual(confirmed.json()['currency'], 'RUB')
+
     def test_manager_and_zhenya_see_factory_discount_in_sales_cards(self):
         from types import SimpleNamespace
         from appdata import card_of
@@ -418,9 +431,13 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text[:100])
         from delivery_docs import extract
         parsed=extract('offer.docx',response.content)
-        self.assertIn('116000.00',parsed['text'])
-        self.assertIn('2026-12-23',parsed['text'])
+        self.assertIn('116 000 ₸',parsed['text'])
+        self.assertIn('23.12.2026',parsed['text'])
         self.assertNotIn('Завод А',parsed['text'])
+        preview=self.client.get(self.url('/offer-draft','П4/1','manager')+'&issued=2026-12-08&preview=true')
+        self.assertEqual(preview.status_code,200)
+        self.assertIn('Скачать Word',preview.text)
+        self.assertIn('116 000 ₸',preview.text)
 
     def test_calculation_draft_is_restored_and_rejects_concurrent_overwrite(self):
         self.ready()

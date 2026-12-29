@@ -343,6 +343,8 @@ stages:
           label: Ссылка 2ГИС
           link: true
           collapse: true
+          pattern: 'https?://[^\s/]+\S*'
+          pattern_hint: Вставьте ссылку 2ГИС, начинающуюся с https://
         options:
         - label: Перейти к ТЗ
           save: true
@@ -564,7 +566,7 @@ stages:
         head: Продажи
         title: Получить решение заказчика
         ask: Раз в неделю связывайтесь с заказчиком и записывайте итог. При торге пересчитайте цену в рабочем столе,
-          сохраните версию и загрузите обновлённое КП. Сделка остаётся в переговорах. Скидку завода запрашивает Юлия
+          сохраните новый расчёт и проверьте обновлённое КП. Сделка остаётся в переговорах. Скидку завода запрашивает Юлия
           отдельной задачей.
         docs:
         - sales_offer
@@ -623,7 +625,7 @@ stages:
           - Изучил
           - Не изучил
         options:
-        - label: Отправить договор Мадине, Жене и Самал
+        - label: Передать договор на внутреннее согласование
           save: true
           upload:
           - sales_contract_draft
@@ -711,7 +713,7 @@ stages:
           save: true
           upload: sales_our_signed
           slot: true
-          group: 'Договор юридически согласован: менеджер, Мадина, Женя и Самал — передан на подписание'
+          group: 'Договор согласован и передан на подписание'
         - label: Нужна доработка
           stage: SALES_SIGN
           restart: true
@@ -729,12 +731,6 @@ stages:
         ask: Подпишите документы с заказчиком через внешнюю ЭДО или на бумаге. Загрузите договор и спецификацию, подписанные
           обеими сторонами, заполните реквизиты передачи. Подписание внутри приложения пока не подключено.
         fields:
-        - key: salesChiefIsContact
-          label: Начальник участка — контакт заказчика?
-          type: bool
-          choices:
-          - Да
-          - Нет
         - key: salesSignMethod
           label: Как подписан договор
           type: select
@@ -762,16 +758,9 @@ stages:
           - MCPG
         - key: siteChiefName
           label: 'Начальник участка: имя'
-          required: false
-          show_when:
-            key: salesChiefIsContact
-            value: Нет
         - key: siteChiefPhone
           label: 'Начальник участка: телефон'
-          required: false
-          show_when:
-            key: salesChiefIsContact
-            value: Нет
+          format: phone
         - key: needCustomerAdvance
           label: Аванс заказчика
           type: bool
@@ -2761,8 +2750,7 @@ branches:
     head: Продажи · скидка завода
     title: Запросить скидку у завода
     task: Запросить скидку у завода
-    ask: Откройте предложения заводов, обновите просчёт с новой ценой и передайте менеджеру. Переговоры остаются в
-      П6.
+    ask: Откройте предложения заводов, обновите просчёт с новой ценой и передайте менеджеру.
     sales_workspace: true
     blocking: false
     due_days: 3

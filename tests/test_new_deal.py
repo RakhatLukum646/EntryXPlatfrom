@@ -150,7 +150,7 @@ class NextStepName(unittest.TestCase):
         engine = Engine.__new__(Engine)
         engine.accounts = SimpleNamespace(list=lambda: [{"login": "m@x.kz", "name": "Максим"}])
         step = {"role": "manager", "card": "П2/1", "task": "Подготовить ТЗ."}
-        self.assertIn("Максим (П2/1)", engine.who([step], {"managerLogin": "m@x.kz"}))
+        self.assertEqual(engine.who([step], {"managerLogin": "m@x.kz"}), "Максим — подготовить ТЗ")
         self.assertNotIn("Максим", engine.who([step], {}))
 
 

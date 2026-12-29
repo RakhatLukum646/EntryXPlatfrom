@@ -513,6 +513,12 @@ def configure_crm(app, engine, crm, auth, lock, pto):
             if t["mine"] and not t["done"]:
                 context = engine.trucks.view(d, step)
                 suggested = engine.suggested(step, context)
+                if step.get("id") == "П7/1":
+                    item["contractDrafts"] = {
+                        kind: {"id": doc["id"], "name": doc["name"]}
+                        for kind in ("sales_contract_draft", "sales_spec_draft")
+                        if (doc := store.contract_draft(d["id"], step["id"], kind))
+                    }
                 if step.get("id") in ("П3/1", "П4/1", "П5/1"):
                     from sales_book import book_of
                     book = book_of(engine)
@@ -859,6 +865,13 @@ def configure_crm(app, engine, crm, auth, lock, pto):
                     isinstance(v, str) and len(v) <= 6000 for v in fields.values()
                 ):
                     raise HTTPException(422, "Некорректные значения")
+                from sales import normalize_phone
+                for key in ("salesContactPhone", "siteChiefPhone"):
+                    if fields.get(key):
+                        try:
+                            fields[key] = normalize_phone(fields[key])
+                        except ValueError as exc:
+                            raise HTTPException(422, str(exc)) from exc
                 if (
                     "gisLink" in fields
                     and fields["gisLink"]

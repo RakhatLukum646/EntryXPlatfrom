@@ -64,17 +64,38 @@ function detail() {
    <dl>${row('За что', d.purpose)}${row('Зачем и почему', d.reason)}${row('Срочность', d.urgency === 'urgent' ? 'Срочно' : d.urgency ? 'Не срочно' : '')}${row('Объект', d.object)}${row('№ счёта', d.invoice)}${row('БИН / ИИН', d.bin)}${row('Оплатить до', day(d.due))}${row('Кто платит', ((api.info.payerLabels || api.info.payers || []).find(p => p[0] === d.payer) || [])[1])}${(d.files || []).length ? `<dt>Файлы</dt><dd>${d.files.map(f => `<a href="${esc(api.file(d.id, f.id))}" target="_blank" rel="noopener">${esc(f.name)}</a>`).join('<br>')}</dd>` : ''}${row('Подал', d.authorName)}${row('Номер', o.no)}${row('Правки', d.fixed ? 'Мадина поправила данные заявки' : '')}${(d.log || []).filter(x => x.ver === d.ver && x.a === 'ok').map(x => row(x.name, 'Согласовано ' + day(x.at) + (x.note ? ': ' + x.note : ''))).join('')}</dl>${todo ? '<label>Комментарий <small>нужен, если возвращаете или отклоняете</small><textarea id="pr-nt" maxlength="500"></textarea></label>' : ''}<p class="pr-e" role="alert">${esc(err)}</p>
    <div class="pr-r">${todo ? '<button type="button" class="pr-p" data-dec="ok">Согласовать</button><button type="button" class="pr-s" data-dec="back">Вернуть</button><button type="button" class="pr-s" data-dec="no">Отклонить</button>' : ''}${back ? '<button type="button" class="pr-p" data-pr="fix">Исправить и отправить</button>' : ''}${d.actions.includes('withdraw') ? '<button type="button" class="pr-s" data-pr="wd">Отозвать заявку</button>' : ''}</div>`;
 }
-function draw() { if (!root) return; const y = root.scrollTop; root.innerHTML = `<div class="pr-in">${scr === 'new' ? form() : scr === 'one' ? detail() : list()}</div>`; root.scrollTop = y; }
+function draw() { if (!root) return; const y = root.scrollTop; root.innerHTML = `<div class="pr-in">${scr === 'new' ? form() : scr === 'one' ? detail() : list()}</div>`; if (scr === 'new') {
+  const discard = document.createElement('button');
+  discard.type = 'button'; discard.className = 'pr-b'; discard.dataset.pr = 'discard';
+  discard.textContent = 'Удалить черновик'; root.querySelector('.pr-in').append(discard);
+} root.scrollTop = y; }
+const draftKey = id => 'payment:' + api.me.login + ':' + (id || 'new');
+function saveDraft() {
+  if (scr === 'new' && api.me?.login) EntryxFormDraft.save(draftKey(cur), {draft, files});
+}
+async function restoreDraft(id) {
+  const start = job;
+  if (!api.me?.login) return;
+  const saved = await EntryxFormDraft.read(draftKey(id));
+  if (!saved || !root || scr !== 'new' || cur !== id || job !== start) return;
+  draft = saved.draft; files = saved.files; draw();
+}
 const go = s => { scr = s; err = ''; draw(); root.scrollTop = 0; api.onNavigate?.(s, cur); };
 async function click(e) {
-  const b = e.target.closest('button'); if (!b) return; if (b.dataset.rm) { files.splice(+b.dataset.rm, 1); root.querySelector('#pr-fl').innerHTML = fl(); return; }
+  const b = e.target.closest('button'); if (!b) return; if (b.dataset.rm) { files.splice(+b.dataset.rm, 1); saveDraft(); root.querySelector('#pr-fl').innerHTML = fl(); return; }
   if (b.dataset.tab) { tab = b.dataset.tab; return draw(); }
   if (b.dataset.dec) { const d = L.find(x => x.id === cur), note = root.querySelector('#pr-nt').value.trim(), e2 = root.querySelector('.pr-e'); if (b.dataset.dec !== 'ok' && note.length < 3) { e2.textContent = 'Напишите причину: её увидит автор заявки'; root.querySelector('#pr-nt').focus(); return; }
     root.querySelectorAll('[data-dec]').forEach(x => { x.disabled = true; }); try { await api.decide(cur, { a: b.dataset.dec, note, stage: at(d), ver: d.ver }); cur = null; go('list'); } catch (x) { root.querySelectorAll('[data-dec]').forEach(y => { y.disabled = false; }); e2.textContent = 'Не удалось сохранить. ' + x.message; } return; }
   if (b.dataset.open) { cur = b.dataset.open; return go('one'); } const a = b.dataset.pr; if (!a) return;
-  if (a === 'new') { cur = null; draft = { object: api.info.object || '', payer: api.info.defaultPayer }; auto = {}; rd = ''; job++; files = []; return go('new'); }
+  if (a === 'discard') {
+    if (!confirm('Удалить черновик заявки?')) return;
+    if (api.me?.login) await EntryxFormDraft.clear(draftKey(cur));
+    draft = {object:api.info.object || '', payer:api.info.defaultPayer};
+    files = []; job++; auto = {}; rd = ''; draw(); return;
+  }
+  if (a === 'new') { cur = null; draft = { object: api.info.object || '', payer: api.info.defaultPayer }; auto = {}; rd = ''; job++; files = []; go('new'); return restoreDraft(cur); }
   if (a === 'back') return scr === 'list' || api.startNew && scr === 'new' && !cur ? close() : scr === 'new' && cur ? go('one') : (cur = null, go('list'));
-  if (a === 'fix') { const d = L.find(x => x.id === cur); draft = Object.assign({}, d, { amount: String(d.amount) }); files = (d.files || []).slice(); if (draft.due < iso()) draft.due = ''; auto = {}; rd = ''; job++; return go('new'); }
+  if (a === 'fix') { const d = L.find(x => x.id === cur); draft = Object.assign({}, d, { amount: String(d.amount) }); files = (d.files || []).slice(); if (draft.due < iso()) draft.due = ''; auto = {}; rd = ''; job++; go('new'); return restoreDraft(cur); }
   if (a === 'wd') { b.disabled = true; try { await api.withdraw(cur); } catch (x) { b.disabled = false; root.querySelector('.pr-e').textContent = 'Не удалось отозвать. ' + x.message; } }
 }
 async function submit(e) {
@@ -82,13 +103,14 @@ async function submit(e) {
   const bad = m => { if (/БИН/.test(m)) { const x = root.querySelector('.pr-d'); if (x) x.open = true; } root.querySelector('.pr-e').textContent = m; root.querySelector('.pr-e').scrollIntoView({ block: 'center' }); };
   if (!(amount > 0) || amount > 1e11) return bad('Укажите сумму числом'); if (d.supplier.length < 2) return bad('Укажите, кому платим'); if (d.purpose.length < 3) return bad('Напишите, за что платим'); if (d.reason.length < 10) return bad('Напишите, зачем нужен платёж и почему сейчас'); if (!d.due) return bad('Укажите, до какого числа оплатить'); if (d.due < iso()) return bad('Эта дата уже прошла'); if (d.bin && !/^\d{12}$/.test(d.bin)) return bad('В БИН / ИИН должно быть 12 цифр');
   d.amount = Math.round(amount * 100) / 100; const b = f.querySelector('.pr-p'); b.disabled = true; b.textContent = 'Отправляю…';
-  try { const id = cur ? (await api.resend(cur, d, files), cur) : await api.create(d, files); draft = {}; files = []; cur = id; go('one'); }
+  try { const id = cur ? (await api.resend(cur, d, files), cur) : await api.create(d, files); if (api.me?.login) await EntryxFormDraft.clear(draftKey(cur)); draft = {}; files = []; cur = id; go('one'); }
   catch (x) { b.disabled = false; b.textContent = cur ? 'Отправить снова' : 'Отправить'; bad('Не удалось отправить. ' + x.message); }
 }
 function input(e) {
   const n = e.target.name;
   if (scr !== 'new' || !n) return;
   draft[n] = e.target.value;
+  saveDraft();
   delete auto[n];
   e.target.classList.remove('ai');
   if (n === 'payer') root.querySelector('#pr-route').textContent = route() + ' Решение и оплату увидите здесь.';
@@ -106,15 +128,17 @@ async function scan(list) {
   set('supplier', o.supplier, 'получатель'); set('purpose', o.what, 'за что'); set('invoice', o.invoice, '№ счёта'); set('bin', o.bin, 'БИН');
   if (o.total || o.supplier) set('due', o.due >= iso() ? o.due : workday(3), o.due >= iso() ? 'срок' : '');
   const b = bare(o.buyer), pay = b && (api.info.payers || []).find(p => b.includes(bare(p[1]))); if (pay && F.elements.payer && !draft.payer) { F.elements.payer.value = pay[0]; draft.payer = pay[0]; put.push('плательщик'); }
+  saveDraft();
   if (!put.length) return say('Не нашёл в файле данных счёта. Заполните поля сами.', 'bad');
   const twin = L.find(d => d.id !== cur && d.cmd !== 'withdrawn' && o.invoice && String(d.invoice || '').trim() === o.invoice && (o.bin && d.bin === o.bin || bare(d.supplier) === bare(o.supplier)));
   const miss = [!F.elements.amount.value && 'сумму', !F.elements.supplier.value && 'получателя', !F.elements.purpose.value && 'за что платим'].filter(Boolean);
   say([twin ? `По счёту № ${o.invoice} уже есть заявка на ${money(twin.amount)}. Проверьте, не дубль ли это.` : '', !kzt && o.currency && o.total ? `Счёт в валюте: ${new Intl.NumberFormat('ru-RU').format(o.total)} ${o.currency}. Впишите сумму в тенге.` : '', miss.length && (!o.currency || kzt || miss.length > 1 || miss[0] !== 'сумму') ? `Не нашёл ${miss.join(', ')}.` : '', `Заполнено из счёта: ${put.join(', ')}. Сверьте со счётом.`, auto.due && !(o.due >= iso()) ? 'Срок поставил сам: 3 рабочих дня.' : ''].filter(Boolean).join(' '), twin || miss.length ? 'bad' : 'ok');
 }
-function change(e) { if (e.target.type !== 'file') return; const n = [...e.target.files]; e.target.value = ''; const p = root.querySelector('.pr-e'); if (files.length + n.length > 5 || n.some(x => x.size > 10485760)) { p.textContent = 'До 5 файлов, каждый не больше 10 МБ'; return; } p.textContent = ''; files.push(...n); root.querySelector('#pr-fl').innerHTML = fl(); scan(n); }
+function change(e) { if (e.target.type !== 'file') return; const n = [...e.target.files]; e.target.value = ''; const p = root.querySelector('.pr-e'); if (files.length + n.length > 5 || n.some(x => x.size > 10485760)) { p.textContent = 'До 5 файлов, каждый не больше 10 МБ'; return; } p.textContent = ''; files.push(...n); saveDraft(); root.querySelector('#pr-fl').innerHTML = fl(); scan(n); }
 function mount(a) {
   close(true); api = Object.assign({ info: {}, file: id => '/_blob/' + id }, a); api.info = api.info || {}; scr = a.openId ? 'one' : a.startNew ? 'new' : 'list'; tab = 'now'; cur = a.openId; L = a.items; draft = { payer: api.info.defaultPayer }; files = []; auto = {}; rd = ''; failed = ''; err = ''; if (!document.getElementById('pr-css')) { const s = document.createElement('style'); s.id = 'pr-css'; s.textContent = CSS; document.head.append(s); }
   root = document.createElement('div'); root.className = 'pr' + (api.green ? ' g' : ''); document.documentElement.append(root); root.addEventListener('click', click); root.addEventListener('submit', submit); root.addEventListener('input', input); root.addEventListener('change', change); draw();
+  if (scr === 'new') restoreDraft(cur);
   stop = api.watch(x => { L = x.map(d => d.out && d.out.fix && d.out.ver === d.ver ? Object.assign({}, d, d.out.fix, { fixed: true }) : d).sort((p, q) => String(q.created).localeCompare(String(p.created))); failed = ''; if (scr === 'one' && root.querySelector('#pr-nt') && root.querySelector('#pr-nt').value) return; if (scr !== 'new') draw(); }, () => { failed = 'Нет связи. Список может быть неполным.'; if (scr === 'list') draw(); });
 }
 function close(quiet) { if (stop) stop(); stop = null; if (root) root.remove(); root = null; if (!quiet && api && api.onClose) api.onClose(); }

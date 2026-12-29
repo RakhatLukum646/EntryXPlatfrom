@@ -44,9 +44,10 @@
 <label>Валюта<select id="quote-currency"><option value="">Выберите валюту</option><option>KZT</option><option>RUB</option><option>USD</option><option>EUR</option><option>CNY</option></select></label>
 <label>Статус<select id="quote-status"><option value="received">Просчёт получен</option><option value="waiting">Ожидаем ответ</option><option value="no_response">Завод не ответил</option></select></label>
 <label>Условия оплаты<select id="payment-mode"><option value="custom">Свой вариант</option><option value="prepaid">Предоплата</option><option value="postpaid">Постоплата</option></select></label>
-<label>Детали оплаты<textarea id="terms" required maxlength="2000" rows="2"></textarea></label><label>Файл просчёта<span class="quote-file-picker"><span id="quote-file-label">Выбрать файл</span><input id="quote-file" aria-label="Выбрать файл просчёта" type="file" accept=".pdf,.docx,.doc,.rtf,.odt,.xlsx,.xls,.xlsm,.ods,.csv,.txt,.png,.jpg,.jpeg,.webp,.heic,.heif"></span></label></div>
+<label id="prepayment-row" hidden>Предоплата, %<input id="prepayment-percent" type="number" min="0.01" max="100" step="0.01"></label><label>Детали оплаты<textarea id="terms" required maxlength="2000" rows="2"></textarea></label><label>Файл просчёта<span class="quote-file-picker"><span id="quote-file-label">Выбрать файл</span><input id="quote-file" aria-label="Выбрать файл просчёта" type="file" accept=".pdf,.docx,.doc,.rtf,.odt,.xlsx,.xls,.xlsm,.ods,.csv,.txt,.png,.jpg,.jpeg,.webp,.heic,.heif"></span></label></div>
 <p class="muted">Файл до 25 МБ.</p>
 <p id="quote-review" aria-live="polite"></p>
+<label id="quote-currency-choice" hidden><input id="confirm-quote-currency" type="checkbox"> Использовать валюту, выбранную в форме</label>
 <div id="quote-manual" class="grid" hidden><label>Сумма по файлу (можно пропустить)<input id="quote-manual-total" type="number" min="0.01" step="0.01"></label>
 <label>Количество, шт.<input id="quote-manual-quantity" type="number" min="1" step="1"></label></div>
 <div class="actions"><button class="primary" type="submit">Сохранить предложение</button><div id="quote-override" hidden><button type="button" id="quote-other">Загрузить другой файл</button> <button type="submit" id="quote-continue">Продолжить без проверки</button></div><button type="button" id="reset-quote">Новое предложение</button></div></form></section>
@@ -56,11 +57,11 @@
 <div class="actions" id="position-actions"><button id="from-quote" hidden>Обновить позиции по просчёту</button><button id="add-position">Добавить позицию</button><button id="restore-position" hidden>Вернуть удалённую</button></div>
 <div id="totals" class="summary" aria-live="polite" hidden></div>
 <div id="calc-actions"><label>Причина расчёта (необязательно)<input id="calc-reason" maxlength="300"></label><div class="actions"><button class="primary" id="save-version">Готово: собрать КП</button></div></div>
-<div class="actions"><a id="calc-file" hidden>Открыть калькуляцию</a></div><div id="draft-offer"><label>Дата для проекта КП<input type="date" id="draft-date"></label><a id="draft-file">Скачать проект КП (Word)</a></div>
+<div class="actions"><a id="calc-file" hidden>Открыть расчёт · внутренний, заказчику не отправлять</a></div><div id="draft-offer"><label>Дата для проекта КП<input type="date" id="draft-date"></label><a id="draft-file">Открыть проект КП</a></div>
 <section id="calculation-history" hidden><h3>История расчётов</h3><div class="versions" id="versions"></div></section></section>
 <section class="panel" id="new-offer" hidden><h2>Обновлённое КП в переговорах</h2><p class="muted">Проверьте КП из последнего сохранённого расчёта и отправьте заказчику.</p><form id="offer-form"><label>Дата КП<input id="offer-date" type="date" required></label><div class="actions"><a id="updated-offer-file" hidden>Открыть КП</a><button>КП передано заказчику</button></div></form></section>
 <section class="panel" id="confirmation" hidden><h2>Подтверждение заказчика</h2><pre id="confirmation-text"></pre></section>
-</main><script src="/form-validation.js"></script><script>
+</main><script src="/form-validation.js?v=2"></script><script>
 (() => {
 'use strict';
 const $=id=>document.getElementById(id), params=new URLSearchParams(location.search);
@@ -70,7 +71,15 @@ const query='?'+new URLSearchParams(estimate
   ? (params.has('project')?{project:params.get('project')}:{})
   : {task_id:params.get('task_id')||'',agent:params.get('agent')||''});
 let state=null, positions=[], editQuote=null, viewed=null, requestId=null, busy=false;
-let quoteReview=null, quoteReviewPending=false;
+let quoteReview=null, quoteReviewPending=false, quoteFile=null;
+const quoteFields=['factory','lead','quote-currency','quote-status','payment-mode','terms','prepayment-percent','quote-manual-total','quote-manual-quantity'];
+const quoteDraftKey=()=> 'quote:' + state.draft_login + ':' + state.deal.id;
+function saveQuoteDraft() {
+  if (state?.can_quote) EntryxFormDraft.save(quoteDraftKey(), {
+    fields:Object.fromEntries(quoteFields.map(id=>[id,$(id).value])),
+    revision:editQuote?.id, file:quoteFile
+  });
+}
 let draftRevision=null, draftTimer, draftWrite, pendingDraft, draftConflict=false, removedPosition=null;
 let commonCollapsed=false, estimateVersions=[];
 const commonDefaults={rate:1,markup:20,delivery_mode:'unit',delivery:0,installation:0,other:0,commission:0};
@@ -139,7 +148,7 @@ window.addEventListener('pagehide', () => {
     new Blob([JSON.stringify({...pendingDraft,revision:draftRevision})], {type:'application/json'}));
 });
 async function action(fn){if(busy)return;busy=true;notice('Сохраняю…');document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();notice('Сохранено.');}catch(e){notice(e.message,true);}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
-async function file(input){const f=input.files[0];if(!f)throw Error('Выберите файл.');if(f.size>25*1024*1024)throw Error('Файл больше 25 МБ.');const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('Не удалось прочитать файл.'));r.readAsDataURL(f);});return {name:f.name,data};}
+async function file(f){if(!f)throw Error('Выберите файл.');if(f.size>25*1024*1024)throw Error('Файл больше 25 МБ.');const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('Не удалось прочитать файл.'));r.readAsDataURL(f);});return {name:f.name,data};}
 function defaultPosition(){return {name:'',kind:state?.deal?.door_kind||'apartment',quantity:estimate?Number(state?.deal?.quantity)||1:1,factory_price:'',currency:'KZT',rate:1,delivery_mode:'unit',delivery:0,installation:0,other:0,commission:0,markup:20,sez:false,duty_override:''};}
 function quotePositions(q) {
   const source = q.positions?.length ? q.positions : Number(q.price) > 0 && Number(q.quantity) > 0 ?
@@ -160,7 +169,7 @@ function quoteHistory(box, quote) {
     return Number.isFinite(percent) ? (percent > 0 ? '+' : '') + fmt(percent) + '%' : '';
   };
   history.forEach((entry, index) => {
-    const parts = [date.format(new Date(entry.at)), Number(entry.price) ? fmt(entry.price) + ' ' + (entry.currency || '') : 'цена не введена'];
+    const parts = ['Просчёт ' + (index + 1), date.format(new Date(entry.at)), Number(entry.price) ? fmt(entry.price) + ' ' + (entry.currency || '') : 'цена не введена'];
     if (index) {
       const previous = delta(history[index - 1], entry);
       const first = delta(history[0], entry);
@@ -434,7 +443,7 @@ function draftLink(){
   const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Almaty'}).format(new Date());
   for(const [input, link] of [['draft-date','draft-file'],['offer-date','updated-offer-file']]){
     if(!$(input).value)$(input).value=today;
-    $(link).href='/api/sales/workspace/offer-draft'+query+'&issued='+encodeURIComponent($(input).value);
+    $(link).href='/api/sales/workspace/offer-draft'+query+'&preview=true&issued='+encodeURIComponent($(input).value);
     $(link).hidden=!state.versions.length;
   }
 }
@@ -458,7 +467,7 @@ if (q.lead_kind === 'business') box.append(node('p', q.lead_days + ' рабоч�
 if (q.lead_date && state.deal.requested_date ? q.lead_date > state.deal.requested_date : Number(q.calendar_days ?? q.lead_days) > Number(state.deal.requested_days || Infinity)) box.append(node('p', 'Срок завода больше требуемого заказчиком.', 'warning'));
 for (const warning of q.warnings || []) box.append(node('p', warning, 'warning'));
 quoteHistory(box, q);
-const buttons=node('div','','actions');if(state.can_calculate&&q.status==='received'){const b=node('button','Выбрать завод');b.onclick=()=>action(async()=>{
+const buttons=node('div','','actions');if(state.can_select&&q.status==='received'){const b=node('button','Выбрать завод');b.onclick=()=>action(async()=>{
   if(estimate){
     const parsed=quotePositions(q);
     if(!parsed.length)throw Error('В просчёте нет цен по позициям. Введите их вручную.');
@@ -469,7 +478,7 @@ const buttons=node('div','','actions');if(state.can_calculate&&q.status==='recei
     render();scheduleDraft();
     return;
   }
-  await api('/selection',{quote_id:q.quote_id,revision:q.id});if(!state.versions.length&&positions.length===1&&!positions[0].name){const parsed=quotePositions(q);if(parsed.length){positions=parsed;if(q.currency&&q.currency!=='KZT')common.rate='';}else notice('Позиции не распознаны: внесите их вручную по файлу просчёта.',true);}await load(false);});buttons.append(b);}if(state.can_quote){const b=node('button','Обновить');b.onclick=()=>{editQuote=q;$('factory').value=q.factory;$('lead').value=q.lead_date || '';$('terms').value=q.terms_details??q.terms;$('payment-mode').value=q.payment_mode||'custom';$('quote-currency').value=q.currency||'';$('quote-status').value=q.status;$('quote-file').value='';clearQuoteReview();$('quote-manual').hidden=!q.unchecked;updateQuoteFields();$('quote-form').scrollIntoView({block:'center'});};buttons.append(b);}box.append(buttons);$('quotes').append(box);}
+  await api('/selection',{quote_id:q.quote_id,revision:q.id});if(!state.versions.length&&positions.length===1&&!positions[0].name){const parsed=quotePositions(q);if(parsed.length){positions=parsed;if(q.currency&&q.currency!=='KZT')common.rate='';}else notice('Позиции не распознаны: внесите их вручную по файлу просчёта.',true);}await load(false);});buttons.append(b);}if(state.can_quote){const b=node('button','Обновить');b.onclick=()=>{editQuote=q;$('factory').value=q.factory;$('lead').value=q.lead_date || '';$('terms').value=q.terms_details??q.terms;$('payment-mode').value=q.payment_mode||'custom';$('prepayment-percent').value=q.prepayment_percent??'';$('quote-currency').value=q.currency||'';$('quote-status').value=q.status;$('quote-file').value='';quoteFile=null;clearQuoteReview();saveQuoteDraft();$('quote-manual').hidden=!q.unchecked;updateQuoteFields();$('quote-form').scrollIntoView({block:'center'});};buttons.append(b);}box.append(buttons);$('quotes').append(box);}
 if(!state.quotes.length)$('quotes').append(node('p','Предложений пока нет.','muted'));
 $('quote-progress').hidden=!state.quote_progress;
 if(state.quote_progress)$('quote-progress').textContent=['Принятые просчёты · '+state.quote_progress.accepted+' из 2',...state.quote_progress.pending].join(' · ');
@@ -514,11 +523,27 @@ async function load(reset=true){
     }
   }
   render();
+  if(reset && state.can_quote) {
+    const saved=await EntryxFormDraft.read(quoteDraftKey());
+    if(saved) {
+      const quote=state.quotes.find(q=>q.id===saved.revision);
+      if(!saved.revision || quote) {
+        editQuote=quote || null;
+        for(const id of quoteFields) $(id).value=saved.fields[id] ?? '';
+        quoteFile=saved.file;
+        updateQuoteFields();
+        if(quoteFile) previewQuote();
+      }
+    }
+  }
   if(estimate)refreshTotals();
 }
 function updateQuoteFields() {
   const received = $('quote-status').value === 'received';
   $('lead').required = received;
+  const prepaid = $('payment-mode').value === 'prepaid';
+  $('prepayment-row').hidden = !prepaid;
+  $('prepayment-percent').required = prepaid && received;
   $('terms').required = received && $('payment-mode').value === 'custom';
   const unchecked = !$('quote-override').hidden || !!editQuote?.unchecked;
   $('quote-file').required = received && !editQuote?.unchecked;
@@ -533,53 +558,77 @@ function reviewQuoteText() {
   if (quoteReview.supplier && factory && !quoteReview.supplier_keys.includes(key(factory))) {
     lines.push('В файле поставщик ' + quoteReview.supplier + ', вы ввели «' + factory + '».');
   }
+  const differs = quoteReview.currency && $('quote-currency').value && quoteReview.currency !== $('quote-currency').value;
+  $('quote-currency-choice').hidden = !differs;
+  if (differs) lines.push('В файле валюта ' + quoteReview.currency + '. Выберите валюту в списке и подтвердите выбор.');
   $('quote-review').textContent = lines.join(' · ');
 }
 function clearQuoteReview() {
   quoteReview = null;
   quoteReviewPending = false;
   $('quote-review').textContent = '';
-  $('quote-file-label').textContent = $('quote-file').files[0]?.name || 'Выбрать файл';
+  $('quote-file-label').textContent = quoteFile?.name || 'Выбрать файл';
+  $('quote-currency-choice').hidden = true;
+  $('confirm-quote-currency').checked = false;
   $('quote-manual').hidden = $('quote-override').hidden = true;
   $('quote-manual-total').value = $('quote-manual-quantity').value = '';
   updateQuoteFields();
 }
-$('quote-other').onclick=()=>{$('quote-file').value='';clearQuoteReview();$('quote-file').click();};
+$('quote-other').onclick=()=>$('quote-file').click();
 $('quote-status').onchange=updateQuoteFields;
 $('quote-manual-total').addEventListener('input', updateQuoteFields);
 $('payment-mode').onchange=updateQuoteFields;
 $('factory').addEventListener('input', reviewQuoteText);
-$('quote-currency').addEventListener('change', reviewQuoteText);
-$('quote-file').onchange = async () => {
-  const input = $('quote-file');
-  const selected = input.files[0];
+$('quote-currency').addEventListener('change', () => {
+  $('confirm-quote-currency').checked = false;
+  reviewQuoteText();
+});
+$('quote-form').addEventListener('input', saveQuoteDraft);
+$('quote-file').onchange = () => {
+  quoteFile = $('quote-file').files[0] || quoteFile;
+  if (quoteFile) previewQuote();
+};
+async function previewQuote() {
+  const selected = quoteFile;
   clearQuoteReview();
   if (!selected) return;
+  saveQuoteDraft();
   quoteReviewPending = true;
   $('quote-review').textContent = 'Проверяю файл…';
   try {
-    const result = await api('/quotes/preview', await file(input));
-    if (input.files[0] !== selected) return;
+    const result = await api('/quotes/preview', await file(selected));
+    if (quoteFile !== selected) return;
     quoteReview = result;
     if (result.supplier && !$('factory').value.trim()) $('factory').value = result.supplier;
-    $('quote-currency').value = result.currency || '';
+    if (result.currency && !$('quote-currency').value) $('quote-currency').value = result.currency;
+    if (result.file_lead_date && !$('lead').value) $('lead').value = result.file_lead_date;
+    if (result.file_terms && !$('terms').value) {
+      $('terms').value = result.file_terms;
+      const prepaid = /(?:предоплат|аванс)[^0-9]{0,24}(\d+(?:[.,]\d+)?)\s*%/iu.exec(result.file_terms);
+      if (prepaid && !$('prepayment-percent').value) {
+        $('payment-mode').value = 'prepaid';
+        $('prepayment-percent').value = prepaid[1].replace(',', '.');
+      }
+    }
+    updateQuoteFields();
+    saveQuoteDraft();
     reviewQuoteText();
   } catch (error) {
-    if (input.files[0] === selected) {
+    if (quoteFile === selected) {
       $('quote-review').textContent = error.message;
       $('quote-manual').hidden = $('quote-override').hidden = !error.advisory;
       updateQuoteFields();
     }
   } finally {
-    if (input.files[0] === selected) quoteReviewPending = false;
+    if (quoteFile === selected) quoteReviewPending = false;
   }
 };
-function resetQuote(){editQuote=null;$('quote-form').reset();clearQuoteReview();updateQuoteFields();}
+function resetQuote(){editQuote=null;quoteFile=null;$('quote-form').reset();clearQuoteReview();updateQuoteFields();EntryxFormDraft.clear(quoteDraftKey());}
 $('reset-quote').onclick=resetQuote;
 $('quote-form').onsubmit=e=>{
   e.preventDefault();
   const status=$('quote-status').value;
-  const later=status==='received' && !!editQuote?.unchecked && !$('quote-file').files.length;
+  const later=status==='received' && !!editQuote?.unchecked && !quoteFile;
   const confirmed=later || (e.submitter?.id==='quote-continue' && !$('quote-override').hidden);
   if(status==='received' && ((!quoteReview && !confirmed) || quoteReviewPending)){
     notice(quoteReviewPending?'Подождите, файл ещё проверяется.':'Нажмите «Продолжить без проверки» рядом с файлом или загрузите другой файл.',true);
@@ -589,13 +638,17 @@ $('quote-form').onsubmit=e=>{
     notice('Укажите валюту суммы.', true);
     return;
   }
+  if (!$('quote-currency-choice').hidden && !$('confirm-quote-currency').checked) {
+    EntryxValidation.show([[$('confirm-quote-currency'),'Подтвердите валюту просчёта.']]);
+    return;
+  }
   action(async()=>{
     await api('/quotes',{quote_id:editQuote?.quote_id||null,revision:editQuote?.id||null,
       factory:$('factory').value.trim(),lead_date:$('lead').value||null,
-      currency:$('quote-currency').value||null,
-      payment_mode:$('payment-mode').value,terms:$('terms').value.trim(),status,
+      currency:$('quote-currency').value||null, confirm_currency:$('confirm-quote-currency').checked,
+      payment_mode:$('payment-mode').value,prepayment_percent:$('prepayment-percent').value ? Number($('prepayment-percent').value) : null,terms:$('terms').value.trim(),status,
       ...(confirmed?{confirm_checks:true,manual_total:$('quote-manual-total').value||null,manual_quantity:Number($('quote-manual-quantity').value)||null}:{}),
-      ...(status==='received'&&!later?await file($('quote-file')):{name:'',data:''})});
+      ...(status==='received'&&!later?await file(quoteFile):{name:'',data:''})});
     resetQuote();
     await load(false);
   });

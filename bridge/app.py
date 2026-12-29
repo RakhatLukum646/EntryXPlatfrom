@@ -115,7 +115,7 @@ app = FastAPI(title="Entryx bridge", docs_url=None, redoc_url=None, openapi_url=
 auth = Auth(DB_PATH.parent)
 engine.accounts = auth.accounts
 import doc_formats
-from core_context import task_actor, identity as core_identity, can_see_task, can_see_deal, advisory_ok, Advisory
+from core_context import task_actor, identity as core_identity, can_see_task, can_see_deal, advisory_ok, Advisory, SignatureReview, signature_reviewed
 import installation_switch
 from staff import configure_staff
 assign_staff_tasks = configure_staff(app,auth,engine,crm,PROCESS)
@@ -173,7 +173,7 @@ async def require_login(request: Request, call_next):
         return JSONResponse({'detail':'Эта роль вам недоступна'}, status_code=403)
     if auth.users[login].get('service_role') and not agents:
         if not (discussion_path or path.startswith('/api/service/') or path.startswith('/api/advances') or path.startswith('/service') or
-                path.startswith('/api/payments') or path in {'/payments','/payments.js','/payment-assets/payment-form.js'} or
+                path.startswith('/api/payments') or path in {'/payments','/payments.js','/payment-assets/payment-form.js','/form-validation.js'} or
                 path in {'/app','/','/api/agents','/api/whoami','/api/session/return','/api/logout','/mobile-shell.js','/mobile-shell.css'}):
             return JSONResponse({'detail': 'Эта роль вам недоступна'}, status_code=403)
     if agents is not None and not auth.users[login].get('service_role') and path in {'/status','/api/tracker','/api/tasks','/tasks'}:
@@ -1023,6 +1023,12 @@ async def answer_api(request: Request) -> dict:
         raise HTTPException(400, str(exc)) from exc
 
     def run() -> dict:
+        step = step_of(row) or {}
+        opts = options_of(step)
+        idx = int(body.get("opt") or 0)
+        signed_step = step.get('id') in ('П7/5', 'П7/6') and 0 <= idx < len(opts) and opts[idx].get('save')
+        manual_signature = bool(signed_step and body.get('signatures_reviewed') is True)
+        signature_reviewed.set(manual_signature)
         advisory_ok.set(bool(body.get("confirm_checks")))
         who = f"{auth.users[request.state.user]['name']} ({request.state.user})"
 
@@ -1041,9 +1047,6 @@ async def answer_api(request: Request) -> dict:
         advise(confirm_summary, row, files)
         advise(verify_files, row, int(body.get("opt") or 0), files)  # до замка: проверка читает файл через Dify
         advise(verify_seal, row, int(body.get("opt") or 0), files, body.get("checks") or [])
-        step = step_of(row) or {}
-        opts = options_of(step)
-        idx = int(body.get("opt") or 0)
         if 0 <= idx < len(opts):
             # Медленное распознавание до замка; engine.answer повторно сверяет факты с актуальной сделкой.
             advise(reviewer.validate, step, opts[idx], {**card_deal(row), **(body.get("fields") or {})},
@@ -1052,21 +1055,21 @@ async def answer_api(request: Request) -> dict:
                 for name, data, kind in files:
                     if kind not in ('sales_render', 'sales_design'):
                         reviewer.read(name, data)  # Preload OCR; sales validates after acquiring the workflow lock.
-            if step.get('id') in ('П7/5', 'П7/6') and opts[idx].get('save') and not advisory_ok.get():
+            if signed_step and not manual_signature:
                 # Start both checks together, then wait outside the shared workflow lock.
                 # Otherwise the first click always fails while the first document is still being checked.
                 expected_kinds = ('sales_our_signed',) if step.get('id') == 'П7/5' else ('contract', 'spec')
                 signed = [(name, data) for name, data, kind in files if kind in expected_kinds]
                 if signed and not checker.seal_client:
-                    raise Advisory('Проверка подписей не подключена.')
+                    raise SignatureReview('Проверка подписей не подключена.')
                 digests = [checker.start_seal(name, data, True)['sha'] for name, data in signed]
                 deadline = time.monotonic() + 50
                 for digest in digests:
                     state = checker.wait_seal(digest, deadline - time.monotonic())
                     if state.get('status') == 'failed':
-                        raise Advisory('Не удалось проверить подписи в документе.')
+                        raise SignatureReview('Не удалось проверить подписи в документе.')
                     if state.get('status') != 'done':
-                        raise Advisory('Проверка подписей ещё идёт. Подождите или подтвердите отправку без результата проверки.')
+                        raise SignatureReview('Проверка подписей ещё идёт. Дождитесь результата или проверьте подписи лично.')
         with lock:
             if engine.requests.uses_form(task_id):
                 raise ValueError(USE_FORM)
@@ -1082,6 +1085,8 @@ async def answer_api(request: Request) -> dict:
             prefill_from_checks(row[1], files)  # что бот нашёл в файлах при выборе — в пустые поля сделки
             res = engine.answer(task_id, int(body.get("opt") or 0), body.get("checks") or [], body.get("fields") or {},
                                 files, body.get("reason"), FILES_DIR, PUBLIC_URL)
+            if manual_signature:
+                engine.store.log(row[1], 'signatures_reviewed', f'{who}: Подписи проверил лично ({step["id"]}).')
             engine.store.log(row[1],'actor',f"{auth.users[request.state.user]['name']} ({request.state.user}): {res['option']['label']}")
             if not res.get("kept"):  # «keep»: задача остаётся у человека, дальше ничего не открываем
                 engine.on_task_done(task_id)
@@ -1097,6 +1102,8 @@ async def answer_api(request: Request) -> dict:
         res = await run_in_threadpool(run)
     except Pending as exc:  # ответ принят, задачу закроет бот (ПТО готовит файл)
         return {"ok": True, "pending": True, "reply": str(exc), "files": [], "fields": {}}
+    except SignatureReview as exc:
+        return JSONResponse({'detail': str(exc), 'signature_review': True}, status_code=409)
     except Advisory as exc:
         return JSONResponse({"detail": three_parts(str(exc)), "advisory": True}, status_code=409)
     except ValueError as exc:

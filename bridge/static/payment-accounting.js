@@ -237,5 +237,20 @@
     const id = new URLSearchParams(location.search).get('id');
     const row = items.find(item => item.id === id);
     if (row) openSheet(row);
+    let refreshing = false;
+    const refresh = async () => {
+      if (document.hidden || busy || current || refreshing) return;
+      refreshing = true;
+      try {
+        const next = await request('/api/payments?accounting=true');
+        if (busy || current || JSON.stringify(items) === JSON.stringify(next.items)) return;
+        items = next.items;
+        render();
+      } catch {
+        // Leave the current queue visible and retry on the next refresh.
+      } finally { refreshing = false; }
+    };
+    setInterval(refresh, 10000);
+    document.addEventListener('visibilitychange', refresh);
   }).catch(error => { view.textContent = error.message; });
 })();

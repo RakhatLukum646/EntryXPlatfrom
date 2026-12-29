@@ -5,6 +5,11 @@ task_actor = ContextVar("entryx_task_actor", default=None)
 identity = ContextVar('entryx_core_identity', default=None)
 # Проверки документов рекомендательные: человек видит замечание и может продолжить сам («Всё равно продолжить»).
 advisory_ok = ContextVar('entryx_advisory_ok', default=False)
+signature_reviewed = ContextVar('entryx_signature_reviewed', default=False)
+
+
+class SignatureReview(ValueError):
+    """Automatic verification could not confirm the signatures."""
 
 
 class Advisory(ValueError):

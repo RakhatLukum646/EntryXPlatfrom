@@ -88,8 +88,9 @@ def parse_table(rows):
         for row in rows[h + 1:]:
             get = lambda i: row[i] if i is not None and i < len(row) else ""  # noqa: E731
             q = number(get(qty))
-            if blank(get(name)):
-                if q is not None and items:  # строка итогов: без названия, с количеством
+            total_label = any(re.match(r"^\s*(?:итого|всего)\b", cell, re.I) for cell in row)
+            if total_label or blank(get(name)):
+                if items and (total_label or q is not None):
                     doc_total = {"qty": q, "sum": number(get(total))}
                     break
                 continue

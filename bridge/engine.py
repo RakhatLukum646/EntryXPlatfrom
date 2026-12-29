@@ -468,6 +468,12 @@ class Store:
         return [dict(zip(("id", "task_id", "kind", "name", "size", "at", "role"), r))
                 for r in self.db.execute(q + " order by at, rowid", args)]
 
+    def contract_draft(self, deal_id: str, step_id: str, kind: str):
+        if step_id == "П7/1" and kind in ("sales_contract_draft", "sales_spec_draft"):
+            docs = self.docs(deal_id, kind)
+            return docs[-1] if docs else None
+        return None
+
     def doc(self, doc_id: str) -> dict | None:
         r = self.db.execute("select id, deal_id, kind, name from doc where id=?", (doc_id,)).fetchone()
         return dict(zip(("id", "deal_id", "kind", "name"), r)) if r else None
@@ -727,7 +733,12 @@ def step_of(row: tuple) -> dict | None:
                 door = [f for f in STEP_CATALOG[step_id]["fields"] if f["key"] in ("salesDoorType", *DOOR_MIX)]
                 step["fields"] = [*door, *(f for f in fields if f["key"] != "techDoors")]
             deadline = next(f for f in STEP_CATALOG[step_id]["fields"] if f["key"] == "salesRequestedProductionDate")
-            step["fields"] = [deadline if f["key"] == "salesRequestedProductionDays" else f for f in step["fields"]]
+            step["fields"] = [
+                deadline if f["key"] == "salesRequestedProductionDays"
+                else {**f, "collapse": True} if f["key"] in ("salesDoorType", "doorsCount")
+                else f
+                for f in step["fields"]
+            ]
             optional = step.get("optional_docs") or []
             if "sales_render" not in optional:
                 step["optional_docs"] = [*optional, "sales_render"]
@@ -739,8 +750,11 @@ def step_of(row: tuple) -> dict | None:
             step.update(ask=current["ask"], docs=current["docs"], options=current["options"], checks=[])
         elif step_id == "П7/6":
             definitions = {f["key"]: f for f in STEP_CATALOG[step_id]["fields"]
-                           if f["key"] in ("salesChiefIsContact", "salesOriginals")}
-            step["fields"] = [definitions.get(f["key"], f) for f in step.get("fields") or []]
+                           if f["key"] in ("siteChiefName", "siteChiefPhone", "salesOriginals")}
+            step["fields"] = [definitions.get(f["key"], f) for f in step.get("fields") or []
+                              if f["key"] != "salesChiefIsContact"]
+            stored_keys = {f["key"] for f in step["fields"]}
+            step["fields"].extend(f for key, f in definitions.items() if key not in stored_keys)
         elif step_id == "П6/скидка" and role == "yulia":
             step["sales_workspace"] = True
             options = step.get("options") or []
@@ -1705,7 +1719,7 @@ class Engine:
             raise ValueError("Загрузите файл: без него задачу не закрыть.")
         for kind in kinds if len(kinds) > 1 else []:  # несколько документов: каждый своей кнопкой в карточке
             if not any(len(f) > 2 and f[2] == kind for f in files) and not any(
-                    d["task_id"] == task_id and d["kind"] == kind for d in had):
+                    d["task_id"] == task_id and d["kind"] == kind for d in had) and not self.store.contract_draft(deal_id, step.get("id"), kind):
                 raise ValueError(f"Загрузите файл: «{DOC_TYPES.get(kind, kind)}».")
         field_defs = {f["key"]: f for f in step.get("fields") or []}
         suggested = self.suggested(step, deal)
@@ -2385,13 +2399,19 @@ class Engine:
         if role == "manager" and accounts and (login := deal.get("managerLogin")):
             if name := next((p["name"] for p in accounts.list() if p["login"] == login), None):
                 return name
+        if role == "samal" and accounts and (assigned := accounts.resolve(role, deal)):
+            return assigned["name"]
         return PROCESS['roles'][role]['person']
 
     def who(self, steps: list[dict], deal: dict) -> str:
         def short(task: str) -> str:
             first = task.split(".")[0]
             return first[:1].lower() + first[1:]
-        return "; ".join(f"{self.person(deal, s['role'])} ({s['card']}) — {short(s['task'])}" for s in steps)
+        return "; ".join(
+            f"{self.person(deal, s['role'])} — {short(s['task'])}" if re.match(r"^П[1-7](?:/|$)", s['card'])
+            else f"{self.person(deal, s['role'])} ({s['card']}) — {short(s['task'])}"
+            for s in steps
+        )
 
     def forecast(self, deal: dict, stage_key: str, wave: int, closing: str) -> str:
         """Что будет после закрытия задачи: кого ещё ждём или кому уходит карточка (без LLM)."""

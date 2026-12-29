@@ -234,7 +234,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     if step.get('sales_workspace') and step.get('id') == 'П7/5':
         approvals = [
             {'person': task_person(views.engine, a['task_id'], a['role']), 'at': a['at'],
-             'step': a['step'].get('id'), 'decision': a['label']}
+             'step': a['step'].get('id'), 'title': a['step'].get('title') or 'Согласование договора',
+             'decision': a['label']}
             for a in store.answers(row[1], ['madina', 'zhenya', 'samal'])
             if a['step'].get('id') in ('П7/2', 'П7/3', 'П7/4')
         ]
@@ -257,6 +258,10 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "sales_comparison_docs": sales_book.comparison_documents(row[1]) if step.get('id') == 'П4/1' else [],
         "sales_quote_progress": sales_book.quote_progress(row[1]) if step.get('id') == 'П3/1' else None,
         "sales_offer_ready": bool(sales_book.version(row[1])) if step.get('id') == 'П5/1' else False,
+        "contract_drafts": {
+            kind: doc_out(d) for kind in ("sales_contract_draft", "sales_spec_draft")
+            if (d := store.contract_draft(row[1], step.get("id"), kind))
+        },
         "step_id": step.get('id'),
         "source_tz": source_tz,
         "intake_quantity": (intake or {}).get("doorsCount"),
@@ -474,7 +479,7 @@ def feed_of(views: ChatViews, deal: dict) -> list[dict]:
     """Лента группы проекта: статусы бота «В группу», смены этапа и проблемы — только факты по процессу."""
     deal_id = deal["id"]
     rows = views.engine.store.db.execute(
-        "select id, at, kind, text from event where deal_id=? and kind in ('group','stage','manual','problem','held')"
+        "select id, at, kind, text from event where deal_id=? and kind in ('group','stage','manual','problem','held','signatures_reviewed')"
         " order by id", (deal_id,)).fetchall()
     when = datetime.fromisoformat
     # «В группу» пишется за секунды до перевода этапа тем же ответом — одну новость дважды не показываем.
@@ -511,6 +516,8 @@ def feed_of(views: ChatViews, deal: dict) -> list[dict]:
             title, _, body = text.partition(". Причина: ")
         elif kind == "held":
             title, body = "Сделка стоит", text.removeprefix("Стоит: ")
+        elif kind == "signatures_reviewed":
+            title, body = "Подписи проверены вручную", text
         item = {"id": event_id, "at": at, "prob": kind in ("problem", "held"), "title": title, "text": body,
                 "files": files, "next": ""}
         if out and (out[-1]["title"], out[-1]["text"]) == (title, body):

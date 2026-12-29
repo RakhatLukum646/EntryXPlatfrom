@@ -41,6 +41,13 @@ class DocTableTests(unittest.TestCase):
         self.assertEqual(s["totals"]["qty"], 6)
         self.assertEqual(s["notes"], ["в строке итогов 7 шт, по строкам 6 шт"])
 
+    def test_labeled_totals_in_name_or_other_column_are_not_positions(self):
+        for label in ("ИТОГО", "Всего"):
+            for cell in (f"| nan | nan | {label} | 6 |", f"| {label} | nan | nan | 6 |"):
+                with self.subTest(cell=cell):
+                    s = summary(SPEC.replace("| nan | nan | nan | 6 |", cell))
+                    self.assertEqual(s["totals"], {"positions": 2, "qty": 6, "sum": 68080, "currency": None})
+
     def test_text_without_table_gives_preview(self):
         s = summary("ДОГОВОР № 94/25/KZ\nг. Белгород «17» марта 2025 г.\nТОО «EntryX» и ООО «Гладиум»", "pdf")
         self.assertEqual(s["method"], "text")

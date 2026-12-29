@@ -29,7 +29,14 @@ SLOTS = {
     "П7/5": ["sales_our_signed"],
     "П7/6": ["contract", "spec"],
 }
-DATES = r"\d{2}\.\d{2}\.\d{4}"
+DATES = r"(?<!\d)(?:\d{1,2}[./]\d{1,2}[./]\d{4}|«?\d{1,2}»?\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\s+\d{4})(?!\d)"
+
+
+def date_label(value):
+    from doc_check import parse_day
+    parts = re.findall(r'\d+|[а-я]+', value, re.I)
+    parsed = parse_day(*parts) if len(parts) == 3 else None
+    return parsed.strftime('%d.%m.%Y') if parsed else ''
 
 
 def digest(x):
@@ -68,8 +75,9 @@ def facts(text):
         return find(rx, text)
 
     fields.update(
-        date=pick("(" + DATES + ")"),
-        expires=pick(r"(?:действует до|срок действия[^\n]{0,45}?до)\s*(" + DATES + ")"),
+        date=date_label(pick(r"договор[^\n]{0,100}?\bот\s*(" + DATES + ")")
+                        or pick(r"(?m)^(?![^\n]*(?:поставк|действует|изготовлен))[^\n]{0,70}?(" + DATES + ")")),
+        expires=date_label(pick(r"(?:действует до|срок действия[^\n]{0,45}?до)\s*(" + DATES + ")")),
         days=pick(
             r"(?:срок\s+)?поставк[аи][^\n\d]{0,38}(\d{1,3})\s*(?:\([^)]*\)\s*)?(?:календ|рабоч|дн|день)"
         ),
@@ -270,16 +278,17 @@ def report(
         ]
 
     src = [("Договор", c), ("Спецификация", s), ("Приложения", attachments)]
-    dates = lines(r"начал|окончан|поставк|блок|до\s+\d\d\.", *src)
+    dates = lines(r"начал|окончан|поставк|блок|до\s+" + DATES, *src)
     valid = [
         l
         for l in dates
-        if re.search(DATES, l) and not re.search("договор.*№.*от ", l, re.I)
+        if re.search(DATES, l, re.I)
     ]
     groups = {}
     for l in valid:
         key = "начало" if "начал" in l.lower() else "окончание"
-        groups.setdefault(key, []).extend(re.findall(DATES, l))
+        dates_in_line = re.sub(r"договор[^\n]{0,100}?\bот\s*" + DATES, "", l, flags=re.I)
+        groups.setdefault(key, []).extend(filter(None, map(date_label, re.findall(DATES, dates_in_line, re.I))))
     mismatch = any(len(set(v)) > 1 for v in groups.values())
     row(
         1,
@@ -386,22 +395,45 @@ def report(
         else "Подписи проверяются на этапах 5 и 6",
     )
     sums = [amount, total(s, {}), offer.get("total"), calc.get("contract")]
-    diff = len({num(x).quantize(D(".01")) for x in sums if x is not None}) > 1
+    known_sums = {num(x).quantize(D(".01")) for x in sums if x is not None}
+    diff = len(known_sums) > 1
     row(
         7,
         "red" if diff else "green" if all(sums) else "yellow",
         " · ".join(
             n + " " + cash(x)
             for n, x in zip(["Договор", "Спецификация", "КП", "Расчёт"], sums)
-        ),
+        ) + (f" · Разница {cash(max(known_sums) - min(known_sums))}" if diff else ""),
         lines(r"итого|всего|сумма договора|стоимость договора", *src[:2]),
     )
+    from doc_table import parse_table, tables
+    structured, _ = max(filter(None, map(parse_table, tables(s))), key=lambda parsed: len(parsed[0]), default=([], None))
     counts = []
     wrong = []
+    matched_items = set()
     for r in calc.get("rows", []):
         name = r["name"]
         qty = num(r["quantity"])
         code = find(r"([A-Za-zА-Яа-я]{1,8}-?\d{1,5})\b", name)
+        if structured:
+            exact = [item for item in structured if norm(item["name"]) == norm(name)
+                     or (code and re.search(r"(?<!\w)" + re.escape(code) + r"(?!\w)", item["name"], re.I))]
+            if not exact and len(calc["rows"]) == len(structured) == 1 and norm(name) in ("дверь", "двери"):
+                exact = [item for item in structured if re.search(r"\bдвер[ьи]\b", item["name"], re.I)]
+            if not exact:
+                wrong.append(f"{name}: нет в спецификации")
+                continue
+            matched_items.update(id(item) for item in exact)
+            actual = sum(num(item["qty"]) for item in exact)
+            counts.append(f"{name} · {actual} / {qty}")
+            if actual != qty:
+                wrong.append(f"{name}: {actual} шт. в спецификации, {qty} шт. в расчёте")
+            if r.get("unit_price") is not None:
+                prices = {num(item["price"]) for item in exact if item["price"] is not None}
+                expected = num(r["unit_price"])
+                if any(abs(price - expected) > D(".02") for price in prices):
+                    wrong.append(f"{name}: цена в спецификации {', '.join(cash(price) for price in sorted(prices))}, в расчёте {cash(expected)}")
+            continue
         matched = [
             x
             for x in s.splitlines()
@@ -429,6 +461,8 @@ def report(
                 wrong.append(name)
         elif not matched and items:
             wrong.append(name)
+    if calc.get("rows") and structured:
+        wrong.extend(f'{item["name"]}: нет в расчёте' for item in structured if id(item) not in matched_items)
     row(
         8,
         "red"
@@ -562,20 +596,15 @@ def report(
                     src[0],
                 ),
             )
-    advance = num(amount) * num(f["advance"]) / 100 if amount and f["advance"] else None
-    factory = (
-        sum(
-            (
-                num(x["factory_kzt"]) * num(x["quantity"])
-                for x in calc.get("rows", [])
-                if x.get("factory_kzt")
-            ),
-            D(0),
-        )
-        / 2
-    )
+    no_advance = fields.get("needCustomerAdvance", deal.get("needCustomerAdvance")) in (False, "Не нужен")
+    advance = num(amount) * num(f["advance"]) / 100 if amount and f["advance"] else D(0) if no_advance else None
+    factory_costs = [num(x["factory_kzt"]) * num(x["quantity"]) for x in calc.get("rows", []) if x.get("factory_kzt")]
+    prepayment = deal.get("factoryPrepaymentPercent")
+    factory = sum(factory_costs, D(0)) * num(prepayment) / 100 if prepayment is not None and factory_costs else None
+    rate = f'{num(prepayment):g}%' if prepayment is not None else 'процент аванса не указан'
+    gap = cash(max(D(0), factory - advance)) if advance is not None and factory is not None else 'не определён'
     f["finance"] = (
-        f"Аванс {cash(advance)} · заводу 50% {cash(factory)} · кассовый разрыв {cash(max(D(0), factory - advance)) if advance is not None else 'не определён'} · остаток через {f['paymentDays'] or '—'} дн."
+        f"Аванс {cash(advance)} · заводу {rate}: {cash(factory)} · кассовый разрыв {gap} · остаток через {f['paymentDays'] or '—'} дн."
     )
     return dict(rows=rows, facts=f, changed=changed)
 
@@ -672,9 +701,12 @@ def evaluate(
     quote = book.selection(key) or {}
     context["factory"] = context.get("factory") or quote.get("factory")
     context["deliveryDays"], context["transitSource"] = transit(book, context)
-    context["salesFactoryLeadDays"] = context.get("salesFactoryLeadDays") or quote.get(
-        "lead_days"
-    )
+    context["salesFactoryLeadDays"] = quote.get("calendar_days") or quote.get("lead_days") or context.get("salesFactoryLeadDays")
+    context["factoryPrepaymentPercent"] = quote.get("prepayment_percent")
+    if context["factoryPrepaymentPercent"] is None:
+        previous = find(r"(?:предоплата|аванс)[^\d\n]{0,24}(\d+(?:[.,]\d+)?)\s*%", quote.get("terms") or "")
+        if previous and 0 < num(previous) <= 100:
+            context["factoryPrepaymentPercent"] = previous
     result = report(
         c,
         spec,

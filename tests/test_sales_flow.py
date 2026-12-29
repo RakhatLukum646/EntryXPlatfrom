@@ -53,7 +53,8 @@ class SalesFlowTests(unittest.TestCase):
             if f["key"] == "salesDoorType" and (deal.get("salesDoorType")
                                                 or self.engine.suggested(step, deal).get("salesDoorType")):
                 continue
-            values[f["key"]] = (f["choices"][0] if f.get("choices") else
+            values[f["key"]] = ("+77000000000" if f.get("format") == "phone" else
+                                f["choices"][0] if f.get("choices") else
                                 date.today().isoformat() if f.get("type") == "date" else
                                 str(max(f.get("min", 0), 10)) if f.get("type") == "number" else "Тест")
         values.update(fields or {})
@@ -199,6 +200,27 @@ class SalesFlowTests(unittest.TestCase):
         self.book.verify('sales_spec_draft', 'spec.txt', specification.encode(), deal)
         with self.assertRaisesRegex(ValueError, 'Это не договор'):
             self.book.verify('sales_contract_draft', 'spec.txt', specification.encode(), deal)
+
+    def test_p7_generic_confirmation_cannot_replace_manual_signature_review(self):
+        from core_context import SignatureReview, advisory_ok, signature_reviewed
+
+        self.to_sign()
+        for screen in ('П7/1', 'П7/2', 'П7/3', 'П7/4', 'П7/5'):
+            self.finish(screen)
+        self.engine.sales_checker = None
+        generic = advisory_ok.set(True)
+        try:
+            with self.assertRaises(SignatureReview):
+                self.finish('П7/6')
+            self.assertIsNotNone(self.row('П7/6'))
+            manual = signature_reviewed.set(True)
+            try:
+                self.finish('П7/6', {'needCustomerAdvance': 'Не нужен'})
+            finally:
+                signature_reviewed.reset(manual)
+            self.assertEqual(self.crm.get('opportunities', 'sale')['stage'], 'SVERKA')
+        finally:
+            advisory_ok.reset(generic)
 
     def test_low_margin_waits_for_zhenya_and_is_reset_by_new_calculation(self):
         self.to_compare()

@@ -167,6 +167,7 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
 <fieldset id="deal-channels"><legend>Откуда пришёл</legend></fieldset>
 <div id="sale-warning"></div><div id="new-deal-error" role="alert" hidden></div>
 <button type="submit" class="sale-submit" id="new-deal-send">Создать сделку</button>
+<button type="button" class="sale-discard" data-sale-discard>Удалить черновик</button>
 <small class="sale-note" style="text-align:center">Обязательно: ЖК и заказчик. Остальное можно позже</small>
 </form></dialog>
 <dialog class="feedback-sheet" id="calculator-picker" aria-labelledby="calculator-title">
@@ -180,8 +181,8 @@ body.today-view:not(.mobile-shell-open)>entryx-app-header{display:none}
   </div>
 </dialog>
 <script src="/logistics.js?v=3"></script>
-<script src="/form-validation.js"></script>
-<script src="/sales-intake.js?v=5"></script>
+<script src="/form-validation.js?v=2"></script>
+<script src="/sales-intake.js?v=6"></script>
 <script src="/bot.js?v=3"></script>
 <script src="/discussions.js?v=7"></script><script src="/step-extras.js?v=2"></script>
 <script>
@@ -600,6 +601,7 @@ const sgHTML = list => `<div class="sgs">${list.map(s => `<span class="sg${s.don
 const fieldVal = (t, f) => f ? (S.draft[`fld:${t.id}:${f.key}`] ?? f.value ?? "") : "";
 const sourceTz = (t, kind) => kind === 'sales_tz' && t.source_tz &&
   fieldVal(t, t.fields.find(f => f.key === 'salesTzSource')) === 'От заказчика' ? t.source_tz : null;
+const savedSlot = (t, kind) => sourceTz(t, kind) || t.contract_drafts?.[kind];
 const draftTimers = {}, draftWrites = {}, draftRevision = {};
 const nextDraftRevision = id => draftRevision[id] = Math.max(Date.now(), (draftRevision[id] || 0) + 1);
 function draftFields(id) {
@@ -648,7 +650,7 @@ const fieldInput = (t, f, wait) => f.type === "select" || f.type === "bool"
   ? `<input type="date" data-k="fld:${t.id}:${esc(f.key)}" value="${esc(isoOf(fieldVal(t, f)))}"${wait ? " disabled" : ""}>`
   : f.key === 'salesContactNote'
   ? `<textarea data-k="fld:${t.id}:${esc(f.key)}" rows="3"${wait ? " disabled" : ""}>${esc(fieldVal(t, f))}</textarea>`
-  : `<input type="${f.type === "number" ? "number" : f.type === "time" ? "time" : "text"}"${f.type === "number" ? ` min="${f.min ?? 0}" step="any"` : ""} data-k="fld:${t.id}:${esc(f.key)}" value="${esc(fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
+  : `<input type="${/Phone$/.test(f.key) ? "tel" : f.type === "number" ? "number" : f.type === "time" ? "time" : "text"}"${/Phone$/.test(f.key) ? " data-phone" : ""}${f.type === "number" ? ` min="${f.min ?? 0}" step="any"` : ""} data-k="fld:${t.id}:${esc(f.key)}" value="${esc(/Phone$/.test(f.key) ? EntryxValidation.phone(fieldVal(t, f)) : fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
 // Подпись на кнопке файла: длинное имя обрезается троеточием, расширение остаётся видно.
 function upText(label, name) {
   if (!name) return `<span class="up-n"><span class="up-t">${esc(label)}</span></span>`;
@@ -672,7 +674,7 @@ function negotiationActions(t, wait) {
     `<button class="btn" data-negotiate="${esc(t.id)}" data-outcome="${value}">${label}</button>`).join('')}</div>`;
   const button = `<button class="btn pri" data-negotiate="${esc(t.id)}" data-outcome="guess"${wait ? ' disabled' : ''}>Готово</button>`;
   if (current?.outcome) return `<div class="fcard"><b>${negotiationLabels[current.outcome]}</b><div class="btns"><button class="btn pri" data-negotiate="${esc(t.id)}" data-outcome="confirm"${wait ? ' disabled' : ''}>Да, верно</button><button class="btn" data-negotiate="${esc(t.id)}" data-outcome="choose">Исправить</button></div></div>`;
-  return current?.manual ? (current.unclear ? '<p class="hint">Не удалось однозначно определить итог. Выберите из списка.</p>' : '') + pick :
+  return current?.manual ? (current.unclear ? '<p class="hint">Уточните текст и нажмите «Готово» или выберите итог из списка.</p>' + button : '') + pick :
     `<div class="btns">${button}<button class="btn" data-negotiate="${esc(t.id)}" data-outcome="choose">Выбрать из списка</button></div>`;
 }
 // Вписанная дата расходится с найденной в выбранном документе — предупреждаем ещё до отправки.
@@ -757,9 +759,9 @@ function metricInput(t, key, label, type="text", choices=null) {
 function v5HTML(t) {
   const wait = S.picked[t.id], err = S.err[t.id], rsn = S.draft["rsn:" + t.id];
   const override = S.documentOverride?.[t.id];
+  const problem = t.branch && t.step_id !== 'П6/скидка';
   const meta = `${esc(t.head)}${t.due_date ? " · до " + esc(t.due_date) : " · сегодня"}`;
-  let h = `<div class="tk-top">${t.branch ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
-  if (/^П7\/(?:[1-6]|риск)$/.test(t.step_id)) h += window.p7Block?.(t.id,S.agent,t.step_id)||'';
+  let h = `<div class="tk-top">${problem ? '<span class="pill act prob">Проблема · нужно решение</span>' : '<span class="pill act">Нужно действие</span>'}</div><span class="tk-meta">${meta}</span>`;
   if ((t.head||"").startsWith("Шаг 10")) h += `<a class="btn" href="/unloading?deal_id=${encodeURIComponent(t.deal_id||S.pid)}">Вся подготовка разгрузки</a>`;
   if (t.shift) h += metricInput(t, "shiftReason", "Причина переноса срока заводом");
   if (t.metric_fields?.length) h += '<div class="fld">' + t.metric_fields.map(f => metricInput(t, f.key, f.label, f.type)).join("") + '</div>';
@@ -780,15 +782,17 @@ function v5HTML(t) {
   }
   if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
   if (t.return_note) h += `<div class="fcard"><b>Возврат задачи · ${esc(t.return_note.person)}</b><div><span>Причина доработки</span><b>${esc(t.return_note.reason)}</b></div></div>`;
-  if (t.sales_offers?.length) h += `<div class="fcard"><b>История КП</b>${t.sales_offers.map(o => `<div><span>${esc(new Date(o.at).toLocaleString('ru-RU'))} · ${esc(o.amount)} ₸</span>${o.docs.length ? o.docs.map(docLink).join('') : '<span>Файл не найден</span>'}</div>`).join('')}</div>`;
-  if (t.sales_approvals?.length) h += `<div class="fcard"><b>История согласования</b>${t.sales_approvals.map(a => `<div><span>${esc(a.step)} · ${esc(a.person)} · ${esc(new Date(a.at).toLocaleString('ru-RU'))}</span><b>${esc(a.decision)}</b></div>`).join('')}</div>`;
+  if (t.sales_offers?.length) h += `<div class="fcard"><b>История КП</b>${t.sales_offers.map((o,i) => `<div><span>КП ${i + 1} · ${esc(new Date(o.at).toLocaleString('ru-RU'))} · ${esc(o.amount)} ₸</span>${o.docs.length ? o.docs.map(docLink).join('') : '<span>Файл не найден</span>'}</div>`).join('')}</div>`;
+  if (t.sales_approvals?.length) h += `<div class="fcard"><b>История согласования</b>${t.sales_approvals.map(a => `<div><span>${esc(a.title || 'Согласование договора')} · ${esc(a.person)} · ${esc(new Date(a.at).toLocaleString('ru-RU'))}</span><b>${esc(a.decision)}</b></div>`).join('')}</div>`;
   if (t.truck) h += truckHTML(t, wait);
-  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Изменить в калькуляторе','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор','П6/скидка':'Просчёты заводов','П6/маржа':'Расчёт сделки',
+  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Изменить в калькуляторе','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор','П6/скидка':'Просчёты заводов','П6/маржа':'Расчёт сделки','П6/цена':'Пересчитать',
     'П7/1':'Расчёт сделки','П7/2':'Расчёт сделки','П7/3':'Расчёт сделки','П7/4':'Расчёт сделки','П7/5':'Расчёт сделки'}[t.step_id];
-  if (t.sales_workspace && salesLink) h += `<div class="btns"><a class="btn" data-sales-workspace="${esc(t.id)}" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">${salesLink}</a></div>`;
+  if (t.sales_workspace && salesLink) h += `<div class="btns"><a class="btn${t.step_id === 'П6/цена' ? ' pri' : ''}" data-sales-workspace="${esc(t.id)}" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">${salesLink}</a></div>`;
   if (t.positions) h += posHTML(t, wait);
   // Введённое при создании сделки не спрашиваем снова: показываем сводкой, поля — только пустые.
-  const known = S.editKnown?.[t.id] ? [] : t.fields.filter(f => f.collapse && f.value);
+  const invalidStored = f => (f.pattern && !new RegExp('^(?:' + f.pattern + ')$').test(fieldVal(t, f))) ||
+    (/Phone$/.test(f.key) && EntryxValidation.phoneError(fieldVal(t, f)));
+  const known = S.editKnown?.[t.id] ? [] : t.fields.filter(f => f.collapse && f.value && !invalidStored(f));
   if (known.length) h += `<div class="fcard">${known.map(f => `<div><span>${esc(f.label)}</span><b>${f.link && /^https:\/\//i.test(fieldVal(t, f)) ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть в 2ГИС</a>` : esc(fieldVal(t, f))}</b></div>`).join("")}</div><div class="btns"><button class="btn sm" data-edit-known="${esc(t.id)}">Изменить</button></div>`;
   if (t.fields.length > known.length) h += `<div class="fld">${t.fields.filter(f => !known.includes(f)).map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${f.key === 'salesRequirements' ? ` data-requirements="${esc(t.id)}"` : ''}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(fieldLabel(t, f))}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
   const count = t.fields.find(f => f.key === 'doorsCount');
@@ -827,13 +831,13 @@ function v5HTML(t) {
     // Несколько документов одной кнопкой (договор и спецификация): сначала выбрать каждый, потом отправить.
     for (const o of t.opts.filter(o => o.slots.length)) h += `<div class="doc-list">${o.slots.map(s => {
       const f = (S.slots[t.id] || {})[s.kind], c = (S.chk[t.id] || {})[s.kind];
-      const original = !f && sourceTz(t, s.kind);
+      const original = !f && savedSlot(t, s.kind);
       const fileState = !salesFile ? '' : c?.ok === false ? 'invalid' : f || original ? c?.busy ? '' : 'loaded' : 'required';
       const fileLabel = {invalid:'Ошибка · ',loaded:'Загружено · ',required:'Обязательно · '}[fileState] || '';
       const btn = `<button class="btn up ${fileState}" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic(fileState === 'loaded' ? 'check' : 'up', 18)}${upText(fileLabel + s.label, f ? (Array.isArray(f) ? f.map(x => x.name).join(", ") : f.name) : original?.name || "")}</button>`;
       const sl = c && c.seal, slBad = sl && (sl.status === "failed" || (sl.status === "done" && !sl.ok));
       const order = Array.isArray(f) && f.length > 1 ? f.map((x, i) => `<span class="hint">${i + 1}. ${esc(x.name)}${i ? ` <button class="btn sm" data-photo-up="${t.id}|${esc(s.kind)}|${i}">↑</button>` : ""}</span>`).join("") : "";
-      return btn + order + (original ? `<a class="hint" href="/files/${esc(original.id)}" target="_blank" rel="noopener">Открыть исходное ТЗ</a>` : "") + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
+      return btn + order + (original ? `<a class="hint" href="/files/${esc(original.id)}" target="_blank" rel="noopener">Открыть сохранённый файл</a>` : "") + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
         + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
         + (c && c.ask ? c.ask.map(q => `<span class="hint bad">${esc(q)}</span>`).join("") : "");
     }).join("")}</div>`;
@@ -846,11 +850,13 @@ function v5HTML(t) {
     }
     if ((up && up.slots.length) || t.attach?.length) h += '<span class="hint">Файл до 25 МБ: PDF, фото, Excel, Word.</span>';
     if ((up && up.slots.length) || t.attach?.length) h += StepExtras.slot(t.deal_id || S.pid,t.id,extraMode);
+    if (/^П7\/(?:[1-6]|риск)$/.test(t.step_id)) h += window.p7Block?.(t.id,S.agent,t.step_id,Object.keys(t.contract_drafts || {}).length === 2)||'';
     // Договор и спецификация в одной карточке про разные двери (квартирные / технические) — сказать до отправки.
     const dc = ((S.chk[t.id] || {}).contract || {}).doors, ds = ((S.chk[t.id] || {}).spec || {}).doors;
     if (dc && ds && dc !== ds) h += `<span class="hint bad">В договоре ${esc(dc.toLowerCase())} двери, а в спецификации ${esc(ds.toLowerCase())}. Проверьте, те ли это документы.</span>`;
     // Карточка только из слотов (договор и спецификация): кнопка ответа — когда все файлы выбраны и проверены.
-    h += t.step_id === 'П6/1' && !override ? negotiationActions(t, wait) : `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить" && !o.slots.length
+    if (err) h += `<span class="hint bad task-error" role="alert">${esc(err)}</span>`;
+    h += t.step_id === 'П6/цена' ? '' : t.step_id === 'П6/1' && !override ? negotiationActions(t, wait) : `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить" && !o.slots.length
       ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
       : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " aria-busy=\"true\"" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
     if (up && !up.slots.length && !t.attach?.length) h += StepExtras.slot(t.deal_id || S.pid,t.id,extraMode);
@@ -858,16 +864,15 @@ function v5HTML(t) {
   }
   if (wait) h += `<span class="hint">«${esc(wait)}» — отправляю…</span>`;
   if (S.note[t.id] && !wait) h += `<span class="hint">${esc(S.note[t.id])}</span>`;
-  if (err) h += `<span class="hint bad task-error" role="alert">${esc(err)}</span>`;
-  if (override) h += `<div class="btns"><button class="btn" data-replace="${esc(t.id)}">Загрузить другой файл</button><button class="btn" data-confirm-checks="${esc(t.id)}">Продолжить без проверки</button></div>`;
-  return `<div class="m task${t.branch ? " is-prob" : ""}" id="t-${t.id}" data-activity="${esc(t.id)}">${h}${waitButton(t)}</div>`;
+  if (override) h += `<div class="btns"><button class="btn" data-replace="${esc(t.id)}">Загрузить другой файл</button>${override.signature ? '<label><input type="checkbox" data-signature-confirm> Подписи проверил лично</label>' : ''}<button class="btn" data-confirm-checks="${esc(t.id)}">${override.signature ? 'Отправить с отметкой' : 'Продолжить без проверки'}</button></div>`;
+  return `<div class="m task${problem ? " is-prob" : ""}" id="t-${t.id}" data-activity="${esc(t.id)}">${h}${waitButton(t)}</div>`;
 }
 function logHTML(a, moved) {
   const at = new Date(a.at).getTime(), now = Date.now();
   let h = `<div class="m task is-done"><div class="tk-top"><span class="pill done">${ic("check", 12, 3)}${a.kept ? "Записано" : "Сделано"} · ${esc(relDay(at, now).toLowerCase())}, ${hm(at)}</span><span class="tk-meta">${esc(a.head)}</span></div><p class="tk-ask">${esc(a.ask || a.title)}</p></div>`;
   const mine = a.files.length ? `<div class="bub doc-bub">${a.files.map(docLink).join("")}</div>`
     : `<div class="bub">${esc(a.label)}${a.reason ? "\n" + esc(a.reason) : ""}</div>`;
-  h += `<div class="m me">${mine}</div>` + StepExtras.slot(S.pid,a.task_id);
+  h += `<div class="m me">${mine}</div>` + StepExtras.slot(S.pid,a.task_id,"read");
   let bot = a.reply ? `<p>${esc(a.reply)}</p>` : "";
   if (a.request) bot += requestSentHTML(a.request);
   if (a.signers && a.signers.length) bot += sgHTML(a.signers);
@@ -886,10 +891,10 @@ function renderRequired(t) {
   return kind === "Разные" ? Number(val("salesDoorsApartment")) + Number(val("salesDoorsInterior")) > 0
     : kind === "Квартирные" || kind === "Межкомнатные";
 }
-async function answer(t, i, files, confirmChecks = false) {
+async function answer(t, i, files, confirmChecks = false, signaturesReviewed = false) {
   const o = t.opts[i];
   if (!o || S.picked[t.id]) return;
-  const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: o.reason ? S.draft[`rsn:${t.id}:txt`] || "" : "", confirm_checks: confirmChecks};
+  const body = {agent: S.agent, task_id: t.id, opt: o.i, checks: checked(t), fields: {}, reason: o.reason ? S.draft[`rsn:${t.id}:txt`] || "" : "", confirm_checks: confirmChecks, signatures_reviewed: signaturesReviewed};
   for (const f of t.metric_fields || []) body.fields["metric:" + f.key] = S.draft["metric:" + t.id + ":" + f.key] || "";
   for (const key of ["lossReason","returnDate","returnOwner","shiftReason","claimPosition","claimReason","claimSource","claimReview","discountBudget","discountPercent"]) {
     const value = S.draft["metric:" + t.id + ":" + key];
@@ -908,8 +913,8 @@ async function answer(t, i, files, confirmChecks = false) {
       r = await sendAnswer();
     }
     let d = await r.json().catch(() => ({}));
-    if (r.status === 409 && d.advisory && !confirmChecks) {
-      (S.documentOverride ||= {})[t.id] = {i, files};
+    if (r.status === 409 && ((d.advisory && !confirmChecks) || (d.signature_review && !signaturesReviewed))) {
+      (S.documentOverride ||= {})[t.id] = {i, files, signature:d.signature_review, confirmChecks, signaturesReviewed};
     }
     if (!r.ok) throw new Error(d.detail || (r.status >= 500
       ? "Не удалось завершить действие. Обновите экран и проверьте статус задачи перед повторной попыткой."
@@ -997,6 +1002,8 @@ function clickAnswer(t, i, confirmChecks = false) {
       const wanted = o.need.includes(f.key) || (o.save && (f.required !== false ||
         (f.required_when && valueOf(f.required_when.key) === f.required_when.value)));
       if (wanted && !String(valueOf(f.key)).trim()) issues.push([field, "Заполните это поле."]);
+      else if (field.hasAttribute("data-phone") && EntryxValidation.phoneError(field.value)) issues.push([field, EntryxValidation.phoneError(field.value)]);
+      else if (field.value && f.pattern && !new RegExp('^(?:' + f.pattern + ')$').test(field.value)) issues.push([field, f.pattern_hint || 'Проверьте формат.']);
       else if (!field.validity.valid) issues.push([field, field.validationMessage]);
     }
     if (o.all) t.checks.forEach((_, index) => {
@@ -1008,7 +1015,7 @@ function clickAnswer(t, i, confirmChecks = false) {
     for (const slot of [...o.slots, ...(o.save ? (t.attach || []).filter(f => f.required ||
       (f.kind === "sales_render" && ["Квартирные","Межкомнатные"].includes(valueOf("salesDoorType")))) : [])]) {
       const button = card.querySelector(`button[data-kind="${CSS.escape(slot.kind)}"]`);
-      if (!(got[slot.kind] || sourceTz(t, slot.kind))) issues.push([button, "Приложите файл."]);
+      if (!(got[slot.kind] || savedSlot(t, slot.kind))) issues.push([button, "Приложите файл."]);
       else if (S.chk[t.id]?.[slot.kind]?.busy) issues.push([button, "Файл ещё проверяется."]);
     }
     if (EntryxValidation.show(issues)) return;
@@ -1025,7 +1032,7 @@ function clickAnswer(t, i, confirmChecks = false) {
     if (readyField && !isoOf(fieldVal(t, readyField))) {
       S.err[t.id] = "Укажите дату готовности по счёту завода."; renderPhone(); return;
     }
-    const miss = o.slots.filter(s => !got[s.kind] && !sourceTz(t, s.kind));
+    const miss = o.slots.filter(s => !got[s.kind] && !savedSlot(t, s.kind));
     if (miss.length) { S.err[t.id] = "Выберите файл: " + miss.map(s => "«" + s.label + "»").join(", "); renderPhone(); return; }
     if (o.slots.some(s => ((S.chk[t.id] || {})[s.kind] || {}).busy)) { S.err[t.id] = "Подождите: проверяю файл."; renderPhone(); return; }
     answer(t, i, [...o.slots.flatMap(filesFor), ...extra], confirmChecks);
@@ -1558,6 +1565,11 @@ document.addEventListener("click", e => {
       if (option.discount_request) {
         const percent = /([0-9]+(?:[.,][0-9]+)?)\s*%/.exec(note);
         if (percent) S.draft['metric:' + task.id + ':discountPercent'] = percent[1];
+        const budget = /бюджет\s*(?:заказчика)?\s*[:—-]?\s*([0-9][0-9 \u00a0]*(?:[.,][0-9]+)?)\s*(млн|тыс)?/iu.exec(note);
+        if (budget) {
+          const amount = Number(budget[1].replace(/\s/g,'').replace(',','.')) * ({млн:1e6, тыс:1e3}[budget[2]?.toLowerCase()] || 1);
+          if (amount > 0) S.draft['metric:' + task.id + ':discountBudget'] = String(amount);
+        }
       }
       delete S.draft[key];
       clickAnswer(task, option.i);
@@ -1648,7 +1660,12 @@ document.addEventListener("click", e => {
     return;
   }
   if (ds.editKnown) { (S.editKnown ||= {})[ds.editKnown] = true; renderPhone(); return; }
-  if (ds.replace) { delete S.documentOverride?.[ds.replace]; delete S.slots[ds.replace]; delete S.chk[ds.replace]; delete S.err[ds.replace]; renderPhone(); return; }
+  if (ds.replace) {
+    const card = t.closest('[data-activity]');
+    const slot = card.querySelector('button[data-slot].invalid') || card.querySelector('button[data-slot]');
+    if (slot) { slot.focus(); slot.scrollIntoView({block:'center'}); }
+    return;
+  }
   if (ds.photoUp) {
     const [tid, kind, i] = ds.photoUp.split("|"), list = S.slots[tid][kind].slice();
     [list[i - 1], list[i]] = [list[+i], list[i - 1]];
@@ -1656,7 +1673,12 @@ document.addEventListener("click", e => {
   }
   if (ds.confirmChecks) {
     const task = S.me?.tasks.find(x => x.id === ds.confirmChecks), pending = S.documentOverride?.[ds.confirmChecks];
-    if (task && pending) answer(task, pending.i, pending.files, true);
+    if (!task || !pending) return;
+    if (pending.signature) {
+      const check = t.closest('[data-activity]').querySelector('[data-signature-confirm]');
+      if (!check.checked) { EntryxValidation.show([[check,'Подтвердите, что проверили подписи лично.']]); return; }
+    }
+    answer(task, pending.i, pending.files, pending.confirmChecks || !pending.signature, pending.signaturesReviewed || pending.signature === true);
     return;
   }
   if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
@@ -1764,6 +1786,7 @@ document.addEventListener('click', event => {
   if (!preview) return;
   const date = document.querySelector(`[data-k="fld:${CSS.escape(preview.dataset.offerPreview)}:salesOfferDate"]`);
   const url = new URL(preview.href);
+  url.searchParams.set('preview','true');
   if (date?.value) url.searchParams.set('issued', date.value);
   else url.searchParams.delete('issued');
   preview.href = url;
@@ -1866,5 +1889,5 @@ window.addEventListener('hashchange', syncDealFromAddress);
 window.addEventListener('popstate', syncDealFromAddress);
 </script>
 <script src="/push-client.js" defer></script>
-<script src="/p7.js?v=2"></script><script src="/file-viewer.js?v=7"></script></body>
+<script src="/p7.js?v=3"></script><script src="/file-viewer.js?v=8"></script></body>
 </html>

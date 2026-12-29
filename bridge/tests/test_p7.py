@@ -89,6 +89,14 @@ class P7(unittest.TestCase):
         self.assertEqual([x for x in data["rows"] if x["state"] != "green"], [])
         self.assertIn("2 038 054,46", data["rows"][3]["reason"])
 
+    def test_contract_date_is_not_taken_from_delivery_clause(self):
+        from p7 import facts
+
+        contract = "Поставка до 26 февраля 2027 года.\nДоговор поставки № 1 от 28 декабря 2026 года."
+        self.assertEqual(facts(contract)["date"], "28.12.2026")
+        result = report(contract, "", {}, {}, {}, "П7/1", {})
+        self.assertIn("26.02.2027", result["rows"][0]["reason"])
+
     def test_differences(self):
         for n, k in [(2, 7), (3, 1), (4, 3), (5, 4), (6, 5), (7, 10), (8, 11), (12, 8)]:
             with self.subTest(case=n):

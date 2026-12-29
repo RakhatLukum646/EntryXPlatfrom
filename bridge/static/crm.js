@@ -115,6 +115,20 @@ async function api(url, body) {
       return api(url, { ...body, confirm_checks: true });
     throw Error(x.detail);
   }
+  if (r.status === 409 && x.signature_review && body && !body.signatures_reviewed) {
+    const dialog = document.createElement('dialog');
+    dialog.innerHTML = '<form method="dialog"><p></p><label><input type="checkbox" required> Подписи проверил лично</label><div class="row"><button type="button">Отмена</button><button value="yes">Отправить с отметкой</button></div></form>';
+    dialog.querySelector('p').textContent = x.detail;
+    dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
+    document.body.append(dialog);
+    const accepted = await new Promise(resolve => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), {once:true});
+      dialog.showModal();
+    });
+    dialog.remove();
+    if (accepted) return api(url, {...body, signatures_reviewed:true});
+    throw Error(x.detail);
+  }
   if (!r.ok)
     throw Error(
       typeof x.detail === "string"
@@ -367,13 +381,12 @@ function fields(d) {
         const value = v[k] ?? "",
           can = d.manage || allow.includes(k);
         let display = esc(value) || "—";
+        if (!editing && /Phone$/.test(k) && value) display = esc(EntryxValidation.phone(value));
         if (!editing && /^\d{4}-\d{2}-\d{2}$/.test(value)) display = esc(date(value));
         if (/Sum$|Cost$|Price$|salesRevenue|salesBudget|brigadeRate/.test(k))
           display = money(value);
         if (k === "objectAddress" && /^https?:\/\//i.test(v.gisLink))
           display += " " + link(v.gisLink, "2ГИС");
-        if (k === "siteChiefName" && f.salesChiefIsContact)
-          display += " · контакт заказчика";
         if (k === "customerAdvanceSum" && f.needCustomerAdvance)
           display =
             (num(d.total)
@@ -504,6 +517,7 @@ document.addEventListener('click', event => {
   if (!preview) return;
   const date = preview.closest('[data-task]')?.querySelector('[data-field="salesOfferDate"]');
   const url = new URL(preview.href);
+  url.searchParams.set('preview','true');
   if (date?.value) url.searchParams.set('issued', date.value);
   else url.searchParams.delete('issued');
   preview.href = url;
@@ -527,7 +541,6 @@ function task(t, i) {
       encodeURIComponent(t.agent) +
       "#deal=" +
       encodeURIComponent(deal.id);
-    if (/^П7\/(?:[1-6]|риск)$/.test(t.step_id)) html+=window.p7Block(t.id,t.agent,t.step_id);
     if (t.salesQuoteProgress) {
       const {accepted, pending} = t.salesQuoteProgress;
       html += `<p><b>Принятые просчёты · ${accepted} из 2</b></p>${pending.map(reason => `<p>${esc(reason)}</p>`).join("")}`;
@@ -541,17 +554,19 @@ function task(t, i) {
         const hidden = condition && t.inputs.find(other => other.key === condition.key)?.value !== condition.value;
         const control = f.choices?.length
           ? `<select data-field="${esc(f.key)}"><option value="">Выберите</option>${f.choices.map((x) => `<option ${f.value === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>`
-          : `<input data-field="${esc(f.key)}" type="${["date", "number"].includes(f.type) ? f.type : "text"}" value="${esc(f.value)}" ${f.inline ? 'data-inline="1"' : ""}>`;
+          : `<input data-field="${esc(f.key)}" type="${/Phone$/.test(f.key) ? "tel" : ["date", "number"].includes(f.type) ? f.type : "text"}" value="${esc(/Phone$/.test(f.key) ? EntryxValidation.phone(f.value) : f.value)}" ${/Phone$/.test(f.key) ? "data-phone" : ""} ${f.inline ? 'data-inline="1"' : ""}>`;
         return `<label ${condition ? `data-show-when="${esc(condition.key)}" data-show-value="${esc(condition.value)}"` : ''} ${hidden ? 'hidden' : ''}>${esc(f.label)}${f.required ? " *" : ""}<div class="row">${control}${db.fields[f.key] ? btn("saveField", "Записать", f.key) : ""}</div></label>`;
       })
       .join("");
     html += t.files
       .map(
         (k) =>
-          `<label class="drop">${esc(db.types[k] || k)} · Перетащите или выберите файл<input type="file" data-kind="${esc(k)}"></label>`,
+          `<label class="drop">${esc(db.types[k] || k)} · Перетащите или выберите файл<input type="file" data-kind="${esc(k)}"></label>` +
+          (t.contractDrafts?.[k] ? link('/files/' + encodeURIComponent(t.contractDrafts[k].id), t.contractDrafts[k].name) : ''),
       )
       .join("");
     if (t.files.length) html += StepExtras.slot(deal.id,t.id);
+    if (/^П7\/(?:[1-6]|риск)$/.test(t.step_id)) html+=window.p7Block(t.id,t.agent,t.step_id,Object.keys(t.contractDrafts || {}).length === 2);
     html += t.checks
       .map(
         (c) =>
@@ -1131,6 +1146,7 @@ async function answer(t, box, j) {
     const field = t.inputs.find(item => item.key === el.dataset.field);
     if (!el.value.trim() && (el.hasAttribute("data-inline") && t.compare && j === 0 ||
         o.save && field?.required && !field.value)) issues.push([el, "Заполните это поле."]);
+    else if (el.hasAttribute("data-phone") && EntryxValidation.phoneError(el.value)) issues.push([el, EntryxValidation.phoneError(el.value)]);
   }
   if (EntryxValidation.show(issues)) return;
   for (const el of box.querySelectorAll("[data-kind]"))

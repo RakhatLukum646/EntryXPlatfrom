@@ -7,7 +7,7 @@ function review({ disabled = false, failed = false, blocked = [] }) {
   const primary = { disabled };
   const box = {
     querySelector: selector => selector.includes('data-ans') ? primary : null,
-    querySelectorAll: () => [],
+    querySelectorAll: () => [{dataset:{kind:'sales_contract_draft'}, files:[{name:'contract.pdf'}]}],
   };
   const element = () => ({
     children: [], style: {},
@@ -20,6 +20,7 @@ function review({ disabled = false, failed = false, blocked = [] }) {
   vm.runInNewContext(source, {
     window: {}, MutationObserver: class { observe() {} },
     document: { head: element(), createElement: element, querySelectorAll: () => [panel], addEventListener() {} },
+    fileData: async file => ({name:file.name, data:''}),
     fetch: async () => ({ ok: !failed, status: failed ? 400 : 200, json: async () => result }),
   });
   return { primary, panel };

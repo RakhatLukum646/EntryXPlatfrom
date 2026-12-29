@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from core_context import can_see_task
@@ -27,7 +27,9 @@ class QuoteInput(BaseModel):
     lead_date: date | None = None
     lead_kind: str = Field(default='calendar', pattern='^(calendar|business)$')
     currency: str | None = Field(default=None, pattern='^(KZT|RUB|USD|EUR|CNY)$')
+    confirm_currency: bool = False
     payment_mode: str = Field(default='custom', pattern='^(prepaid|postpaid|custom)$')
+    prepayment_percent: float | None = Field(default=None, gt=0, le=100)
     terms: str = Field(default='', max_length=2000)
     status: str = Field(pattern='^(received|waiting|no_response)$')
     name: str = Field(default='', max_length=250)
@@ -249,7 +251,13 @@ def configure_workspace(app, crm, engine, lock):
             raise HTTPException(422, str(exc)) from None
         try:
             facts = read_quote(value.name, content, deal)
-            return {**facts, 'supplier_keys': factory_names(facts['supplier']) if facts.get('supplier') else []}
+            from engine import add_bank_days
+            today = datetime.now(BUSINESS_TZ).date()
+            days = facts.get('file_lead_days')
+            due = (add_bank_days(today, days) if facts.get('file_lead_kind') == 'business'
+                   else today + timedelta(days=days)) if days else None
+            return {**facts, 'file_lead_date': due.isoformat() if due else None,
+                    'supplier_keys': factory_names(facts['supplier']) if facts.get('supplier') else []}
         except ValueError as exc:
             return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
 
@@ -298,22 +306,39 @@ def configure_workspace(app, crm, engine, lock):
                     'discount_history': book.discount_history(deal['id']) if row[4] in ('yulia', 'manager', 'zhenya') else [],
                     'calculation_stale': bool(selected and latest and latest.get('quote_revision') != selected['id']),
                     'can_quote': row[4] == 'yulia', 'can_calculate': can_calculate,
+                    'can_select': can_calculate and row[2] == 'SALES_COMPARE',
                     'quote_progress': book.quote_progress(deal['id']) if row[4] == 'yulia' else None,
-                    'draft_login': login if can_calculate else None,
+                    'draft_login': login if can_calculate or row[4] == 'yulia' else None,
                     'calculation_draft': book.calculation_draft(deal['id'], (latest or {}).get('id')) if can_calculate else None,
                     'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',
                     'calculator_note': 'Правила из бизнес-прототипа. НДС 16%, двери 10%, замки 20%; технические двери: растаможка 0% по формуле файла. Значения настраиваются на сервере.',
                     'confirmed': book.latest(deal['id'], 'confirmed'), 'register': book.latest(deal['id'], 'contract_register')}
 
     @app.get('/api/sales/workspace/offer-draft')
-    def offer_draft(request: Request, task_id: str, agent: str, issued: date | None = None):
+    def offer_draft(request: Request, task_id: str, agent: str, issued: date | None = None, preview: bool = False):
         with lock:
             _, _, deal = context(request, task_id, agent)
             version = book.version(deal['id'])
             if not version:
                 raise HTTPException(422, 'Сначала сохраните калькуляцию')
             from urllib.parse import quote
-            name, content = book.offer_document(deal, version, issued or datetime.now(BUSINESS_TZ).date())
+            issued = issued or datetime.now(BUSINESS_TZ).date()
+            name, content = book.offer_document(deal, version, issued)
+            if preview:
+                from docx import Document
+                from html import escape
+                from io import BytesIO
+                doc = Document(BytesIO(content))
+                paragraphs = ''.join(f'<p>{escape(p.text)}</p>' for p in doc.paragraphs if p.text)
+                rows = ''.join('<tr>' + ''.join(f'<td>{escape(cell.text)}</td>' for cell in row.cells) + '</tr>'
+                               for row in doc.tables[0].rows)
+                download = '?' + escape(urlencode({'task_id': task_id, 'agent': agent, 'issued': issued.isoformat()}))
+                return HTMLResponse(
+                    '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+                    '<title>Коммерческое предложение</title><style>body{font:16px system-ui;margin:24px auto;padding:0 16px;max-width:840px}'
+                    'table{border-collapse:collapse;width:100%}td{padding:8px;border:1px solid #ddd}p:first-of-type{font-size:1.4rem;font-weight:bold}</style>'
+                    f'<a href="{download}">Скачать Word</a>{paragraphs}<table>{rows}</table></html>',
+                    headers={'Cache-Control': 'no-store'})
             return Response(content, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                             headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name),
                                      'Cache-Control': 'no-store'})
@@ -361,8 +386,13 @@ def configure_workspace(app, crm, engine, lock):
                 if not factory:
                     raise ValueError('Укажите завод.')
                 terms = {'prepaid':'Предоплата', 'postpaid':'Постоплата'}.get(value.payment_mode)
+                prepayment = value.prepayment_percent if value.payment_mode == 'prepaid' else 0 if value.payment_mode == 'postpaid' else None
+                if value.payment_mode == 'prepaid' and value.status == 'received' and prepayment is None:
+                    raise ValueError('Укажите процент предоплаты заводу.')
+                if prepayment:
+                    terms = f'{terms} {prepayment:g}%'
                 terms = ' · '.join(filter(None, (terms, value.terms.strip())))
-                from business_calendar import add_bank_days
+                from engine import add_bank_days
                 today = datetime.now(BUSINESS_TZ).date()
                 days = (value.lead_date - today).days if value.lead_date else value.lead_days
                 lead_kind = 'calendar' if value.lead_date else value.lead_kind
@@ -387,7 +417,10 @@ def configure_workspace(app, crm, engine, lock):
                     if price is not None:
                         from sales_book import number
                         number(price, 'Цена из просчёта', .01)
-                    currency = facts['currency'] or value.currency
+                    file_currency = facts['currency']
+                    if file_currency and value.currency and file_currency != value.currency and not value.confirm_currency:
+                        raise ValueError(f'В файле валюта {file_currency}, выбрана {value.currency}. Подтвердите валюту просчёта.')
+                    currency = value.currency or file_currency or (old or {}).get('currency')
                     if price is not None and not currency:
                         raise ValueError('Выберите валюту: в файле она не указана однозначно.')
                     if kept:
@@ -399,8 +432,13 @@ def configure_workspace(app, crm, engine, lock):
                 warnings = list(facts.get('warnings', []))
                 if facts.get('supplier') and factory_key(facts['supplier']) != factory_key(factory):
                     warnings.append(f'В файле поставщик {facts["supplier"]}, вы ввели «{factory}».')
-                if facts.get('file_lead_days') and facts['file_lead_days'] != days:
-                    warnings.append(f"В файле срок {facts['file_lead_days']} дней, по карточке — {days} дней.")
+                calendar_days = (add_bank_days(today, days) - today).days if days and lead_kind == 'business' else days
+                file_days = facts.get('file_lead_days')
+                if file_days:
+                    file_calendar = ((add_bank_days(today, file_days) - today).days
+                                     if facts.get('file_lead_kind') == 'business' else file_days)
+                    if file_calendar != calendar_days:
+                        warnings.append(f'Срок в файле в календарных днях: {file_calendar}. По карточке: {calendar_days}.')
                 if facts.get('file_terms') and ' '.join(facts['file_terms'].lower().split()) != ' '.join(value.terms.lower().split()):
                     warnings.append('Условия оплаты в файле отличаются от введённых: ' + facts['file_terms'])
                 requested = (step_of(row) or {}).get('discount_request') or {}
@@ -409,12 +447,12 @@ def configure_workspace(app, crm, engine, lock):
                     delta = (1 - Decimal(price) / Decimal(requested['price'])) * 100
                     warnings.append(f'Изменение цены: {delta:.2f}% снижения при запросе {requested["percent"]}%.'
                                     if delta >= 0 else f'Цена выросла на {-delta:.2f}%. Запрошена скидка {requested["percent"]}%.')
-                calendar_days = (add_bank_days(today, days) - today).days if days and lead_kind == 'business' else days
                 due = today + timedelta(days=calendar_days) if calendar_days is not None else None
                 record = book.add(deal['id'], 'quote', {'quote_id': identifier, 'factory': factory,
                     'lead_days': days, 'lead_kind': lead_kind, 'calendar_days': calendar_days,
                     'lead_date': due.isoformat() if due else None,
                     'terms': terms, 'terms_details': value.terms.strip(), 'payment_mode': value.payment_mode, 'status': value.status,
+                    'prepayment_percent': prepayment,
                     'price': str(price) if price is not None else None, 'currency': currency, 'document': document,
                     'positions': facts.get('positions') or [], 'warnings': warnings,
                     'unchecked': bool(read_failure), 'check_warning': read_failure,
@@ -433,8 +471,8 @@ def configure_workspace(app, crm, engine, lock):
     def select(value: Selection, request: Request, task_id: str, agent: str):
         with lock:
             login, row, deal = context(request, task_id, agent, True, ('manager',))
-            if row[2] not in ('SALES_COMPARE', 'SALES_NEGOTIATE'):
-                raise HTTPException(403, 'Завод выбирается в П4 или П6')
+            if row[2] != 'SALES_COMPARE':
+                raise HTTPException(403, 'Во время переговоров обновление просчёта запрашивает Юлия.')
             quote = book.quote(deal['id'], str(value.quote_id))
             if not quote or quote['status'] != 'received':
                 raise HTTPException(422, 'Выберите полученный просчёт завода')
@@ -613,6 +651,9 @@ def configure_workspace(app, crm, engine, lock):
         contracts=visible('contract_register')
         current={}
         for r in contracts:
+            deal = engine.crm.get('opportunities', r['deal_id'])
+            if deal:
+                r['manager'] = engine.person(deal, 'manager')
             r['previous']=r['deal_id'] in current
             current[r['deal_id']]=True
             check=book.latest(r['deal_id'],'p7_confirmation') or {}

@@ -42,7 +42,9 @@
   async function showExcel(body, href) {
     body.innerHTML = '<div class="fv-note">Открываю таблицу…</div>';
     try {
-      const response = await fetch(href + '?preview=excel', {credentials:"same-origin"});
+      const preview = new URL(href, location.href);
+      preview.searchParams.set("preview", "excel");
+      const response = await fetch(preview, {credentials:"same-origin"});
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Не удалось открыть таблицу");
       body.innerHTML = '<div class="fv-excel"><select aria-label="Лист Excel"></select><div></div></div>';
@@ -75,7 +77,25 @@
     try {
       const res = await fetch(href, {credentials: "same-origin"});
       if (!res.ok) throw new Error(res.status === 404 ? "Файл не найден" : "Не удалось открыть файл (" + res.status + ")");
-      const blob = await res.blob(), name = nameOf(res, label || "file");
+      const name = nameOf(res, label || "file");
+      if (!open || open.root !== root) return;
+      root.querySelector(".fv-name").textContent = name;
+      const excel = /\.(xlsx|xls|xlsm|ods|csv)$/i.test(name);
+      const save = address => {
+        const a = document.createElement("a");
+        a.href = address; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      };
+      if (excel) {
+        if (res.redirected && res.headers.get("content-type")?.includes("text/html")) throw new Error("Войдите заново и повторите попытку");
+        void showExcel(body, href);
+        q("save").disabled = false;
+        q("save").onclick = () => save(href);
+        if (!navigator.share || !navigator.canShare) {
+          await res.body?.cancel();
+          return;
+        }
+      }
+      const blob = await res.blob();
       if (!open || open.root !== root) return;
       const mime = blob.type.split(";")[0].toLowerCase();
       if (mime === "text/html" && res.redirected) throw new Error("Войдите заново и повторите попытку");
@@ -90,13 +110,13 @@
       const type = !mime || mime === "application/octet-stream" ? known.get(ext) || "application/octet-stream" : mime;
       const file = new File([blob], name, {type});
       open.url = URL.createObjectURL(file);
-      root.querySelector(".fv-name").textContent = name;
-      if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}#view=FitH" title="${esc(name)}"></iframe>`;
-      else if (/^image\//i.test(type)) body.innerHTML = `<img src="${open.url}" alt="${esc(name)}">`;
-      else if (/\.(xlsx|xls|xlsm|ods|csv)$/i.test(name)) void showExcel(body, href);
-      else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Нажмите «Скачать», чтобы открыть файл в другом приложении.</p></div>`;
+      if (!excel) {
+        if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}#view=FitH" title="${esc(name)}"></iframe>`;
+        else if (/^image\//i.test(type)) body.innerHTML = `<img src="${open.url}" alt="${esc(name)}">`;
+        else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Нажмите «Скачать», чтобы открыть файл в другом приложении.</p></div>`;
+      }
       q("save").disabled = false;
-      q("save").onclick = () => { const a = document.createElement("a"); a.href = open.url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); };
+      q("save").onclick = () => save(open.url);
       const share = q("share"), payload = {files: [file], title: name};
       try {
         if (!navigator.share || !navigator.canShare?.(payload)) return;
@@ -114,7 +134,7 @@
         }
       };
     } catch (e) {
-      body.innerHTML = `<div class="fv-note">${esc(e.message || "Не удалось открыть файл")}<p><a href="${esc(href)}" target="_blank" rel="noopener">Открыть в новой вкладке</a></p></div>`;
+      if (q("save").disabled) body.innerHTML = `<div class="fv-note">${esc(e.message || "Не удалось открыть файл")}<p><a href="${esc(href)}" target="_blank" rel="noopener">Открыть в новой вкладке</a></p></div>`;
     }
   }
 

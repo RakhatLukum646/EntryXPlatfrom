@@ -63,7 +63,7 @@ def normalize_phone(value):
     if len(digits) == 10:
         return "+7" + digits
     if len(digits) != 11 or digits[0] not in "78":
-        raise ValueError("Телефон контакта: укажите номер полностью, например +7 701 123 45 67")
+        raise ValueError("Проверьте номер: нужно 10 цифр после +7.")
     return "+7" + digits[1:]
 
 

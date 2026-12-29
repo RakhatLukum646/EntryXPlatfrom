@@ -15,8 +15,10 @@ const salesIntake = (() => {
   }
   choices('deal-types','doorType',types);
   choices('deal-channels','channel',channels);
-  fetch('/api/whoami').then(r=>r.ok?r.json():null).then(async user=>{
+  let draftKey;
+  const ready = fetch('/api/whoami').then(r=>r.ok?r.json():null).then(async user=>{
     if(!user)return;
+    draftKey = 'new-deal:' + user.login;
     const row=el('deal-manager-row'),pick=row.querySelector('select');
     row.hidden=false;
     if (!user.admin) {
@@ -28,11 +30,23 @@ const salesIntake = (() => {
     pick.required=true;
     const r=await fetch('/api/sales/managers');
     if(r.ok)pick.append(...(await r.json()).map(m=>new Option(m.name,m.login)));
-  }).catch(()=>{});
+  }).catch(()=>{}).then(async()=>{
+    if (!draftKey) return;
+    const saved = await EntryxFormDraft.read(draftKey);
+    if (!saved) return;
+    fill(saved.fields);
+    ({picked, spec, tzAnswer, checked, note} = saved);
+    file = picked[0];
+    refresh();
+    if (file && !spec) readFiles();
+  });
   const data = () => Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
   let file, reading, sending, chat, turns, note, error, spec, known = [], generation = 0;
   // Выбранные файлы (несколько фото — один документ), похожие сделки и ответы по файлу.
   let picked = [], dups = [], dupName = '', dupTimer, tzAnswer = '', checked = '';
+  function persist() {
+    if (draftKey) EntryxFormDraft.save(draftKey, {fields:data(), picked, spec, tzAnswer, checked, note});
+  }
   const question = d => !d.name?'Как называется ЖК или объект?':!d.customerCompany?'Кто заказчик?':'';
   function warning() {
     return dups.map(x => '<p>Похоже, сделка «'+esc(x.name)+'» уже есть ('+esc(x.stage)+', '+esc(x.manager)+').'+
@@ -97,21 +111,22 @@ const salesIntake = (() => {
     generation++;
     form.reset(); source.value=''; file=null; spec=null; picked=[]; dups=[]; dupName=''; tzAnswer=''; checked=''; chat=false; turns=[]; reading=false; note=''; error='';
   }
-  function open(edit=false) {
+  async function open(edit=false) {
+    await ready;
     if(sending)return;
-    if(!edit){reset();suggest(generation);}
+    if(!edit)suggest(generation);
     dialog.showModal();dialog.scrollTop=0;refresh();
   }
   function fill(fields) {
     for(const [k,v] of Object.entries(fields))
-      if(v && form.elements.namedItem(k)) form.elements.namedItem(k).value=v;
+      if(v && form.elements.namedItem(k)) form.elements.namedItem(k).value=k === 'contactPhone' ? EntryxValidation.phone(v) : v;
   }
   function message(key,text) {
     if(S.agent!=='manager'||!['a','today'].includes(key)||sending)return false;
     const prefix=/^\/?(?:новая сделка|созда(?:й|ть)(?: новую)? сделку|заведи(?: новую)? сделку)[\s:,.!–-]*/i;
     if(!chat && !prefix.test(text))return false;
     if(!chat && NEW_DEAL.test(text) && !/^новая сделка/i.test(text))return false;
-    if(!chat || (prefix.test(text)&&!question(data())&&!file)){reset();chat=true;suggest(generation);}
+    if(!chat){chat=true;suggest(generation);}
     const raw=text.replace(prefix,'').trim(), d=data();
     const fields={
       name:raw.match(/(?:^|[\s,])(ЖК\s+[^,;\n]+?)(?=\s+заказчик|[,;\n]|$)/i)?.[1],
@@ -131,7 +146,7 @@ const salesIntake = (() => {
     if(turns.length)turns[turns.length-1].reply=question(d);
     turns.push({text});
     if(key==='today')go('achat');
-    refresh();return true;
+    persist();refresh();return true;
   }
   function html() {
     if(!chat || S.agent!=='manager')return '';
@@ -157,7 +172,7 @@ const salesIntake = (() => {
   }
   async function readFiles() {
     const selected=picked[0];
-    file=selected;spec=null;tzAnswer='';checked='';reading=true;error='';note='Разбираю спецификацию…';refresh();
+    file=selected;spec=null;tzAnswer='';checked='';reading=true;error='';note='Разбираю спецификацию…';persist();refresh();
     const body=new FormData();picked.forEach(f=>body.append('file',f));
     const batch=picked;
     try {
@@ -167,12 +182,12 @@ const salesIntake = (() => {
       fill(Object.fromEntries(Object.entries(result.fields).filter(([k])=>!current[k])));
       spec=result;
       note=result.warning || result.summary || 'ТЗ';
-    }catch(e){if(batch===picked){error=e.message;file=null;picked=[];}}
-    finally{if(batch===picked||!picked.length){reading=false;refresh();}}
+    }catch(e){if(batch===picked){error=e.message;note='Не удалось распознать';}}
+    finally{if(batch===picked){reading=false;persist();refresh();}}
   }
   source.onchange=()=>{
     if(!source.files[0]||sending||data().startStage==='DOGOVOR')return;
-    if(!dialog.open&&!chat){reset();chat=true;suggest(generation);}
+    if(!dialog.open&&!chat){chat=true;suggest(generation);}
     picked=Array.from(source.files);source.value='';
     readFiles();
   };
@@ -186,7 +201,7 @@ const salesIntake = (() => {
       el(reading ? 'deal-upload' : 'sale-file-actions'),
       reading ? 'Дождитесь распознавания файла.' : 'Ответьте на вопрос о документе или подтвердите сводку.'
     ]);
-    if(issues.length){if(!dialog.open)open(true);EntryxValidation.show(issues);return;}
+    if(issues.length){if(!dialog.open)await open(true);EntryxValidation.show(issues);return;}
     if(dups.length)d.confirmedDuplicate=true;  // кнопка уже называется «Всё равно создать»
     if(useSource&&tzAnswer)d.tzAnswer=tzAnswer;
     if(useSource&&checked)d.summaryChecked=checked;
@@ -197,6 +212,7 @@ const salesIntake = (() => {
       if(withSource)picked.forEach(f=>body.append('file',f));
       const result=await request(withSource?'with-source':'deals',withSource?{body}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
       dialog.close();reset();
+      if (draftKey) await EntryxFormDraft.clear(draftKey);
       if(document.body.classList.contains('mobile-shell-open')||S.agent!=='manager'){location.assign(result.url);return;}
       await loadMe();go('pchat',result.id);
     }catch(e){error=e.message;dupName='';}
@@ -205,7 +221,7 @@ const salesIntake = (() => {
   el('deal-upload').onclick=()=>source.click();
   el('new-deal-cancel').onclick=()=>dialog.close();
   dialog.onclose=()=>{if(chat)refresh();};
-  form.oninput=()=>{EntryxValidation.clear(form);refresh();};
+  form.oninput=()=>{EntryxValidation.clear(form);persist();refresh();};
   form.onsubmit=e=>{e.preventDefault();e.stopPropagation();create();};
   document.addEventListener('click',e=>{
     const b=e.target.closest('button,input');
@@ -214,17 +230,19 @@ const salesIntake = (() => {
     if(b.dataset.saleTz){
       tzAnswer=b.dataset.saleTz;
       if(tzAnswer==='no'){file=null;spec=null;picked=[];tzAnswer='';error='Файл не приложен: загрузите ТЗ заказчика или создайте сделку без него.';}
-      refresh();
+      persist();refresh();
     }
-    if(b.dataset.saleCheck){checked=b.dataset.saleCheck;refresh();}
+    if(b.dataset.saleCheck){checked=b.dataset.saleCheck;persist();refresh();}
     if(b.dataset.saleUp){const i=+b.dataset.saleUp;picked=[...picked];[picked[i-1],picked[i]]=[picked[i],picked[i-1]];readFiles();}
     if(b.matches('[data-sale-edit]'))open(true);
-    if(b.matches('[data-sale-discard]') && chat && !sending){
+    if(b.matches('[data-sale-discard]') && !sending){
       if(!confirm('Удалить черновик сделки? Введённые данные и вложения будут очищены.'))return;
       reset();
+      if (draftKey) EntryxFormDraft.clear(draftKey);
       EntryxValidation.clear(form);
-      renderPhone();
-      el('in-a')?.focus();
+      refresh();
+      if(dialog.open) form.elements.name.focus();
+      else {renderPhone();el('in-a')?.focus();}
       return;
     }
     if(b.matches('[data-sale-create]'))create();
