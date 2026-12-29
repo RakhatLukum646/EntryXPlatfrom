@@ -50,7 +50,20 @@ def norm(x):
 
 
 def num(x):
-    return D(str(x).replace(" ", "").replace("\xa0", "").replace(",", "."))
+    return D(re.sub(r"\s+", "", str(x)).replace(",", "."))
+
+
+def contract_advance(text, amount):
+    from doc_check import ADVANCE_SUM, PERCENT, advance_terms
+
+    terms = advance_terms(text)
+    stated = next((match.group(2) for line in terms if (match := ADVANCE_SUM.search(line))), None)
+    percentage = next((match.group(1) for line in terms if (match := PERCENT.search(line))), None)
+    if stated is not None:
+        return num(stated)
+    if amount is not None and percentage is not None and 0 <= num(percentage) <= 100:
+        return num(amount) * num(percentage) / 100
+    return None
 
 
 def cash(x):
@@ -394,7 +407,11 @@ def report(
         if signed
         else "Подписи проверяются на этапах 5 и 6",
     )
-    sums = [amount, total(s, {}), offer.get("total"), calc.get("contract")]
+    from doc_table import parse_table, tables
+    from sales_quote_reader import customer_position_name
+    structured, _ = max(filter(None, map(parse_table, tables(s))), key=lambda parsed: len(parsed[0]), default=([], None))
+    spec_total = total(s, {"items": structured})
+    sums = [amount, spec_total, offer.get("total"), calc.get("contract")]
     known_sums = {num(x).quantize(D(".01")) for x in sums if x is not None}
     diff = len(known_sums) > 1
     row(
@@ -406,23 +423,31 @@ def report(
         ) + (f" · Разница {cash(max(known_sums) - min(known_sums))}" if diff else ""),
         lines(r"итого|всего|сумма договора|стоимость договора", *src[:2]),
     )
-    from doc_table import parse_table, tables
-    structured, _ = max(filter(None, map(parse_table, tables(s))), key=lambda parsed: len(parsed[0]), default=([], None))
     counts = []
     wrong = []
     matched_items = set()
     for r in calc.get("rows", []):
-        name = r["name"]
+        name = customer_position_name(r["name"]) if not (r.get("input") or {}).get("source_sheet") else r["name"]
         qty = num(r["quantity"])
         code = find(r"([A-Za-zА-Яа-я]{1,8}-?\d{1,5})\b", name)
         if structured:
-            exact = [item for item in structured if norm(item["name"]) == norm(name)
-                     or (code and re.search(r"(?<!\w)" + re.escape(code) + r"(?!\w)", item["name"], re.I))]
+            available = [item for item in structured if id(item) not in matched_items]
+            exact = [item for item in available if norm(item["name"]) == norm(name)]
+            if not exact and code:
+                exact = [item for item in available if re.search(r"(?<!\w)" + re.escape(code) + r"(?!\w)", item["name"], re.I)]
             if not exact and len(calc["rows"]) == len(structured) == 1 and norm(name) in ("дверь", "двери"):
                 exact = [item for item in structured if re.search(r"\bдвер[ьи]\b", item["name"], re.I)]
             if not exact:
                 wrong.append(f"{name}: нет в спецификации")
                 continue
+            if r.get("unit_price") is not None and len(exact) > 1:
+                priced = [item for item in exact if item["price"] is not None
+                          and abs(num(item["price"]) - num(r["unit_price"])) <= D(".02")]
+                single = next((item for item in priced if num(item["qty"]) == qty), None)
+                if single is not None:
+                    exact = [single]
+                elif priced and sum(num(item["qty"]) for item in priced) == qty:
+                    exact = priced
             matched_items.update(id(item) for item in exact)
             actual = sum(num(item["qty"]) for item in exact)
             counts.append(f"{name} · {actual} / {qty}")
@@ -597,14 +622,16 @@ def report(
                 ),
             )
     no_advance = fields.get("needCustomerAdvance", deal.get("needCustomerAdvance")) in (False, "Не нужен")
-    advance = num(amount) * num(f["advance"]) / 100 if amount and f["advance"] else D(0) if no_advance else None
+    advance = contract_advance(c, amount)
+    if advance is None and no_advance:
+        advance = D(0)
     factory_costs = [num(x["factory_kzt"]) * num(x["quantity"]) for x in calc.get("rows", []) if x.get("factory_kzt")]
     prepayment = deal.get("factoryPrepaymentPercent")
     factory = sum(factory_costs, D(0)) * num(prepayment) / 100 if prepayment is not None and factory_costs else None
     rate = f'{num(prepayment):g}%' if prepayment is not None else 'процент аванса не указан'
     gap = cash(max(D(0), factory - advance)) if advance is not None and factory is not None else 'не определён'
     f["finance"] = (
-        f"Аванс {cash(advance)} · заводу {rate}: {cash(factory)} · кассовый разрыв {gap} · остаток через {f['paymentDays'] or '—'} дн."
+        f"Аванс заказчика по договору {cash(advance)} · предоплата заводу {rate}: {cash(factory)} · кассовый разрыв {gap} · остаток через {f['paymentDays'] or '—'} дн."
     )
     return dict(rows=rows, facts=f, changed=changed)
 

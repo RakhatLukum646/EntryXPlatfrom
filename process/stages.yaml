@@ -655,8 +655,6 @@ stages:
         info:
         - label: Оплата после поставки, дней
           value: '{paymentDays}'
-        - label: Аванс, ₸
-          value: '{customerAdvanceSum}'
       - id: П7/3
         role: zhenya
         card: П7/3

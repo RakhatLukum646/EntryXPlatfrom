@@ -21,6 +21,7 @@
 .calc-total-row{display:flex;justify-content:space-between;gap:12px;padding:4px 0}
 .calc-total-row strong{text-align:right}
 .calc-version{text-align:left}
+.calc-version[aria-pressed="true"]{background:#edf3ff;border-color:#3669d6;box-shadow:0 0 0 1px #3669d6}
 .calc-version small{display:block;color:#626c7b}
 .calc-current{color:#226949;font-weight:650}
 @media(max-width:600px){
@@ -104,6 +105,7 @@ function rememberDraft() {
 }
 function scheduleDraft() {
   if (!state.can_calculate) return;
+  clearCalculation();
   pendingDraft = {base_version:baseVersion(),revision:draftRevision,rows:structuredClone(positions),common:{...common}};
   rememberDraft();
   if (estimate) {
@@ -153,7 +155,7 @@ function defaultPosition(){return {name:'',kind:state?.deal?.door_kind||'apartme
 function quotePositions(q) {
   const source = q.positions?.length ? q.positions : Number(q.price) > 0 && Number(q.quantity) > 0 ?
     [{name:'Двери', quantity:q.quantity, factory_price:Number(q.price)/Number(q.quantity)}] : [];
-  return source.map(p=>({...defaultPosition(),name:p.name,kind:state.deal.door_kind,quantity:p.quantity,
+  return source.map(p=>({...defaultPosition(),name:p.name,source_sheet:p.source_sheet||'',kind:state.deal.door_kind,quantity:p.quantity,
     factory_price:p.factory_price,currency:q.currency||'KZT',rate:!q.currency||q.currency==='KZT'?1:''}));
 }
 function quoteHistory(box, quote) {
@@ -194,11 +196,16 @@ function quoteHistory(box, quote) {
 }
 function refreshQuotePositions(current, parsed) {
   const key = name => String(name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const same = (row, next) => {
+    if (row.source_sheet) return key(row.name) === key(next.name) && row.source_sheet === next.source_sheet;
+    return key(row.name) && (key(row.name) === key(next.name) ||
+      (next.source_sheet && key(row.name) === key(next.name + ' · ' + next.source_sheet)));
+  };
   const single = current.length === 1 && parsed.length === 1;
   const matched = new Set();
   const result = parsed.map(next => {
     const candidates = single ? [0] : current.flatMap((row, index) =>
-      key(row.name) && key(row.name) === key(next.name) ? [index] : []);
+      same(row,next) ? [index] : []);
     if (!candidates.length) return next;
     const [index] = candidates;
     if (candidates.length > 1 || matched.has(index)) {
@@ -206,7 +213,7 @@ function refreshQuotePositions(current, parsed) {
     }
     matched.add(index);
     const previous = current[index];
-    return {...previous, name:next.name, quantity:next.quantity, factory_price:next.factory_price,
+    return {...previous, name:next.name, source_sheet:next.source_sheet, quantity:next.quantity, factory_price:next.factory_price,
       currency:next.currency, rate:previous.currency === next.currency ? previous.rate : next.rate};
   });
   if (current.some((row, index) => !matched.has(index) && row.manual?.length)) {
@@ -235,8 +242,15 @@ function control([key,label,type], value, change) {
     if (type==='number') {input.min='0';input.step=key==='quantity'?'1':'any';}
   }
   input.value=String(value??'');
+  input.dataset.calcField=key;
   input.disabled=!state.can_calculate;
-  input.oninput=()=>{change(key,key==='sez'?input.value==='true':input.value);requestId=null;scheduleDraft();};
+  input.oninput=()=>{
+    if(busy) return;
+    change(key,key==='sez'?input.value==='true':input.value);
+    requestId=null;
+    scheduleDraft();
+    queueMicrotask(calculationIssues);
+  };
   wrap.append(input);
   return wrap;
 }
@@ -319,7 +333,18 @@ function renderPositions() {
       mark.textContent=labels.length>2?'Своих значений: '+labels.length:labels.join(' · ');
     };
     function editPosition(key,value){
+      const changedCurrency=key==='currency' && row.currency!==value;
       row[key]=value;
+      if(changedCurrency && value!=='KZT'){
+        row.rate='';
+        manual.delete('rate');
+        row.manual=[...manual];
+        const ownRate=details.querySelector('[data-calc-field="rate"]');
+        if(ownRate)ownRate.value='';
+        common.rate='';
+        commonCollapsed=false;
+        renderCommon();
+      }
       if(key in ownNames){
         if(value==='')manual.delete(key);
         else manual.add(key);
@@ -409,20 +434,66 @@ function renderHistory(){
     button.append(node('strong','Расчёт '+(index+1)),
       node('small',new Date(version.at).toLocaleString('ru-RU')+' · '+moneyLabel(version.contract)));
     if(version.reason)button.append(node('small',version.reason));
+    button.dataset.calcVersion=version.id;
+    button.setAttribute('aria-pressed',String(viewed?.id===version.id));
     if(index===versions.length-1)button.append(node('span','Действует','calc-current'));
     button.onclick=()=>{
-      loadInputs(version);showResult(version);renderPositions();
+      loadInputs(version);showResult(version);renderPositions();renderHistory();
       requestId=null;
       $('calc-reason').value='';
     };
     return button;
   }));
 }
-async function refreshTotals() {
-  if (!positions.length || rateMissing() || positions.some(row => !String(row.name||'').trim() || !(Number(row.factory_price)>0))) {
-    $('totals').hidden=true;
-    return;
+function clearCalculation() {
+  viewed=null;
+  $('totals').hidden=true;
+  $('calc-file').hidden=true;
+  for(const row of $('positions').querySelectorAll('[data-position]')) {
+    row.cells[3].textContent='—';
+    row.cells[4].textContent='—';
   }
+  for(const version of $('versions').querySelectorAll('[data-calc-version]')) version.setAttribute('aria-pressed','false');
+}
+function calculationIssues({focus=false}={}) {
+  const calculator=$('calculator'), issues=[];
+  EntryxValidation.clear(calculator);
+  const add=(root,key,reason)=>issues.push([root?.querySelector('[data-calc-field="'+key+'"]'),reason]);
+  const commonRoot=$('common-costs');
+  const valid=(value,min)=>value!==''&&Number.isFinite(Number(value))&&Number(value)>=min;
+  positions.forEach((row,i)=>{
+    const detail=$('positions').querySelector('[data-position="'+i+'"]')?.nextElementSibling;
+    const own=new Set(row.manual||[]);
+    if(!String(row.name||'').trim())add(detail,'name','Укажите название позиции.');
+    if(!Number.isInteger(Number(row.quantity))||Number(row.quantity)<1)add(detail,'quantity','Укажите целое количество больше нуля.');
+    if(!valid(row.factory_price,0.01))add(detail,'factory_price','Укажите цену завода больше нуля.');
+    if(row.currency!=='KZT'&&own.has('rate')&&!valid(row.rate,0.000001))add(detail,'rate','Укажите курс к тенге больше нуля.');
+    if(own.has('markup')&&!valid(row.markup,0))add(detail,'markup','Наценка не может быть отрицательной.');
+  });
+  if(positions.some(row=>row.currency!=='KZT'&&!row.manual?.includes('rate'))&&!valid(common.rate,0.000001))
+    add(commonRoot,'rate','Укажите курс к тенге для выбранной валюты.');
+  if(!valid(common.markup,0))add(commonRoot,'markup','Наценка не может быть отрицательной.');
+  if(focus&&issues.length){
+    for(const [input] of issues){
+      const detail=input?.closest('.position-detail-row');
+      if(detail){detail.hidden=false;detail.previousElementSibling.querySelector('.position-toggle').setAttribute('aria-expanded','true');}
+      const advanced=input?.closest('details');
+      if(advanced)advanced.open=true;
+    }
+    EntryxValidation.show(issues);
+  }else{
+    for(const [input,reason] of issues) {
+      if(!input||input.closest('[hidden]'))continue;
+      input.classList.add('entryx-invalid');
+      input.setAttribute('aria-invalid','true');
+      input.after(node('span',reason,'entryx-field-error'));
+    }
+  }
+  return issues.length || !positions.length;
+}
+async function refreshTotals() {
+  if (busy) return;
+  if (calculationIssues()) { clearCalculation(); return; }
   const snapshot = JSON.stringify([positions,common]);
   try {
     const value = await api('/preview',payload());
@@ -436,7 +507,7 @@ async function refreshTotals() {
       }
     });
   } catch {
-    if (snapshot === JSON.stringify([positions,common])) $('totals').hidden=true;
+    if (snapshot === JSON.stringify([positions,common])) clearCalculation();
   }
 }
 function draftLink(){
@@ -678,35 +749,39 @@ $('from-quote').onclick=()=>{
 const payload=()=>({request_id:requestId||=(uid()),base_version:baseVersion(),draft_revision:draftRevision,
   rows:positions,common,reason:$('calc-reason').value.trim()});
 $('calc-reason').oninput=()=>{requestId=null;};
-$('save-version').onclick=()=>action(async()=>{
-  const fields=[...$('calculator').querySelectorAll('input:not(:disabled),select:not(:disabled)')];
-  fields.forEach(field=>field.disabled=true);
-  try {
-    if(estimate){
-      const input=payload();
-      const result=await api('/preview',input);
-      const version={...result,id:input.request_id,at:new Date().toISOString(),
-        inputs:structuredClone(input.rows),common:{...input.common},reason:input.reason};
-      const next=[...estimateVersions,version];
-      try {localStorage.setItem(draftKey()+':history',JSON.stringify(next));}
-      catch {throw Error('В браузере не удалось сохранить расчёт. Освободите место и повторите.');}
-      estimateVersions=next;
-      requestId=null;
-      pendingDraft=null;
-      rememberDraft();
+$('save-version').onclick=()=>{
+  if(busy) return;
+  if(calculationIssues({focus:true})){clearCalculation();return;}
+  action(async()=>{
+    const input=structuredClone(payload());
+    const fields=[...$('calculator').querySelectorAll('input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')];
+    fields.forEach(field=>field.disabled=true);
+    try {
+      if(estimate){
+        const result=await api('/preview',input);
+        const version={...result,id:input.request_id,at:new Date().toISOString(),
+          inputs:structuredClone(input.rows),common:{...input.common},reason:input.reason};
+        const next=[...estimateVersions,version];
+        try {localStorage.setItem(draftKey()+':history',JSON.stringify(next));}
+        catch {throw Error('В браузере не удалось сохранить расчёт. Освободите место и повторите.');}
+        estimateVersions=next;
+        requestId=null;
+        pendingDraft=null;
+        rememberDraft();
+        $('calc-reason').value='';
+        showResult(version);
+        renderHistory();
+        return;
+      }
+      await flushDraft();
+      const v=await api('/calculations',{...input,draft_revision:draftRevision});
+      draftRevision=null;requestId=null;
       $('calc-reason').value='';
-      showResult(version);
-      renderHistory();
-      return;
-    }
-    await flushDraft();
-    const v=await api('/calculations',payload());
-    draftRevision=null;requestId=null;
-    $('calc-reason').value='';
-    showResult(v);await load(false);
-    $('draft-file').focus();
-  } finally { fields.forEach(field=>field.disabled=false); }
-});
+      showResult(v);await load(false);
+      $('draft-file').focus();
+    } finally { fields.forEach(field=>field.disabled=false); }
+  });
+};
 $('offer-form').onsubmit=e=>{
   e.preventDefault();
   action(async()=>{

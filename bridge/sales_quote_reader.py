@@ -10,6 +10,11 @@ import doc_table
 FACTORY_ALIASES = {'гладиум': 'гладиумсервис'}
 
 
+def customer_position_name(name):
+    """Remove the legacy worksheet suffix from saved calculation rows."""
+    return re.sub(r'\s+·\s+(?:просч[её]т|блок\s*\d+|паркинг)\s*$', '', name, flags=re.I)
+
+
 def normalize_factory(name):
     return re.sub(r'[^\w]|_', '', re.sub(r'\b(?:ооо|тоо)\b', '', name.casefold()))
 
@@ -176,7 +181,7 @@ def structured_quote(name, data, text):
             rows, blank_footer=suffix == '.xlsx', header=None if suffix == '.xlsx' else header)
         if index < len(labels):
             for position, _ in parsed:
-                position['name'] = f"{position['name']} · {labels[index]}"
+                position['source_sheet'] = labels[index]
         entries.extend(parsed)
         incomplete |= bad
         per_sheet.append((sum((amount for _, amount in parsed), Decimal(0)), totals[-1] if totals else None, bool(parsed)))

@@ -748,6 +748,8 @@ def step_of(row: tuple) -> dict | None:
         elif step_id in ("П4/1", "П5/1"):
             current = STEP_CATALOG[step_id]
             step.update(ask=current["ask"], docs=current["docs"], options=current["options"], checks=[])
+        elif step_id == "П7/2":
+            step["info"] = STEP_CATALOG[step_id]["info"]
         elif step_id == "П7/6":
             definitions = {f["key"]: f for f in STEP_CATALOG[step_id]["fields"]
                            if f["key"] in ("siteChiefName", "siteChiefPhone", "salesOriginals")}

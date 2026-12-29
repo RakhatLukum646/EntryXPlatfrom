@@ -275,7 +275,9 @@ class SalesWorkspaceTests(unittest.TestCase):
         preview = self.client.post(self.url('/quotes/preview'), json=upload)
         self.assertEqual(preview.status_code, 200, preview.text)
         self.assertEqual((preview.json()['price'], preview.json()['quantity']), ('5000', 10))
+        self.assertEqual(preview.json()['positions'][-1]['source_sheet'], '4')
         self.assertIn('Блок 4', preview.json()['positions'][-1]['name'])
+        self.assertFalse(preview.json()['positions'][-1]['name'].endswith(' · 4'))
         self.assertIsNone(preview.json()['currency'])
         payload = {**upload,'factory':'Лидер','lead_days':5,'lead_kind':'business','payment_mode':'postpaid','status':'received'}
         self.assertEqual(self.client.post(self.url('/quotes'), json=payload).status_code, 422)
@@ -426,7 +428,7 @@ class SalesWorkspaceTests(unittest.TestCase):
 
     def test_offer_draft_uses_saved_version_and_company_working_days(self):
         self.ready()
-        result=self.client.post(self.url('/calculations','П4/1','manager'),json={'request_id':str(uuid4()),'rows':[self.row_input(name='Завод А — Двери')]}).json()
+        result=self.client.post(self.url('/calculations','П4/1','manager'),json={'request_id':str(uuid4()),'rows':[self.row_input(name='Завод А — Двери · Просчёт')]}).json()
         response=self.client.get(self.url('/offer-draft','П4/1','manager')+'&issued=2026-12-08')
         self.assertEqual(response.status_code,200,response.text[:100])
         from delivery_docs import extract
@@ -434,6 +436,7 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.assertIn('116 000 ₸',parsed['text'])
         self.assertIn('23.12.2026',parsed['text'])
         self.assertNotIn('Завод А',parsed['text'])
+        self.assertNotIn('· Просчёт',parsed['text'])
         preview=self.client.get(self.url('/offer-draft','П4/1','manager')+'&issued=2026-12-08&preview=true')
         self.assertEqual(preview.status_code,200)
         self.assertIn('Скачать Word',preview.text)

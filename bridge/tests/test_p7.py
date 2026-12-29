@@ -97,6 +97,21 @@ class P7(unittest.TestCase):
         result = report(contract, "", {}, {}, {}, "П7/1", {})
         self.assertIn("26.02.2027", result["rows"][0]["reason"])
 
+    def test_spec_total_and_legacy_names_without_footer(self):
+        contract = "Договор поставки № 1. Стоимость договора 120 000 тенге."
+        spec = "| Наименование | Количество | Цена |\n| Дверь А | 2 | 60 000 |"
+        calc = {"contract": "120000", "rows": [{"name":"Дверь А · Просчёт", "quantity":2, "unit_price":"60000"}]}
+        result = report(contract, spec, {}, calc, {"total":"120000"}, "П7/1", {})
+        self.assertEqual(result["rows"][6]["state"], "green", result["rows"][6])
+        self.assertEqual(result["rows"][7]["state"], "green", result["rows"][7])
+
+    def test_finance_prefers_explicit_contract_advance_to_calculated_value(self):
+        contract = "Договор поставки № 1. Стоимость договора 120 000 тенге. Аванс (25 %) составляет 28 000,50 ₸."
+        result = report(contract, "", {"customerAdvanceSum": "31000"}, {"contract": "130000"}, {}, "П7/2", {})
+        finance = result["facts"]["finance"]
+        self.assertIn("28 000,50 ₸", finance)
+        self.assertNotIn("31 000", finance)
+
     def test_differences(self):
         for n, k in [(2, 7), (3, 1), (4, 3), (5, 4), (6, 5), (7, 10), (8, 11), (12, 8)]:
             with self.subTest(case=n):

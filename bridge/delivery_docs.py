@@ -122,7 +122,21 @@ def total(text, summary):
             return doc_table.number(numbers[-1])
     matches = re.findall(r"(?:итого(?:\s+к\s+оплате)?|всего\s+на\s+сумму|на\s+сумму|сумма(?:\s+доверенности)?)"
                          r"\s*[:=—-]?\s*(\d[\d \u00a0\u202f]*(?:[.,]\d{1,2})?)", text, re.I)
-    return doc_table.number(matches[-1].strip()) if matches else None
+    if matches:
+        return doc_table.number(matches[-1].strip())
+    items = summary.get("items") or []
+    if items and len(items) == (summary.get("totals") or {}).get("positions", len(items)):
+        line_totals = []
+        for item in items:
+            row_total = amount(item.get("sum"))
+            if row_total is None:
+                price, quantity = amount(item.get("price")), amount(item.get("qty"))
+                if price is None or quantity is None:
+                    return None
+                row_total = price * quantity
+            line_totals.append(row_total)
+        return doc_table.number(str(sum(line_totals)))
+    return None
 
 
 def split(text):

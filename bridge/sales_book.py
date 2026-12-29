@@ -386,6 +386,7 @@ class SalesBook:
     def offer_document(self, deal, version, issued):
         from business_calendar import add_bank_days
         from docx import Document
+        from sales_quote_reader import customer_position_name
 
         document = Document()
         document.add_heading('Коммерческое предложение', 0)
@@ -402,7 +403,9 @@ class SalesBook:
         names = '|'.join(re.escape(name) for name in sorted(factories - {''}, key=len, reverse=True))
         supplier = re.compile(r'(?<!\w)(?:' + names + r')(?!\w)', re.I) if names else None
         for row in version['rows']:
-            name = supplier.sub('', row['name']).strip(' «»()\t-–—,') if supplier else row['name']
+            name = row['name'] if row.get('input', {}).get('source_sheet') else customer_position_name(row['name'])
+            if supplier:
+                name = supplier.sub('', name).strip(' «»()\t-–—,')
             for cell, text in zip(table.add_row().cells, (name or 'Двери', row['quantity'], kzt(row['unit_price']), kzt(row['contract']))):
                 cell.text = str(text)
         document.add_paragraph('Итого: ' + kzt(version['contract']))
@@ -835,6 +838,7 @@ class SalesBook:
             text = text_of(contract)
             if text:
                 from doc_table import meta
+                from p7 import contract_advance
                 try:
                     signed_on = datetime.strptime(meta(text).get('date') or '', '%d.%m.%Y').date()
                 except ValueError:
@@ -851,12 +855,10 @@ class SalesBook:
                     values['needCustomerAdvance'] = facts.get('needCustomerAdvance') == 'Нужен'
                 values.update(contract_values(text))
                 pct = next((PERCENT.search(s) for s in advance_terms(text) if PERCENT.search(s)), None)
-                if pct and self.version(deal_id):
-                    percent = number(pct[1])
-                    if percent > 100:
-                        issue('Процент аванса в договоре больше 100%.')
-                    else:
-                        values['customerAdvanceSum'] = money(D(self.version(deal_id)['contract']) * percent / 100)
+                if pct and number(pct[1]) > 100:
+                    issue('Процент аванса в договоре больше 100%.')
+                elif (advance := contract_advance(text, values.get('customerContractSum'))) is not None:
+                    values['customerAdvanceSum'] = money(advance)
             if key == 'П7/1':
                 from doc_check import door_kind
                 contract_kind = door_kind(text) if contract else None
