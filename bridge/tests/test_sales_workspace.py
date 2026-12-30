@@ -168,6 +168,29 @@ class SalesWorkspaceTests(unittest.TestCase):
             if '18.08.2027' in suffix:
                 self.assertEqual(data['file_lead_date'], '2027-08-18')
 
+    def test_excel_quote_prefills_supplier_from_a_table_cell(self):
+        from openpyxl import Workbook
+
+        book = Workbook()
+        sheet = book.active
+        sheet.append(['Поставщик:', 'ТОО Тест Альфа'])
+        sheet.append(['Условия оплаты: предоплата 50%'])
+        sheet.append(['Наименование', 'Количество', 'Цена', 'Итого'])
+        sheet.append(['Дверь А', 10, 8000, 80000])
+        sheet.append(['Итого', None, None, 80000])
+        sheet.append(['Валюта тенге'])
+        stream = io.BytesIO()
+        book.save(stream)
+        payload = {'name': 'quote.xlsx', 'data': base64.b64encode(stream.getvalue()).decode()}
+        response = self.client.post(self.url('/quotes/preview'), json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data['supplier'], 'ТОО Тест Альфа')
+        self.assertEqual(data['file_prepayment_percent'], 50)
+        self.assertEqual(data['quantity'], 10)
+        self.assertEqual(data['currency'], 'KZT')
+        self.assertIsNone(data['file_lead_date'])
+
     def test_unreadable_quote_requires_explicit_manual_total_and_keeps_file(self):
         data = base64.b64encode(b'unreadable test content').decode()
         response = self.quote(name='offer.pdf', data=data)
