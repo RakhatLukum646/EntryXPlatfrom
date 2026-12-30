@@ -795,6 +795,7 @@ function v5HTML(t) {
   if (t.sales_comparison_docs?.length) h += `<div class="doc-list">${t.sales_comparison_docs.map(d =>
     `<a class="doc-chip" href="/files/${encodeURIComponent(d.id)}" target="_blank" rel="noopener">${ic("doc",16)} ${esc(d.label)}</a>`).join("")}</div>`;
   if (t.sales_quote_progress) h += `<div class="fcard"><b>Принятые просчёты · ${t.sales_quote_progress.accepted} из 2</b>${t.sales_quote_progress.pending.map(reason => `<p class="hint">${esc(reason)}</p>`).join("")}</div>`;
+  if (t.sales_single_quote_reason) h += `<p class="hint"><b>Почему один просчёт</b> · ${esc(t.sales_single_quote_reason)}</p>`;
   if (t.sales_offer_ready) h += `<div class="btns"><a class="btn" data-offer-preview="${esc(t.id)}" href="/api/sales/workspace/offer-draft?task_id=${encodeURIComponent(t.id)}&amp;agent=${encodeURIComponent(S.agent)}">Открыть КП</a></div>`;
   if (t.service) h += ptoHTML(t, wait);
   if (t.document_review) {

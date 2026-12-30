@@ -131,6 +131,16 @@ class SalesWorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'минимум двух'):
             self.flow.engine.answer(row[0],0,fields={})
         self.assertEqual(self.flow.crm.get('opportunities','sale')['stage'],'SALES_CALC')
+        reason = 'Второй завод не выпускает двери этой серии'
+        self.flow.engine.answer(row[0], 0, fields={'salesNoAlternative': reason})
+        self.flow.engine.on_task_done(row[0])
+        from appdata import card_of
+        from chat_views import ChatViews
+        from engine import step_of
+        manager_task = self.flow.row('П4/1')
+        view = ChatViews(self.flow.crm, self.flow.engine, lambda: None)
+        deal = self.flow.crm.get('opportunities', 'sale')
+        self.assertEqual(card_of(view, step_of(manager_task), deal, manager_task)['sales_single_quote_reason'], reason)
 
     def test_factory_deadline_is_saved_as_calendar_date(self):
         from datetime import datetime, timedelta
@@ -141,6 +151,22 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['lead_date'], due.isoformat())
         self.assertEqual(response.json()['calendar_days'], 14)
+
+    def test_quote_preview_detects_payment_and_quantity_even_without_a_deadline(self):
+        quote = ('Коммерческое предложение\nПоставщик: ТОО Тест Альфа\nУсловия оплаты: предоплата 50%, остаток при отгрузке\n'
+                 '| Наименование | Количество | Цена | Итого |\n| Дверь А | 10 | 8000 | 80000 |\nИтого 80 000 тенге')
+        for suffix in ('', '\nСрок изготовления: 40 календарных дней', '\nИзготовить до 18.08.2027'):
+            payload = {'name': 'quote.txt', 'data': base64.b64encode((quote + suffix).encode()).decode()}
+            response = self.client.post(self.url('/quotes/preview'), json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            data = response.json()
+            self.assertEqual(data['supplier'], 'ТОО Тест Альфа')
+            self.assertEqual(data['currency'], 'KZT')
+            self.assertEqual(data['quantity'], 10)
+            self.assertEqual(data['file_prepayment_percent'], 50)
+            self.assertEqual(bool(data['file_lead_date']), bool(suffix))
+            if '18.08.2027' in suffix:
+                self.assertEqual(data['file_lead_date'], '2027-08-18')
 
     def test_unreadable_quote_requires_explicit_manual_total_and_keeps_file(self):
         data = base64.b64encode(b'unreadable test content').decode()

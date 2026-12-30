@@ -260,6 +260,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "sales_comparison_docs": sales_book.comparison_documents(row[1]) if step.get('id') == 'П4/1' else [],
         "sales_calculation_ready": bool(selection and calculation.get('quote_revision') == selection['id']),
         "sales_quote_progress": sales_book.quote_progress(row[1]) if step.get('id') == 'П3/1' else None,
+        "sales_single_quote_reason": deal.get('salesNoAlternative') if step.get('id') == 'П4/1' else None,
         "sales_offer_ready": bool(sales_book.version(row[1])) if step.get('id') == 'П5/1' else False,
         "contract_drafts": {
             kind: doc_out(d) for kind in ("sales_contract_draft", "sales_spec_draft")

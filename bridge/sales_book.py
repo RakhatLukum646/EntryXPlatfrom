@@ -16,7 +16,22 @@ def quote_facts(read):
     """Only explicit factory terms and complete priced rows are safe to prefill."""
     text = read.get('text') or ''
     lead = re.search(r'(?:срок\s+(?:изготовления|производства)|изготовление)[^\d\n]{0,35}(\d{1,3})\s*(?:(календарн\w*|рабоч\w*)\s+)?(?:дн|день)', text, re.I)
+    explicit_date = re.search(r'\b(?:изготовить|изготовление|готовность|срок изготовления)\s*(?:[:—-]\s*)?до\s+'
+                              r'(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})', text, re.I)
+    lead_date = None
+    if explicit_date:
+        try:
+            value = explicit_date[1]
+            lead_date = (datetime.fromisoformat(value) if '-' in value else datetime.strptime(value, '%d.%m.%Y')).date().isoformat()
+        except ValueError:
+            pass  # An invalid date is left for the user to fill in.
     terms = re.search(r'(?:условия\s+оплаты|порядок\s+оплаты|оплата)\s*[:—-]\s*([^\n|]{4,200})', text, re.I)
+    payment = terms.group(1).strip(' .;') if terms else ''
+    prepayment = re.search(r'\b(?:предоплата|аванс)\s*(?:в размере|составляет)?\s*[:—-]?\s*'
+                           r'(\d{1,3}(?:[.,]\d+)?)\s*%', payment or text, re.I)
+    percent = float(prepayment[1].replace(',', '.')) if prepayment else None
+    if percent is None and re.search(r'\b(?:без\s+(?:аванса|предоплаты)|постоплата)\b', payment or text, re.I):
+        percent = 0
     items = (read.get('summary') or {}).get('items') or []
     positions = []
     for item in items:
@@ -29,7 +44,9 @@ def quote_facts(read):
         positions.append({'name': item['name'], 'quantity': int(qty), 'factory_price': str(price)})
     return {'file_lead_days': int(lead.group(1)) if lead else None,
             'file_lead_kind': 'business' if lead and (lead.group(2) or '').lower().startswith('рабоч') else 'calendar',
-            'file_terms': terms.group(1).strip(' .;') if terms else '', 'positions': positions}
+            'file_lead_date': lead_date, 'file_terms': payment,
+            'file_prepayment_percent': percent if percent is not None and percent <= 100 else None,
+            'positions': positions}
 
 
 def number(value, name='Число', minimum=0):

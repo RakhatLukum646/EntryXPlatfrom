@@ -282,7 +282,7 @@ def configure_workspace(app, crm, engine, lock):
             days = facts.get('file_lead_days')
             due = (add_bank_days(today, days) if facts.get('file_lead_kind') == 'business'
                    else today + timedelta(days=days)) if days else None
-            return {**facts, 'file_lead_date': due.isoformat() if due else None,
+            return {**facts, 'file_lead_date': facts.get('file_lead_date') or (due.isoformat() if due else None),
                     'supplier_keys': factory_names(facts['supplier']) if facts.get('supplier') else []}
         except ValueError as exc:
             return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
@@ -323,11 +323,18 @@ def configure_workspace(app, crm, engine, lock):
             latest = book.version(deal['id'])
             can_calculate = row[4] == 'manager' and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE')
             draft = active_draft(deal['id'], latest, selected if row[2] == 'SALES_COMPARE' else None) if can_calculate else None
+            step_id = (step_of(row) or {}).get('id')
+            returned = None
+            if step_id == 'П3/1':
+                task = crm.get('tasks', row[0]) or {}
+                body = (task.get('bodyV2') or {}).get('markdown') or ''
+                returned = re.search(r'\*\*Возврат задачи — (.*?)\. Причина:\*\* ([^\n]+)', body)
             return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'),
                              'door_kind': calculator_door_kind(deal),
                              'requested_days': deal.get('salesRequestedProductionDays'),
                              'requested_date': deal.get('salesRequestedProductionDate')},
-                    'task': {'id': row[0], 'step': (step_of(row) or {}).get('id'), 'role': row[4],
+                    'task': {'id': row[0], 'step': step_id, 'role': row[4],
+                             'return_note': returned[2] if returned else None,
                              'stage': STAGES[row[2]]['label']},
                     'quotes': quotes, 'quote_history': history, 'selection': selection, 'versions': versions,
                     'discount_history': book.discount_history(deal['id']) if row[4] in ('yulia', 'manager', 'zhenya') else [],
@@ -335,7 +342,7 @@ def configure_workspace(app, crm, engine, lock):
                     'can_quote': row[4] == 'yulia', 'can_calculate': can_calculate,
                     'can_select': can_calculate and row[2] == 'SALES_COMPARE',
                     'quote_progress': book.quote_progress(deal['id']) if row[4] == 'yulia' else None,
-                    'can_handoff_quotes': (step_of(row) or {}).get('id') == 'П3/1' and row[0] in engine.store.open_task_ids(),
+                    'can_handoff_quotes': step_id == 'П3/1' and row[0] in engine.store.open_task_ids(),
                     'draft_login': login if can_calculate or row[4] == 'yulia' else None,
                     'calculation_draft': draft,
                     'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',
@@ -457,6 +464,12 @@ def configure_workspace(app, crm, engine, lock):
                     currency = value.currency or file_currency or (old or {}).get('currency')
                     if price is not None and not currency:
                         raise ValueError('Выберите валюту: в файле она не указана однозначно.')
+                    if price and value.manual_quantity and not facts.get('quantity'):
+                        from decimal import Decimal
+                        facts['quantity'] = value.manual_quantity
+                        facts['positions'] = [{'name': 'Двери', 'quantity': value.manual_quantity,
+                                               'factory_price': str((Decimal(price) / value.manual_quantity).quantize(Decimal('.01')))}]
+                        facts['warnings'].append('Количество указано вручную, цена за штуку рассчитана по итогу файла.')
                     if kept:
                         document = kept['document']
                     else:
@@ -482,12 +495,16 @@ def configure_workspace(app, crm, engine, lock):
                     warnings.append(f'Изменение цены: {delta:.2f}% снижения при запросе {requested["percent"]}%.'
                                     if delta >= 0 else f'Цена выросла на {-delta:.2f}%. Запрошена скидка {requested["percent"]}%.')
                 due = today + timedelta(days=calendar_days) if calendar_days is not None else None
+                if due and facts.get('file_lead_date') and facts['file_lead_date'] != due.isoformat():
+                    file_due = date.fromisoformat(facts['file_lead_date']).strftime('%d.%m.%Y')
+                    warnings.append(f'В файле дата готовности {file_due}, в карточке — {due:%d.%m.%Y}.')
                 record = book.add(deal['id'], 'quote', {'quote_id': identifier, 'factory': factory,
                     'lead_days': days, 'lead_kind': lead_kind, 'calendar_days': calendar_days,
                     'lead_date': due.isoformat() if due else None,
                     'terms': terms, 'terms_details': value.terms.strip(), 'payment_mode': value.payment_mode, 'status': value.status,
                     'prepayment_percent': prepayment,
                     'price': str(price) if price is not None else None, 'currency': currency, 'document': document,
+                    'quantity': facts.get('quantity'),
                     'positions': facts.get('positions') or [], 'warnings': warnings,
                     'unchecked': bool(read_failure), 'check_warning': read_failure,
                     'remind_on': (date.today() + timedelta(days=3)).isoformat()}, login)
