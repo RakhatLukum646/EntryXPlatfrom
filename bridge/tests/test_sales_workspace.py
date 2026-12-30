@@ -66,6 +66,44 @@ class SalesWorkspaceTests(unittest.TestCase):
         outside = calculate([{**row, 'sez': False}])
         self.assertEqual(outside['profit_after_vat'], outside['profit'])
 
+    def test_factory_switch_rejects_previous_rows_and_only_previews_the_current_calculation(self):
+        first = self.quote('Альфа').json()
+        source = ('Коммерческое предложение\n| Наименование | Количество | Цена | Итого |\n'
+                  '| Дверь Б-1 | 6 | 14000 | 84000 |\n| Дверь Б-2 | 4 | 16500 | 66000 |\nИтого 150000 тенге')
+        second = self.quote('Бета', data=base64.b64encode(source.encode()).decode()).json()
+        self.flow.finish('П3/1')
+        selection = self.url('/selection', 'П4/1', 'manager')
+        calculations = self.url('/calculations', 'П4/1', 'manager')
+        drafts = self.url('/calculation-draft', 'П4/1', 'manager')
+        offer = self.url('/offer-draft', 'П4/1', 'manager')
+        for quote in (first, second):
+            response = self.client.post(selection, json={'quote_id':quote['quote_id'], 'revision':quote['id']})
+            self.assertEqual(response.status_code, 200, response.text)
+            if quote is first:
+                rows = [self.row_input(delivery=500)]
+                original = self.client.post(calculations, json={'request_id':str(uuid4()), 'rows':rows}).json()
+                draft = self.client.post(drafts, json={'base_version':original['id'], 'quote_revision':first['id'], 'rows':rows, 'common':{}})
+                self.assertEqual(draft.status_code, 200, draft.text)
+        self.assertEqual(self.client.get(offer).status_code, 409)
+        self.assertIsNone(self.client.get(self.url('', 'П4/1', 'manager')).json()['calculation_draft'])
+        self.assertEqual(self.client.post(drafts, json={'base_version':original['id'], 'quote_revision':first['id'],
+                                                      'rows':rows, 'common':{}}).status_code, 409)
+        request = {'request_id':str(uuid4()), 'base_version':original['id'], 'quote_revision':second['id']}
+        rejected = self.client.post(calculations, json={**request, 'rows':rows})
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        self.assertEqual(self.flow.book.version('sale')['id'], original['id'])
+        imported = [self.row_input(**item, delivery=500) for item in second['positions']]
+        saved = self.client.post(calculations, json={**request, 'rows':imported})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()['quote_id'], second['quote_id'])
+        self.assertEqual(saved.json()['cost'], '155000.00')
+        from delivery_docs import extract
+        document = self.client.get(offer)
+        self.assertEqual(document.status_code, 200)
+        parsed = extract('offer.docx', document.content)['text']
+        self.assertIn('Дверь Б-1', parsed)
+        self.assertIn('Дверь Б-2', parsed)
+
     def test_quick_calculator_uses_same_math_and_only_opens_owned_deals(self):
         own, other = str(uuid4()), str(uuid4())
         deals = self.flow.crm.data['opportunities']

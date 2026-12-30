@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core_context import can_see_task
 from engine import BUSINESS_TZ, PROCESS, STAGES, step_of, door_kind
-from sales_book import book_of, calculate
+from sales_book import book_of, calculate, check_factory_positions
 from sales_quote_reader import factory_key, factory_names, metadata, quote_ocr, structured_quote
 
 
@@ -62,12 +62,14 @@ class Calculation(BaseModel):
     rows: list[dict] = Field(min_length=1, max_length=100)
     common: dict[str, str | float] | None = None
     draft_revision: UUID | None = None
+    quote_revision: UUID | None = None
     reason: str = Field(default='', max_length=300)
 
 
 class CalculationDraft(BaseModel):
     base_version: UUID | None = None
     revision: UUID | None = None
+    quote_revision: UUID | None = None
     rows: list[dict] = Field(max_length=100)
     common: dict[str, str | float]
 
@@ -98,6 +100,26 @@ def calculate_preview(value):
 
 def configure_workspace(app, crm, engine, lock):
     book = book_of(engine)
+
+    def offer_version(deal_id):
+        version = book.version(deal_id)
+        quote = book.selection(deal_id)
+        if not version:
+            raise HTTPException(422, 'Сначала сохраните калькуляцию.')
+        if not quote or version.get('quote_revision') != quote['id']:
+            raise HTTPException(409, 'Просчёт изменился. Сохраните расчёт по выбранному заводу перед подготовкой КП.')
+        return version
+
+    def check_quote_revision(value, quote):
+        if value.quote_revision and str(value.quote_revision) != (quote or {}).get('id'):
+            raise HTTPException(409, 'Выбран другой просчёт. Откройте актуальный расчёт.')
+
+    def active_draft(deal_id, latest, quote):
+        latest = latest or {}
+        draft = book.calculation_draft(deal_id, latest.get('id'))
+        if draft and quote and draft.get('quote_revision', latest.get('quote_revision', quote['id'])) != quote['id']:
+            return None
+        return draft
 
     def calculator_login(request):
         agents = request.state.agents
@@ -300,6 +322,7 @@ def configure_workspace(app, crm, engine, lock):
             selected = book.selection(deal['id'])
             latest = book.version(deal['id'])
             can_calculate = row[4] == 'manager' and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE')
+            draft = active_draft(deal['id'], latest, selected if row[2] == 'SALES_COMPARE' else None) if can_calculate else None
             return {'deal': {'id': deal['id'], 'name': deal.get('name'), 'quantity': deal.get('doorsCount'),
                              'door_kind': calculator_door_kind(deal),
                              'requested_days': deal.get('salesRequestedProductionDays'),
@@ -314,7 +337,7 @@ def configure_workspace(app, crm, engine, lock):
                     'quote_progress': book.quote_progress(deal['id']) if row[4] == 'yulia' else None,
                     'can_handoff_quotes': (step_of(row) or {}).get('id') == 'П3/1' and row[0] in engine.store.open_task_ids(),
                     'draft_login': login if can_calculate or row[4] == 'yulia' else None,
-                    'calculation_draft': book.calculation_draft(deal['id'], (latest or {}).get('id')) if can_calculate else None,
+                    'calculation_draft': draft,
                     'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',
                     'offer_fields': {key: deal.get(key) or '' for key in
                                      ('salesOfferCompany', 'salesOfferDelivery', 'salesOfferPayment')} if row[4] == 'manager' else {},
@@ -328,9 +351,7 @@ def configure_workspace(app, crm, engine, lock):
                     salesOfferPayment: str | None = Query(default=None, max_length=1000)):
         with lock:
             _, _, deal = context(request, task_id, agent)
-            version = book.version(deal['id'])
-            if not version:
-                raise HTTPException(422, 'Сначала сохраните калькуляцию')
+            version = offer_version(deal['id'])
             from urllib.parse import quote
             issued = issued or datetime.now(BUSINESS_TZ).date()
             overrides = {key: value.strip() for key, value in (
@@ -491,7 +512,12 @@ def configure_workspace(app, crm, engine, lock):
                 raise HTTPException(422, 'Выберите полученный просчёт завода')
             if quote['id'] != str(value.revision):
                 raise HTTPException(409, 'Просчёт уже обновлён. Обновите страницу.')
-            return book.add(deal['id'], 'selection', {'quote_id': quote['quote_id'], 'quote_revision': quote['id']}, login)
+            previous = book.latest(deal['id'], 'selection')
+            if previous and previous['quote_revision'] == quote['id']:
+                return previous
+            with engine.store.lock:
+                engine.store.db.execute('DELETE FROM sales_calculation_draft WHERE deal_id=?', (deal['id'],))
+                return book.add(deal['id'], 'selection', {'quote_id': quote['quote_id'], 'quote_revision': quote['id']}, login)
 
     @app.post('/api/sales/workspace/calculations')
     def calculation(value: Calculation, request: Request, task_id: str, agent: str):
@@ -503,17 +529,26 @@ def configure_workspace(app, crm, engine, lock):
                 if len(json.dumps(value.rows)) > 100_000:
                     raise ValueError('Слишком много данных в калькуляции.')
                 latest = book.version(deal['id'])
+                quote = book.selection(deal['id']) if row[2] == 'SALES_COMPARE' else None
                 retry = next((v for v in book.records(deal['id'], 'calculation') if v.get('request_id') == str(value.request_id)), None)
                 reason = value.reason.strip()
                 if retry and (retry.get('inputs') != value.rows or retry.get('common') != value.common or
                               retry.get('reason', '') != reason):
                     raise ValueError('Этот запрос уже сохранён с другими данными.')
-                if retry and latest['id'] != retry['id']:
+                if retry and (latest['id'] != retry['id'] or (quote and retry['quote_revision'] != quote['id'])):
                     return retry  # An old network retry must not overwrite a later calculation in CRM.
                 if not retry and (latest or {}).get('id') != (str(value.base_version) if value.base_version else None):
                     raise HTTPException(409, 'Расчёт уже обновлён. Откройте последнюю версию.')
                 if not retry:
-                    draft = book.calculation_draft(deal['id'], (latest or {}).get('id'))
+                    if row[2] == 'SALES_COMPARE':
+                        check_quote_revision(value, quote)
+                        previous = latest
+                        if not previous:
+                            selections = book.records(deal['id'], 'selection')
+                            previous = selections[-2] if len(selections) > 1 else None
+                        if previous and quote and previous['quote_id'] != quote['quote_id']:
+                            check_factory_positions(quote, value.rows)
+                    draft = active_draft(deal['id'], latest, quote)
                     if draft and draft['revision'] != str(value.draft_revision):
                         changed_by = draft['actor']
                         changed_at = datetime.fromisoformat(draft['at']).astimezone(BUSINESS_TZ).strftime('%d.%m.%Y %H:%M')
@@ -540,20 +575,23 @@ def configure_workspace(app, crm, engine, lock):
             if len(json.dumps(value.model_dump(mode='json'))) > 110_000:
                 raise HTTPException(422, 'Слишком много данных в черновике.')
             latest = book.version(deal['id'])
+            quote = book.selection(deal['id']) if row[2] == 'SALES_COMPARE' else None
+            check_quote_revision(value, quote)
             base_version = str(value.base_version) if value.base_version else None
             if (latest or {}).get('id') != base_version:
                 changed_at = (datetime.fromisoformat(latest['at']).astimezone(BUSINESS_TZ).strftime('%d.%m.%Y %H:%M')
                               if latest else '')
                 raise HTTPException(409, f"Расчёт изменил {(latest or {}).get('actor', 'другой сотрудник')} · {changed_at}. "
                                          'Откройте актуальный расчёт.')
-            current = book.calculation_draft(deal['id'], base_version)
+            current = active_draft(deal['id'], latest, quote)
             if (current or {}).get('revision') != (str(value.revision) if value.revision else None):
                 if current and current['actor'] == login and current['rows'] == value.rows and current['common'] == value.common:
                     return current  # the server may already have accepted a retry before navigation
                 changed_at = datetime.fromisoformat(current['at']).astimezone(BUSINESS_TZ).strftime('%d.%m.%Y %H:%M') if current else ''
                 raise HTTPException(409, f"Черновик изменил {(current or {}).get('actor', 'другой сотрудник')} · {changed_at}. "
                                          'Откройте актуальный черновик.')
-            return book.save_calculation_draft(deal['id'], base_version, value.rows, value.common, login)
+            return book.save_calculation_draft(deal['id'], base_version, value.rows, value.common, login,
+                                               (quote or {}).get('id'))
 
     @app.post('/api/sales/workspace/preview')
     def preview(value: Calculation, request: Request, task_id: str, agent: str):
@@ -574,9 +612,7 @@ def configure_workspace(app, crm, engine, lock):
                 login, row, deal = context(request, task_id, agent, True, ('manager',))
                 if row[2] != 'SALES_NEGOTIATE':
                     raise HTTPException(403, 'Эта кнопка для новой версии КП в переговорах')
-                version = book.version(deal['id'])
-                if not version:
-                    raise ValueError('Сначала сохраните калькуляцию.')
+                version = offer_version(deal['id'])
                 approved = book.latest(deal['id'], 'margin_approval')
                 if version['needs_approval'] and (not approved or approved['version'] != version['id']):
                     raise ValueError('Калькуляцию с низкой маржой должен согласовать Женя.')

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
@@ -43,6 +44,23 @@ def number(value, name='Число', minimum=0):
 
 def money(value):
     return str(value.quantize(D('.01'), rounding=ROUND_HALF_UP))
+
+
+def check_factory_positions(quote, rows):
+    """The first calculation after a factory switch must start from that factory's rows."""
+    source = quote.get('positions') or []
+    if not source:
+        raise ValueError('В новом просчёте нет распознанных позиций и цен. Попросите Юлию обновить просчёт.')
+
+    def position(row, currency):
+        return (str(row.get('name') or '').strip(), row.get('source_sheet') or '',
+                number(row.get('quantity'), 'Количество', 1),
+                number(row.get('factory_price'), 'Цена завода', D('.01')), currency)
+
+    if Counter(position(row, row.get('currency')) for row in rows) != Counter(
+        position(row, quote.get('currency') or 'KZT') for row in source
+    ):
+        raise ValueError('Позиции или цены относятся к другому расчёту. Загрузите позиции выбранного завода заново.')
 
 
 def kzt(value):
@@ -346,8 +364,10 @@ class SalesBook:
             revision, body, actor, at = current
             return {**json.loads(body), 'revision': revision, 'actor': actor, 'at': at}
 
-    def save_calculation_draft(self, deal_id, base_version, rows, common, actor):
+    def save_calculation_draft(self, deal_id, base_version, rows, common, actor, quote_revision=None):
         body = {'rows': rows, 'common': common}
+        if quote_revision:
+            body['quote_revision'] = quote_revision
         revision, at = str(uuid4()), datetime.now(timezone.utc).isoformat()
         self.store.db.execute('''INSERT INTO sales_calculation_draft VALUES(?,?,?,?,?,?)
             ON CONFLICT(deal_id) DO UPDATE SET revision=excluded.revision, base_version=excluded.base_version,

@@ -98,6 +98,8 @@ const uid=()=>{const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)
 function notice(text,error=false){$('notice').textContent=text;$('notice').hidden=!text;$('notice').classList.toggle('error',error);}
 async function api(path='',body){const r=await fetch(endpoint+path+query,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},...(body?{body:JSON.stringify(body)}:{})});const data=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(Error(typeof data.detail==='string'?data.detail:'Не удалось выполнить действие. Проверьте поля и попробуйте ещё раз.'),{advisory:data.advisory===true,status:r.status});return data;}
 const baseVersion = () => state.versions.at(-1)?.id || null;
+const selectedQuote = () => state.quotes.find(q => q.quote_id === state.selection?.quote_id);
+let inputsQuoteRevision = null;
 const draftKey = () => (estimate ? 'entryx:estimate:' : 'entryx:calc:') + state.draft_login + ':' + (state.deal.id || 'standalone');
 function draftStatus(message) {
   const status = $('calc-draft-status');
@@ -113,7 +115,9 @@ function rememberDraft() {
 function scheduleDraft() {
   if (!state.can_calculate) return;
   clearCalculation();
+  if (!activeQuoteInputs()) return;
   pendingDraft = {base_version:baseVersion(),revision:draftRevision,rows:structuredClone(positions),common:{...common}};
+  if (state.can_select) pendingDraft.quote_revision = inputsQuoteRevision;
   rememberDraft();
   if (estimate) {
     clearTimeout(draftTimer);
@@ -164,6 +168,21 @@ function quotePositions(q) {
     [{name:'Двери', quantity:q.quantity, factory_price:Number(q.price)/Number(q.quantity)}] : [];
   return source.map(p=>({...defaultPosition(),name:p.name,source_sheet:p.source_sheet||'',kind:state.deal.door_kind,quantity:p.quantity,
     factory_price:p.factory_price,currency:q.currency||'KZT',rate:!q.currency||q.currency==='KZT'?1:''}));
+}
+function activeQuoteInputs() {
+  return !state.can_select || inputsQuoteRevision === (selectedQuote()?.id || null);
+}
+function useSelectedFactory(quote) {
+  const previousCurrency = positions[0]?.currency;
+  const parsed = quotePositions(quote);
+  positions = parsed.length ? parsed : [defaultPosition()];
+  if (quote.currency && quote.currency !== 'KZT' && previousCurrency !== quote.currency) common.rate = '';
+  inputsQuoteRevision = quote.id;
+  requestId = null;
+  removedPosition = null;
+  $('restore-position').hidden = true;
+  clearCalculation();
+  return parsed.length > 0;
 }
 function quoteHistory(box, quote) {
   const history = state.quote_history.filter(entry => entry.quote_id === quote.quote_id);
@@ -402,6 +421,7 @@ function renderPositions() {
 
 function loadInputs(version) {
   positions = version ? structuredClone(version.inputs) : [defaultPosition()];
+  inputsQuoteRevision = version?.quote_revision || null;
   common = {...commonDefaults, ...(version?.common||{})};
   if (!version?.common && version) {
     for (const key of Object.keys(commonDefaults)) common[key] = positions[0]?.[key] ?? common[key];
@@ -443,7 +463,7 @@ function renderHistory(){
     if(version.reason)button.append(node('small',version.reason));
     button.dataset.calcVersion=version.id;
     button.setAttribute('aria-pressed',String(viewed?.id===version.id));
-    if(index===versions.length-1)button.append(node('span','Действует','calc-current'));
+    if(index===versions.length-1&&!state.calculation_stale)button.append(node('span','Действует','calc-current'));
     button.onclick=()=>{
       loadInputs(version);showResult(version);renderPositions();renderHistory();
       requestId=null;
@@ -523,7 +543,7 @@ function draftLink(){
     if(!$(input).value)$(input).value=today;
     const terms = input === 'offer-date' ? new FormData($('offer-form')) : {issued: $(input).value};
     $(link).href='/api/sales/workspace/offer-draft'+query+'&preview=true&'+new URLSearchParams(terms);
-    $(link).hidden=!state.versions.length;
+    $(link).hidden=!state.versions.length||state.calculation_stale;
   }
 }
 $('draft-date').onchange=draftLink;
@@ -561,7 +581,18 @@ const buttons=node('div','','actions');if(state.can_select&&q.status==='received
     render();scheduleDraft();
     return;
   }
-  await api('/selection',{quote_id:q.quote_id,revision:q.id});if(!state.versions.length&&positions.length===1&&!positions[0].name){const parsed=quotePositions(q);if(parsed.length){positions=parsed;if(q.currency&&q.currency!=='KZT')common.rate='';}else notice('Позиции не распознаны: внесите их вручную по файлу просчёта.',true);}await load(false);});buttons.append(b);}if(state.can_quote){const b=node('button','Обновить');b.onclick=()=>{editQuote=q;$('factory').value=q.factory;$('lead').value=q.lead_date || '';$('terms').value=q.terms_details??q.terms;$('payment-mode').value=q.payment_mode||'custom';$('prepayment-percent').value=q.prepayment_percent??'';$('quote-currency').value=q.currency||'';$('quote-status').value=q.status;$('quote-file').value='';quoteFile=null;clearQuoteReview();saveQuoteDraft();$('quote-manual').hidden=!q.unchecked;updateQuoteFields();$('quote-form').scrollIntoView({block:'center'});};buttons.append(b);}box.append(buttons);$('quotes').append(box);}
+  if (selected && inputsQuoteRevision === q.id) return;
+  clearTimeout(draftTimer);
+  await draftWrite?.catch(() => {});
+  await api('/selection',{quote_id:q.quote_id,revision:q.id});
+  state=await api();
+  draftConflict=false;
+  pendingDraft=null;
+  draftRevision=state.calculation_draft?.revision||null;
+  const imported=useSelectedFactory(selectedQuote());
+  render();scheduleDraft();
+  if (!imported) throw Error('В новом просчёте нет распознанных позиций. Откройте файл или попросите Юлию обновить просчёт.');
+});buttons.append(b);}if(state.can_quote){const b=node('button','Обновить');b.onclick=()=>{editQuote=q;$('factory').value=q.factory;$('lead').value=q.lead_date || '';$('terms').value=q.terms_details??q.terms;$('payment-mode').value=q.payment_mode||'custom';$('prepayment-percent').value=q.prepayment_percent??'';$('quote-currency').value=q.currency||'';$('quote-status').value=q.status;$('quote-file').value='';quoteFile=null;clearQuoteReview();saveQuoteDraft();$('quote-manual').hidden=!q.unchecked;updateQuoteFields();$('quote-form').scrollIntoView({block:'center'});};buttons.append(b);}box.append(buttons);$('quotes').append(box);}
 if(!state.quotes.length)$('quotes').append(node('p','Предложений пока нет.','muted'));
 $('quote-progress').hidden=!state.quote_progress;
 $('today-link').hidden=!state.can_quote;
@@ -588,17 +619,14 @@ async function load(reset=true){
       try {cached=JSON.parse(localStorage.getItem(draftKey()));}catch{}
       if(remote){
         positions=remote.rows;common=remote.common;
+        if(state.can_select) inputsQuoteRevision=selectedQuote()?.id||null;
         draftStatus('Черновик сохранён · '+remote.actor+' · '+new Date(remote.at).toLocaleString('ru-RU'));
       }
-      if(!last && !remote && !cached) {
-        const selected=state.quotes.find(q=>q.quote_id===state.selection?.quote_id);
-        const parsed=selected ? quotePositions(selected) : [];
-        if(parsed.length) {
-          positions=parsed;
-          if(selected.currency && selected.currency!=='KZT')common.rate='';
-        }
+      if(state.can_select && !remote && selectedQuote() && !activeQuoteInputs()){
+        useSelectedFactory(selectedQuote());
       }
-      if(cached && cached.base_version===baseVersion()){
+      const cachedQuoteMatches = !state.can_select || (cached?.quote_revision ?? last?.quote_revision ?? null) === inputsQuoteRevision;
+      if(cached && cached.base_version===baseVersion() && cachedQuoteMatches){
         pendingDraft=cached;
         positions=cached.rows;common=cached.common;
         draftRevision=cached.revision;
@@ -750,11 +778,14 @@ $('restore-position').onclick=()=>{
   requestId=null;renderPositions();scheduleDraft();
 };
 $('from-quote').onclick=()=>{
-  const quote=state.quotes.find(q=>q.quote_id===state.selection?.quote_id);
+  const quote=selectedQuote();
   const parsed=quote&&quotePositions(quote);
   if(!parsed?.length){notice('Позиции не распознаны в просчёте: внесите их вручную.',true);return;}
   const previousCurrency=positions[0]?.currency;
-  try{positions=refreshQuotePositions(positions,parsed);}
+  try{
+    if (!activeQuoteInputs()) useSelectedFactory(quote);
+    else positions=refreshQuotePositions(positions,parsed);
+  }
   catch(error){notice(error.message,true);return;}
   if(previousCurrency!==quote.currency&&quote.currency&&quote.currency!=='KZT')common.rate='';
   requestId=null;
@@ -764,10 +795,11 @@ $('from-quote').onclick=()=>{
   notice('Позиции обновлены. Проверьте сохранённые затраты и сохраните расчёт.');
 };
 const payload=()=>({request_id:requestId||=(uid()),base_version:baseVersion(),draft_revision:draftRevision,
-  rows:positions,common,reason:$('calc-reason').value.trim()});
+  rows:positions,common,reason:$('calc-reason').value.trim(),...(state.can_select?{quote_revision:inputsQuoteRevision}:{})});
 $('calc-reason').oninput=()=>{requestId=null;};
 $('save-version').onclick=()=>{
   if(busy) return;
+  if(!activeQuoteInputs()){notice('Открыт расчёт другого просчёта. Обновите позиции выбранного завода.',true);return;}
   if(calculationIssues({focus:true})){clearCalculation();return;}
   action(async()=>{
     const input=structuredClone(payload());
