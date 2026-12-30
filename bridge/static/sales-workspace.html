@@ -623,7 +623,8 @@ function updateQuoteFields() {
   $('prepayment-percent').required = prepaid && received;
   $('terms').required = received && $('payment-mode').value === 'custom';
   const unchecked = !$('quote-override').hidden || !!editQuote?.unchecked;
-  $('quote-file').required = received && !editQuote?.unchecked;
+  // A File restored from IndexedDB is uploaded directly; the native picker stays empty.
+  $('quote-file').required = received && !quoteFile && !editQuote?.unchecked;
   $('quote-currency').required = received && (!unchecked || !!$('quote-manual-total').value);
 }
 function reviewQuoteText() {
