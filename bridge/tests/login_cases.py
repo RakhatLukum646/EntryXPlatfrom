@@ -310,6 +310,22 @@ class NewDealFromChat(Base):
                     self.assertEqual(preview_response.status_code, 200, preview_response.text)
                     self.assertIn('2050×960', str(preview_response.json()['sheets']))
                     self.assertEqual(other.get('/files/' + p2['source_tz']['id'] + '?preview=excel').status_code, 404)
+                    from docx import Document
+                    from io import BytesIO
+                    document = Document()
+                    document.add_paragraph("Тестовая спецификация")
+                    table = document.add_table(rows=1, cols=2)
+                    table.cell(0, 0).text = "Дверь"
+                    table.cell(0, 1).text = "107"
+                    output = BytesIO()
+                    document.save(output)
+                    word_request = {'task_id': p2['id'], 'agent': 'manager', 'mode': 'word',
+                                    'name': 'spec.docx', 'data': base64.b64encode(output.getvalue()).decode()}
+                    preview_word = manager.post('/api/task-file-preview', json=word_request)
+                    self.assertEqual(preview_word.status_code, 200, preview_word.text)
+                    self.assertEqual(preview_word.json()['blocks'], [
+                        {'text': 'Тестовая спецификация'}, {'rows': [['Дверь', '107']]}])
+                    self.assertIn(other.post('/api/task-file-preview', json=word_request).status_code, (403, 404))
                     self.assertEqual({f['key']: f['value'] for f in p2['fields']}['salesTzSource'], 'От заказчика')
                     check = manager.post('/api/check', json={
                         'agent': 'manager', 'task_id': p2['id'], 'kind': 'sales_tz', 'name': name,

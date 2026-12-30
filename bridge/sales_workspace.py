@@ -308,6 +308,7 @@ def configure_workspace(app, crm, engine, lock):
                     'can_quote': row[4] == 'yulia', 'can_calculate': can_calculate,
                     'can_select': can_calculate and row[2] == 'SALES_COMPARE',
                     'quote_progress': book.quote_progress(deal['id']) if row[4] == 'yulia' else None,
+                    'can_handoff_quotes': (step_of(row) or {}).get('id') == 'П3/1' and row[0] in engine.store.open_task_ids(),
                     'draft_login': login if can_calculate or row[4] == 'yulia' else None,
                     'calculation_draft': book.calculation_draft(deal['id'], (latest or {}).get('id')) if can_calculate else None,
                     'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',

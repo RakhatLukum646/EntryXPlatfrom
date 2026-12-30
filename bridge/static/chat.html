@@ -9,7 +9,7 @@
 <!-- Шрифт как в макете: Inter (в app.css он только назван — без загрузки iPhone показывал системный). -->
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="/app.css?v=sales-1">
+<link rel="stylesheet" href="/app.css?v=sales-2">
 <style>
   /* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16px — экран «режется», нужен зум-аут. */
   .cin input, .askbar input, .rsn, .fld-r input { font-size: 16px; }
@@ -546,6 +546,15 @@ $("file").addEventListener("change", e => addDocs(e.target.files));
 /* ---------- сервис ПТО: по кнопке, задачу не закрывает ---------- */
 function ptoHTML(t, wait) {
   const s = t.service, link = s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">Открыть сервис ПТО</a>` : "";
+  if (t.step_id === "1/7") {
+    const run = s.run, busy = S.sending["pto:" + t.id] || run?.status === "running";
+    const choices = `<div class="btns"><button class="btn" data-pto="${t.id}"${busy || !s.ready || wait ? " disabled" : ""}>Сверить через СмартПТО</button><button class="btn" data-pto-manual="${t.id}"${wait ? " disabled" : ""}>Сверю сам</button></div>`;
+    const state = run?.status === "manual" ? '<p class="hint">Выбрана ручная сверка.</p>'
+      : busy ? '<div class="pto-progress" role="status">СмартПТО сверяет спецификации…</div>'
+      : run?.status === "done" ? `<p class="hint">${esc(run.note || 'Сверка завершена.')}</p><div class="doc-list">${run.files.map(docLink).join("")}</div>`
+      : run?.status === "failed" ? `<p class="hint bad">${esc(run.error)}</p>` : '';
+    return choices + state + (S.err["pto:" + t.id] ? `<p class="hint bad">${esc(S.err["pto:" + t.id])}</p>` : '');
+  }
   if (!s.ready) return link ? `<span class="hint">${link}</span>` : "";
   const run = s.run, busy = S.sending["pto:" + t.id] || (run && run.status === "running");
   if (busy && s.kind === "specification") return '<div class="pto-progress" role="status">СмартПТО сверяет спецификации…</div>';
@@ -583,6 +592,16 @@ async function runPto(t, files) {
   } catch (e) { S.err[k] = e.message; }
   await loadMe(); delete S.sending[k]; renderPhone();
 }
+async function manualPto(t) {
+  try {
+    const r = await fetch('/api/pto', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({agent:S.agent, task_id:t.id, mode:'manual'})});
+    if (!r.ok) throw Error((await r.json()).detail || 'Не удалось переключить сверку.');
+    delete S.err['pto:' + t.id];
+    await loadMe();
+  } catch(e) { S.err['pto:' + t.id] = e.message; }
+  renderPhone();
+}
 function clickPto(t) {
   // Спецификация завода уже в сделке (шаг «Загрузить счёт и спецификацию завода») — берём её, файл не выбираем.
   if (t.service.direct || t.service.kind !== "specification" || t.docs.length > 1) { runPto(t); return; }
@@ -604,17 +623,17 @@ const sourceTz = (t, kind) => kind === 'sales_tz' && t.source_tz &&
 const savedSlot = (t, kind) => sourceTz(t, kind) || t.contract_drafts?.[kind];
 const draftTimers = {}, draftWrites = {}, draftRevision = {};
 const nextDraftRevision = id => draftRevision[id] = Math.max(Date.now(), (draftRevision[id] || 0) + 1);
-function draftFields(id) {
+function draftFields(id, includeGis = false) {
   const task = S.me?.tasks.find(t => t.id === id), fields = {};
   if (task) for (const f of task.fields) {
     const value = S.draft[`fld:${id}:${f.key}`];
-    if (value !== undefined) fields[f.key] = f.type === 'date' ? isoOf(value) : String(value);
+    if (value !== undefined && (includeGis || task.step_id !== 'П1/1' || f.key !== 'gisLink')) fields[f.key] = f.type === 'date' ? isoOf(value) : String(value);
   }
   return fields;
 }
-function saveTaskDraft(id) {
+function saveTaskDraft(id, includeGis = false) {
   clearTimeout(draftTimers[id]);
-  const fields = draftFields(id);
+  const fields = draftFields(id, includeGis);
   if (!Object.keys(fields).length) return draftWrites[id] || Promise.resolve();
   const agent = S.agent, revision = nextDraftRevision(id);
   draftWrites[id] = (draftWrites[id] || Promise.resolve()).catch(() => {}).then(async () => {
@@ -644,7 +663,9 @@ const fieldLabel = (t, f) => f.key === 'salesRequirements'
   ? fieldVal(t, t.fields.find(x => x.key === 'salesTzSource')) === 'Составляю сам'
     ? 'Требования заказчика' : 'Комментарий к ТЗ (необязательно)'
   : f.label;
-const fieldInput = (t, f, wait) => f.type === "select" || f.type === "bool"
+const fieldInput = (t, f, wait) => f.key === 'salesManagerReviewed'
+  ? `<input type="checkbox" data-k="fld:${t.id}:${f.key}"${fieldVal(t, f) === 'Изучил' ? ' checked' : ''}${wait ? ' disabled' : ''}>`
+  : f.type === "select" || f.type === "bool"
   ? `<select data-k="fld:${t.id}:${esc(f.key)}"${wait ? " disabled" : ""}><option value="">Выберите</option>${f.choices.map(c => `<option${fieldVal(t, f) === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`
   : f.type === "date"
   ? `<input type="date" data-k="fld:${t.id}:${esc(f.key)}" value="${esc(isoOf(fieldVal(t, f)))}"${wait ? " disabled" : ""}>`
@@ -780,21 +801,27 @@ function v5HTML(t) {
     const r = t.document_review.result;
     h += `<div class="fcard"><b>Сверка накладной со спецификацией</b>${r ? `<span class="hint${r.status === "verified" ? "" : " bad"}">${esc(r.status === "verified" ? "Позиции, количества и суммы совпадают. Проверьте результат и подтвердите." : r.message)}</span>${r.status === "verified" ? "" : '<span class="hint">Частичная отгрузка или другое написание — отметьте все пункты и нажмите «Совпадает». Ошибка завода — «Есть ошибка».</span>'}` : '<span class="hint">Нажмите, чтобы проверить позиции, количества и суммы перед подтверждением.</span>'}<button class="btn" data-review="${t.id}"${wait ? " disabled" : ""}>Проверить документы</button><a class="btn" href="/document-aliases?task_id=${encodeURIComponent(t.id)}&agent=zakupka">Справочник названий</a></div>`;
   }
-  if (t.info && t.info.length) h += `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
+  if (t.info && t.info.length) {
+    const facts = `<div class="fcard">${t.info.map(i => `<div><span>${esc(i.label)}</span><b>${i.link && /^https?:/.test(i.value) ? `<a href="${esc(i.value)}" target="_blank" rel="noopener">${esc(i.value)}</a>` : esc(i.value)}</b></div>`).join("")}</div>`;
+    const headline = t.info.filter(i => /^(Сумма КП|Маржа)/.test(i.label)).map(i => /^Маржа/.test(i.label) ? 'маржа ' + i.value + '%' : i.value + ' ₸').join(' · ');
+    h += t.sales_workspace ? `<details class="task-details"><summary>Детали сделки${headline ? ' · ' + esc(headline) : ''}</summary>${facts}</details>` : facts;
+  }
   if (t.return_note) h += `<div class="fcard"><b>Возврат задачи · ${esc(t.return_note.person)}</b><div><span>Причина доработки</span><b>${esc(t.return_note.reason)}</b></div></div>`;
   if (t.sales_offers?.length) h += `<div class="fcard"><b>История КП</b>${t.sales_offers.map((o,i) => `<div><span>КП ${i + 1} · ${esc(new Date(o.at).toLocaleString('ru-RU'))} · ${esc(o.amount)} ₸</span>${o.docs.length ? o.docs.map(docLink).join('') : '<span>Файл не найден</span>'}</div>`).join('')}</div>`;
   if (t.sales_approvals?.length) h += `<div class="fcard"><b>История согласования</b>${t.sales_approvals.map(a => `<div><span>${esc(a.title || 'Согласование договора')} · ${esc(a.person)} · ${esc(new Date(a.at).toLocaleString('ru-RU'))}</span><b>${esc(a.decision)}</b></div>`).join('')}</div>`;
   if (t.truck) h += truckHTML(t, wait);
-  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Изменить в калькуляторе','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор','П6/скидка':'Просчёты заводов','П6/маржа':'Расчёт сделки','П6/цена':'Пересчитать',
+  const salesLink = {'П3/1':'Просчёты заводов','П4/1':'Выбрать завод и посчитать','П4/2':'Расчёт сделки','П5/1':'Расчёт сделки','П6/1':'Калькулятор','П6/скидка':'Просчёты заводов','П6/маржа':'Расчёт сделки','П6/цена':'Пересчитать',
     'П7/1':'Расчёт сделки','П7/2':'Расчёт сделки','П7/3':'Расчёт сделки','П7/4':'Расчёт сделки','П7/5':'Расчёт сделки'}[t.step_id];
-  if (t.sales_workspace && salesLink) h += `<div class="btns"><a class="btn${t.step_id === 'П6/цена' ? ' pri' : ''}" data-sales-workspace="${esc(t.id)}" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">${salesLink}</a></div>`;
+  if (t.sales_workspace && salesLink) h += `<div class="btns"><a class="btn${['П4/1','П6/цена'].includes(t.step_id) ? ' pri' : ''}" data-sales-workspace="${esc(t.id)}" href="/sales/workspace?task_id=${encodeURIComponent(t.id)}&agent=${encodeURIComponent(S.agent)}">${salesLink}</a></div>`;
   if (t.positions) h += posHTML(t, wait);
   // Введённое при создании сделки не спрашиваем снова: показываем сводкой, поля — только пустые.
   const invalidStored = f => (f.pattern && !new RegExp('^(?:' + f.pattern + ')$').test(fieldVal(t, f))) ||
     (/Phone$/.test(f.key) && EntryxValidation.phoneError(fieldVal(t, f)));
   const known = S.editKnown?.[t.id] ? [] : t.fields.filter(f => f.collapse && f.value && !invalidStored(f));
   if (known.length) h += `<div class="fcard">${known.map(f => `<div><span>${esc(f.label)}</span><b>${f.link && /^https:\/\//i.test(fieldVal(t, f)) ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть в 2ГИС</a>` : esc(fieldVal(t, f))}</b></div>`).join("")}</div><div class="btns"><button class="btn sm" data-edit-known="${esc(t.id)}">Изменить</button></div>`;
-  if (t.fields.length > known.length) h += `<div class="fld">${t.fields.filter(f => !known.includes(f)).map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${f.key === 'salesRequirements' ? ` data-requirements="${esc(t.id)}"` : ''}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(fieldLabel(t, f))}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
+  const fields = t.fields.filter(f => !known.includes(f) && f.key !== 'salesManagerReviewed');
+  if (fields.length) h += `<div class="fld">${fields.map(f => `<label class="fld-r"${f.show_when ? ` data-sw="${esc(t.id)}:${esc(f.key)}"` : ""}${f.key === 'salesRequirements' ? ` data-requirements="${esc(t.id)}"` : ''}${fieldShown(t, f) ? "" : " hidden"}><span class="fld-l">${esc(fieldLabel(t, f))}</span>${fieldInput(t, f, wait)}${f.link && fieldVal(t, f).startsWith("http") ? `<a href="${esc(fieldVal(t, f))}" target="_blank" rel="noopener">Открыть</a>` : ""}${dateWarn(t, f)}</label>`).join("")}</div>`;
+  if (t.step_id === 'П1/1' && fields.some(f => f.key === 'gisLink')) h += `<div class="btns"><button class="btn" data-save-link="${esc(t.id)}">Сохранить</button></div>`;
   const count = t.fields.find(f => f.key === 'doorsCount');
   const currentQty = count ? fieldVal(t, count) : t.intake_current_quantity;
   if (t.intake_quantity && currentQty && Number(currentQty) !== Number(t.intake_quantity) &&
@@ -823,7 +850,7 @@ function v5HTML(t) {
         + `<div class="btns"><button class="btn" data-discount-preview="${esc(t.id)}">Рассчитать скидку по бюджету</button></div><p class="hint">${esc(S.draft["discount-preview:" + t.id] || "")}</p></div>`;
     }
     h += `<label class="sr" for="rsn-${t.id}">${esc(o.reason_label || 'Что случилось')}</label><textarea class="rsn" id="rsn-${t.id}" data-k="rsn:${t.id}:txt" rows="3" placeholder="${esc(o.discount_request ? "Комментарий (необязательно)" : o.reason_label || 'Что случилось и что известно')}${o.keep && !t.branch ? '' : ' — уйдёт в задачу следующему'}">${esc(S.draft[`rsn:${t.id}:txt`] || "")}</textarea>
-      <div class="btns"><button class="btn pri" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>Отправить</button><button class="btn" data-rsnx="${t.id}"${wait ? " disabled" : ""}>Отмена</button></div>`;
+      <div class="btns"><button class="btn pri" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${o.discount_request ? 'Отправить Юлии' : 'Отправить'}</button><button class="btn" data-rsnx="${t.id}"${wait ? " disabled" : ""}>Отмена</button></div>`;
   } else {
     const up = t.opts.find(o => o.upload);
     const salesFile = /^П[1-7]\//.test(t.step_id || '');
@@ -834,10 +861,12 @@ function v5HTML(t) {
       const original = !f && savedSlot(t, s.kind);
       const fileState = !salesFile ? '' : c?.ok === false ? 'invalid' : f || original ? c?.busy ? '' : 'loaded' : 'required';
       const fileLabel = {invalid:'Ошибка · ',loaded:'Загружено · ',required:'Обязательно · '}[fileState] || '';
-      const btn = `<button class="btn up ${fileState}" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic(fileState === 'loaded' ? 'check' : 'up', 18)}${upText(fileLabel + s.label, f ? (Array.isArray(f) ? f.map(x => x.name).join(", ") : f.name) : original?.name || "")}</button>`;
+      const btn = `<button class="btn up ${fileState}" data-slot="${t.id}" data-kind="${esc(s.kind)}"${s.multiple ? ' data-multiple="1"' : ""}${wait ? " disabled" : ""}>${ic("up", 18)}${upText(f || original ? 'Заменить · ' + s.label : fileLabel + s.label, '')}</button>`;
+      const links = f ? (Array.isArray(f) ? f : [f]).map((file,index) =>
+        `<button type="button" class="btn" data-file-preview="${esc(t.id)}" data-file-kind="${esc(s.kind)}" data-file-index="${index}">Открыть · ${esc(file.name)}</button>`).join("") : original ? docLink(original) : '';
       const sl = c && c.seal, slBad = sl && (sl.status === "failed" || (sl.status === "done" && !sl.ok));
       const order = Array.isArray(f) && f.length > 1 ? f.map((x, i) => `<span class="hint">${i + 1}. ${esc(x.name)}${i ? ` <button class="btn sm" data-photo-up="${t.id}|${esc(s.kind)}|${i}">↑</button>` : ""}</span>`).join("") : "";
-      return btn + order + (original ? `<a class="hint" href="/files/${esc(original.id)}" target="_blank" rel="noopener">Открыть сохранённый файл</a>` : "") + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
+      return links + btn + order + (c ? `<span class="hint${c.ok === false ? " bad" : ""}">${c.busy ? "Проверяю файл…" : esc(c.message || "")}</span>` : "")
         + (sl && sl.text ? `<span class="hint${slBad ? " bad" : ""}">${esc(sl.text)}</span>` : "")
         + (c && c.ask ? c.ask.map(q => `<span class="hint bad">${esc(q)}</span>`).join("") : "");
     }).join("")}</div>`;
@@ -846,7 +875,8 @@ function v5HTML(t) {
       const required = s.required || (t.step_id === 'П2/1' && s.kind === 'sales_render' &&
         renderRequired(t));
       const state = salesFile ? f ? 'loaded' : required ? 'required' : '' : '';
-      h += `<div class="doc-list"><button class="btn up ${state}" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic(state === 'loaded' ? 'check' : 'up', 18)}${upText((f && salesFile ? 'Загружено · ' : '') + s.label + (required ? ' (обязательно)' : ' (необязательно)'), f ? f.name : "")}</button></div>`;
+      const previews = f ? (Array.isArray(f) ? f : [f]).map((file,index) => `<button type="button" class="btn" data-file-preview="${esc(t.id)}" data-file-kind="${esc(s.kind)}" data-file-index="${index}">Открыть · ${esc(file.name)}</button>`).join("") : '';
+      h += `<div class="doc-list">${previews}<button class="btn up ${state}" data-slot="${t.id}" data-kind="${esc(s.kind)}" data-plain="1"${wait ? " disabled" : ""}>${ic("up", 18)}${upText(f ? 'Заменить · ' + s.label : s.label + (required ? ' (обязательно)' : ' (необязательно)'), "")}</button></div>`;
     }
     if ((up && up.slots.length) || t.attach?.length) h += '<span class="hint">Файл до 25 МБ: PDF, фото, Excel, Word.</span>';
     if ((up && up.slots.length) || t.attach?.length) h += StepExtras.slot(t.deal_id || S.pid,t.id,extraMode);
@@ -856,7 +886,9 @@ function v5HTML(t) {
     if (dc && ds && dc !== ds) h += `<span class="hint bad">В договоре ${esc(dc.toLowerCase())} двери, а в спецификации ${esc(ds.toLowerCase())}. Проверьте, те ли это документы.</span>`;
     // Карточка только из слотов (договор и спецификация): кнопка ответа — когда все файлы выбраны и проверены.
     if (err) h += `<span class="hint bad task-error" role="alert">${esc(err)}</span>`;
-    h += t.step_id === 'П6/цена' ? '' : t.step_id === 'П6/1' && !override ? negotiationActions(t, wait) : `<div class="btns">${t.opts.map(o => o.upload && o.label === "Загрузить" && !o.slots.length
+    const reviewed = t.fields.find(f => f.key === 'salesManagerReviewed');
+    if (reviewed) h += `<label class="ck">${fieldInput(t, reviewed, wait)}<span>Договор изучен</span></label>`;
+    h += t.step_id === 'П6/цена' ? '' : t.step_id === 'П6/1' && !override ? negotiationActions(t, wait) : `<div class="btns">${t.opts.filter(o => t.step_id !== 'П4/1' || o.i !== 0 || t.sales_calculation_ready).map(o => o.upload && o.label === "Загрузить" && !o.slots.length
       ? `<button class="btn up" data-ans="${t.id}" data-i="${o.i}"${wait ? " disabled" : ""}>${ic("up", 18)}${esc(o.label)}</button>`
       : `<button class="btn${o.pri ? " pri" : ""}" data-ans="${t.id}" data-i="${o.i}"${wait ? " aria-busy=\"true\"" : ""}>${esc(o.label)}</button>`).join("")}${t.docs.length && t.open ? `<a class="btn" href="/files/${esc(t.docs[0].id)}" target="_blank" rel="noopener">${esc(t.open)}</a>` : ""}</div>`;
     if (up && !up.slots.length && !t.attach?.length) h += StepExtras.slot(t.deal_id || S.pid,t.id,extraMode);
@@ -985,6 +1017,10 @@ function pollSeal(tid, kind, file, sha, n) {
 function clickAnswer(t, i, confirmChecks = false) {
   const o = t.opts[i], gone = missing(t);
   if (!o || S.picked[t.id]) return;
+  if (t.step_id === '1/7' && i === 0 && !['manual','done'].includes(t.service?.run?.status)) {
+    toast('Выберите способ сверки и проверьте спецификации.');
+    return;
+  }
   if (o.reason && S.draft["rsn:" + t.id] === undefined) {
     if (gone.length && !S.draft[`rsn:${t.id}:txt`]) S.draft[`rsn:${t.id}:txt`] = "Нет в Нацкаталоге: " + gone.map(posName).join("; ");
     S.draft["rsn:" + t.id] = i; delete S.err[t.id]; renderPhone(); return;
@@ -1001,7 +1037,8 @@ function clickAnswer(t, i, confirmChecks = false) {
       if (!field || !fieldShown(t, f) || field.closest("[hidden]")) continue;
       const wanted = o.need.includes(f.key) || (o.save && (f.required !== false ||
         (f.required_when && valueOf(f.required_when.key) === f.required_when.value)));
-      if (wanted && !String(valueOf(f.key)).trim()) issues.push([field, "Заполните это поле."]);
+      if (wanted && f.key === 'salesManagerReviewed' && !field.checked) issues.push([field, "Подтвердите, что изучили договор."]);
+      else if (wanted && !String(valueOf(f.key)).trim()) issues.push([field, "Заполните это поле."]);
       else if (field.hasAttribute("data-phone") && EntryxValidation.phoneError(field.value)) issues.push([field, EntryxValidation.phoneError(field.value)]);
       else if (field.value && f.pattern && !new RegExp('^(?:' + f.pattern + ')$').test(field.value)) issues.push([field, f.pattern_hint || 'Проверьте формат.']);
       else if (!field.validity.valid) issues.push([field, field.validationMessage]);
@@ -1060,7 +1097,7 @@ const visibleSteps = new IntersectionObserver(entries => {
   }
 });
 function waitButton(t) {
-  return `<button class="more" data-external="${esc(t.id)}">${t.waiting ? "Возобновить работу" : "Ждём внешнего ответа"}</button>`;
+  return `<button class="more" data-external="${esc(t.id)}">${t.waiting ? "Возобновить работу" : "Поставить на паузу"}</button>`;
 }
 function taskHTML(t) {
   if (t.request_form) return requestHTML(t);
@@ -1660,6 +1697,25 @@ document.addEventListener("click", e => {
     return;
   }
   if (ds.editKnown) { (S.editKnown ||= {})[ds.editKnown] = true; renderPhone(); return; }
+  if (ds.saveLink) {
+    const task = S.me?.tasks.find(x => x.id === ds.saveLink);
+    const field = task?.fields.find(f => f.key === 'gisLink');
+    const input = t.closest('[data-activity]').querySelector('[data-k$=":gisLink"]');
+    if (!field || !input) return;
+    EntryxValidation.clear(input.closest('[data-activity]'));
+    if (!new RegExp('^(?:' + field.pattern + ')$').test(input.value.trim())) {
+      EntryxValidation.show([[input, field.pattern_hint || 'Вставьте полную ссылку 2ГИС.']]);
+      return;
+    }
+    S.draft[input.dataset.k] = input.value.trim();
+    t.disabled = true;
+    saveTaskDraft(task.id, true).then(async () => {
+      await loadMe();
+      delete S.editKnown?.[task.id];
+      renderPhone();
+    }).catch(e => { t.disabled = false; toast(e.message); });
+    return;
+  }
   if (ds.replace) {
     const card = t.closest('[data-activity]');
     const slot = card.querySelector('button[data-slot].invalid') || card.querySelector('button[data-slot]');
@@ -1682,6 +1738,12 @@ document.addEventListener("click", e => {
     return;
   }
   if (ds.ans) { const tk = S.me && S.me.tasks.find(x => x.id === ds.ans); if (tk) clickAnswer(tk, +ds.i); return; }
+  if (ds.filePreview) {
+    const selected = S.slots[ds.filePreview]?.[ds.fileKind];
+    const file = Array.isArray(selected) ? selected[Number(ds.fileIndex)] : selected;
+    if (file) window.EntryxFileViewer?.local(file, {task_id:ds.filePreview, agent:S.agent});
+    return;
+  }
   if (ds.slot) {
     const f = document.createElement("input"); f.type = "file";
     f.multiple = true; // несколько фото — один документ и там, где обычно один файл
@@ -1691,6 +1753,7 @@ document.addEventListener("click", e => {
     f.click(); return;
   }
   if (ds.pto) { const tk = S.me && S.me.tasks.find(x => x.id === ds.pto); if (tk) clickPto(tk); return; }
+  if (ds.ptoManual) { const tk = S.me?.tasks.find(x => x.id === ds.ptoManual); if (tk) manualPto(tk); return; }
   if (ds.rsnx) { delete S.draft["rsn:" + ds.rsnx]; renderPhone(); return; }
   if (ds.truck) { truckAct(ds.truck, ds.do, ds.deal); return; }
   if (ds.attach) {
@@ -1708,7 +1771,8 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => {
   const k = e.target.dataset?.k;
   if (!k) return;
-  S.draft[k] = e.target.value;
+  S.draft[k] = k.endsWith(':salesManagerReviewed') ? (e.target.checked ? 'Изучил' : 'Не изучил') : e.target.value;
+  if (k.endsWith(':gisLink')) (S.editKnown ||= {})[k.split(':')[1]] = true;
   if (k.startsWith('fld:')) scheduleTaskDraft(k.split(':')[1]);
   const key = messageDraftKey(e.target.closest('form[data-form]')?.dataset.form);
   if (key) {
@@ -1737,7 +1801,7 @@ document.addEventListener("change", e => {
         !S.draft["metric:" + tid + ":discountPercent"]) {
       document.querySelector(`[data-discount-preview="${CSS.escape(tid)}"]`)?.click();
     }
-    if (kind === 'fld') { S.draft[e.target.dataset.k] = e.target.value; scheduleTaskDraft(tid); }
+    if (kind === 'fld') { S.draft[e.target.dataset.k] = field === 'salesManagerReviewed' ? (e.target.checked ? 'Изучил' : 'Не изучил') : e.target.value; scheduleTaskDraft(tid); }
     if (kind === "fld" && e.target.dataset.k.endsWith(":factoryReadyDate") && e.target.value &&
         S.err[tid] === "Укажите дату готовности по счёту завода.") {
       delete S.err[tid];
@@ -1889,5 +1953,5 @@ window.addEventListener('hashchange', syncDealFromAddress);
 window.addEventListener('popstate', syncDealFromAddress);
 </script>
 <script src="/push-client.js" defer></script>
-<script src="/p7.js?v=3"></script><script src="/file-viewer.js?v=8"></script></body>
+<script src="/p7.js?v=4"></script><script src="/file-viewer.js?v=9"></script></body>
 </html>

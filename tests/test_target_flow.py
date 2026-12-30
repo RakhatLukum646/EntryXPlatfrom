@@ -288,6 +288,8 @@ class TargetFlowTests(unittest.TestCase):
                 return pto.last(row[0])
             self.assertIsNone(tick())
             save("spec_final","factory.xlsx")
+            self.assertIsNone(tick())
+            pto.compare.queue(row, manual=True)
             self.assertEqual(tick()["status"],"running")
             self.assertEqual(tick()["status"],"running")
             result = tick()
@@ -298,6 +300,9 @@ class TargetFlowTests(unittest.TestCase):
             tick()
             self.assertEqual(len(ids),1)
             save("spec_final","factory2.pdf")
+            self.assertEqual(tick()["status"],"done")
+            self.assertEqual(len(ids),1)
+            pto.compare.queue(row, manual=True)
             self.assertEqual(tick()["status"],"running")
             self.assertEqual(tick()["status"],"failed")
             self.assertEqual(len(set(ids)),2)
@@ -313,6 +318,19 @@ class TargetFlowTests(unittest.TestCase):
         pto.start(row[0], [])
         self.assertEqual(client.calls, [("create", "spec.pdf", "kp.xlsx")])
         self.assertEqual(len(self.store.docs("project1", "spec_final")), 1)  # файл завода не задвоился
+
+    def test_manual_sverka_ignores_a_late_pto_result(self):
+        pto = Pto(self.engine, None, Path(self.temp.name) / "files", "http://app")
+        row = self.start("1/7", "SVERKA")
+        self.store.db.execute("""INSERT INTO pto_run(id,task_id,deal_id,role,status,docs,kind)
+            VALUES ('test-run',?,'project1','yulia','running','[]','compare')""", (row[0],))
+        self.store.db.commit()
+        pto.manual_compare(row)
+        pto._finish("test-run", "done", "", note="Устаревший ответ")
+        self.assertEqual(pto.last(row[0])["status"], "manual")
+        self.assertEqual(self.store.db.execute("SELECT status FROM pto_run WHERE id='test-run'").fetchone()[0], "cancelled")
+        from crm_ui import check_review
+        check_review(self.store, row[0])
 
     def test_manual_return_stays_in_the_group_feed(self):
         self.store.log("project1", "group", "В группу: Сделка в «Сверке»")

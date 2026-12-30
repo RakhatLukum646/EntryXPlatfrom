@@ -37,7 +37,9 @@
 .quote-file-picker{position:relative;display:grid;align-content:center;min-height:44px;padding:0 12px;border:1px dashed #9ca3ae;border-radius:12px;background:#fff}
 .quote-file-picker input{position:absolute;inset:0;opacity:0;cursor:pointer}
 .quote-file-picker:focus-within{outline:2px solid #2457d6;outline-offset:2px}
-</style></head><body><header><a id="back" href="/app">← К задаче</a><span class="muted">Продажи</span></header><div id="notice" role="status" hidden></div>
+#quote-handoff{position:sticky;bottom:0;z-index:2;margin:0 auto;max-width:960px;padding:10px 16px calc(12px + env(safe-area-inset-bottom));background:white;border-top:1px solid #e9e9e9}
+#quote-handoff button{width:100%}
+</style></head><body><header><a id="back" href="/app">← К задаче</a><a id="today-link" href="/app" hidden>Сегодня</a></header><div id="notice" role="status" hidden></div>
 <main><h1 id="title">Загрузка…</h1><p class="muted" id="step"></p>
 <section class="panel" id="factory-offers"><h2>Предложения заводов</h2><p class="muted">У каждого предложения свои цена, срок и документы.</p><p id="quote-progress" role="status" hidden></p><div id="quotes"></div>
 <form id="quote-form" hidden><h3>Добавить / обновить предложение</h3><div class="grid">
@@ -62,7 +64,7 @@
 <section id="calculation-history" hidden><h3>История расчётов</h3><div class="versions" id="versions"></div></section></section>
 <section class="panel" id="new-offer" hidden><h2>Обновлённое КП в переговорах</h2><p class="muted">Проверьте КП из последнего сохранённого расчёта и отправьте заказчику.</p><form id="offer-form"><label>Дата КП<input id="offer-date" type="date" required></label><div class="actions"><a id="updated-offer-file" hidden>Открыть КП</a><button>КП передано заказчику</button></div></form></section>
 <section class="panel" id="confirmation" hidden><h2>Подтверждение заказчика</h2><pre id="confirmation-text"></pre></section>
-</main><script src="/form-validation.js?v=2"></script><script>
+</main><div id="quote-handoff" hidden><label id="quote-no-alternative" hidden>Почему нет второго просчёта<textarea id="quote-no-alternative-text" rows="2"></textarea></label><p id="quote-handoff-error" class="warning" role="alert" hidden></p><button id="send-quotes" class="primary" type="button">Передать менеджеру</button></div><script src="/form-validation.js?v=2"></script><script>
 (() => {
 'use strict';
 const $=id=>document.getElementById(id), params=new URLSearchParams(location.search);
@@ -552,6 +554,10 @@ const buttons=node('div','','actions');if(state.can_select&&q.status==='received
   await api('/selection',{quote_id:q.quote_id,revision:q.id});if(!state.versions.length&&positions.length===1&&!positions[0].name){const parsed=quotePositions(q);if(parsed.length){positions=parsed;if(q.currency&&q.currency!=='KZT')common.rate='';}else notice('Позиции не распознаны: внесите их вручную по файлу просчёта.',true);}await load(false);});buttons.append(b);}if(state.can_quote){const b=node('button','Обновить');b.onclick=()=>{editQuote=q;$('factory').value=q.factory;$('lead').value=q.lead_date || '';$('terms').value=q.terms_details??q.terms;$('payment-mode').value=q.payment_mode||'custom';$('prepayment-percent').value=q.prepayment_percent??'';$('quote-currency').value=q.currency||'';$('quote-status').value=q.status;$('quote-file').value='';quoteFile=null;clearQuoteReview();saveQuoteDraft();$('quote-manual').hidden=!q.unchecked;updateQuoteFields();$('quote-form').scrollIntoView({block:'center'});};buttons.append(b);}box.append(buttons);$('quotes').append(box);}
 if(!state.quotes.length)$('quotes').append(node('p','Предложений пока нет.','muted'));
 $('quote-progress').hidden=!state.quote_progress;
+$('today-link').hidden=!state.can_quote;
+$('today-link').href='/app?agent='+encodeURIComponent(params.get('agent')||'zakupka')+'#today';
+$('quote-handoff').hidden=!state.can_handoff_quotes;
+$('quote-no-alternative').hidden=(state.quote_progress?.accepted ?? 0)!==1;
 if(state.quote_progress)$('quote-progress').textContent=['Принятые просчёты · '+state.quote_progress.accepted+' из 2',...state.quote_progress.pending].join(' · ');
 renderHistory();
 renderPositions();$('confirmation').hidden=!state.confirmed;if(state.confirmed)$('confirmation-text').textContent='Заказчик согласовал сумму '+fmt(state.confirmed.total)+' ₸\nВерсия расчёта: '+state.confirmed.version+'\n'+new Date(state.confirmed.at).toLocaleString('ru-RU');}
@@ -782,6 +788,26 @@ $('save-version').onclick=()=>{
     } finally { fields.forEach(field=>field.disabled=false); }
   });
 };
+$('send-quotes').onclick=async()=>{
+  if(busy)return;
+  const error=$('quote-handoff-error'), reason=$('quote-no-alternative-text'), label=$('quote-no-alternative');
+  EntryxValidation.clear($('quote-handoff'));
+  error.hidden=true;
+  if(!label.hidden&&!reason.value.trim()){
+    EntryxValidation.show([[reason,'Объясните, почему нет второго просчёта.']]);
+    return;
+  }
+  busy=true;
+  $('send-quotes').disabled=true;
+  try {
+    const response=await fetch('/api/answer',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({agent:params.get('agent'),task_id:state.task.id,opt:0,fields:{salesNoAlternative:reason.value.trim()}})});
+    const result=await response.json();
+    if(!response.ok || result.pending)throw Error(result.detail||result.reply||'Не удалось передать просчёты.');
+    location.assign($('today-link').href);
+  }catch(e){error.textContent=e.message;error.hidden=false;}
+  finally{busy=false;$('send-quotes').disabled=false;}
+};
 $('offer-form').onsubmit=e=>{
   e.preventDefault();
   action(async()=>{
@@ -792,4 +818,4 @@ $('offer-form').onsubmit=e=>{
 };
 load().catch(e=>notice(e.message,true));
 })();
-</script><script src="/file-viewer.js?v=6"></script></body></html>
+</script><script src="/file-viewer.js?v=9"></script></body></html>

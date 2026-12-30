@@ -717,22 +717,16 @@ async function compare(d) {
       .querySelector('[data-action=answer][data-key="0"]');
     if (approve)
       approve.disabled =
-        r.status === "running" ||
+        !["done", "manual"].includes(r.status) ||
         rows.some((x) => !r.accepted?.includes(x.key));
     el.dataset.run = r.run || "";
-    el.innerHTML = `<p>${esc(r.status === "running" ? "СмартПТО сверяет документы…" : r.note || "Нет результата сверки")} ${esc(r.warning)}</p>${r.established === false ? '<p class="danger">Сопоставление не подтверждено. Требуется ручная проверка.</p>' : ""}
+    el.innerHTML = `<p>${esc(r.status === "running" ? "СмартПТО сверяет документы…" : r.status === "manual" ? "Выбрана ручная сверка." : r.note || "Выберите способ сверки")} ${esc(r.warning)}</p>${r.established === false ? '<p class="danger">Сопоставление не подтверждено. Требуется ручная проверка.</p>' : ""}
  ${rows.length ? `<div class="scroll"><table><tr><th>Позиция</th><th>Заказчик</th><th>Завод</th><th>Решение</th></tr>${rows.map((x) => `<tr><td>${esc(x.label)} · ${esc(x.field)}</td><td>${esc(x.spec ?? "—")}</td><td>${esc(x.factory ?? "—")}</td><td>${r.accepted?.includes(x.key) ? "✓ Принято" : canAct ? btn("returnDiff", "Вернуть заводу", x.key) + btn("accept", "Принять", x.key) : "На рассмотрении"}</td></tr>`).join("")}</table></div>` : ""}
  ${r.total ? "Совпало " + r.matched + " из " + r.total + " · " : ""}${report ? doclink(report) : ""} ${btn("ask", "Спросить @менеджера")}`;
-    if (
-      r.status !== "running" &&
-      d.steps.some((t) => t.compare && t.mine && !t.done)
-    ) {
+    if (d.steps.some((t) => t.compare && t.mine && !t.done)) {
       el.insertAdjacentHTML(
         "beforeend",
-        btn(
-          "startCompare",
-          r.status ? "Повторить сверку" : "Запустить СмартПТО",
-        ),
+        (r.status === "running" ? "" : btn("startCompare", "Сверить через СмартПТО")) + btn("manualCompare", "Сверю сам"),
       );
     }
     if (r.status === "running")
@@ -1349,9 +1343,9 @@ async function action(b) {
     input.click();
     return;
   }
-  if (a === "startCompare") {
+  if (a === "startCompare" || a === "manualCompare") {
     const task = deal.steps.find((t) => t.compare && t.mine && !t.done);
-    await api("/api/pto", { task_id: task.id, agent: task.agent });
+    await api("/api/pto", { task_id: task.id, agent: task.agent, mode: a === "manualCompare" ? "manual" : "smart" });
     return compare(deal);
   }
   if (a === "accept") {

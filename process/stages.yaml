@@ -490,7 +490,7 @@ stages:
         sales_rule: economics
         fields: []
         options:
-        - label: 'Всё верно, перейти к КП'
+        - label: 'Перейти к КП'
           reply: 'Калькуляция сохранена. {salesNeedsMarginApproval?Низкая маржа — Женя получил задачу на согласование.:Маржа в норме — переходим к КП.}'
           save: true
         - label: 'Вернуть Юлии: нужны другие просчёты'

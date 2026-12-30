@@ -9,12 +9,15 @@ const stepLabel=step=>({'П7/1':'Договор на согласование','
  'П7/4':'Проверка реквизитов','П7/5':'Юридическое согласование','П7/6':'Передача в закуп'})[step]||'Согласование договора';
 function render(x,d){
  const n=Number(d.step.slice(-1)),f=d.facts;
- x.replaceChildren(el('b','Проверка ИИ'));
- const remaining=el('details'); remaining.append(el('summary','Остальные пункты проверки'));
- if(n===2||n===4||n===5)x.append(el('p',f.finance),el('small','НДС '+(f.vat||'не найден')));
- for(let r of d.rows){
+ const reviewDetails=el('details');
+ reviewDetails.append(el('summary','На что обратить внимание: '+d.rows.filter(row=>row.state==='red'||row.state==='yellow').length));
+ x.replaceChildren(reviewDetails);
+ if(n===2||n===4||n===5)reviewDetails.append(el('p',f.finance),el('small','НДС '+(f.vat||'не найден')));
+ for(let r of [...d.rows].sort((a,b)=>Number(b.state==='red')-Number(a.state==='red'))){
+  if(r.state==='green'&&!r.accepted)continue;
   if(({2:[4,7],3:[1,2,3],4:[9],6:[6,7,8,11]})[n]&&!({2:[4,7],3:[1,2,3],4:[9],6:[6,7,8,11]})[n].includes(r.n)&&!r.accepted&&r.state!=='red')continue;
-  const line=el('div'),title=el('b','● '+r.n+'. '+r.title);
+  const titleText = r.n===7&&r.state==='red' ? 'Суммы не сходятся' : r.n===1&&r.state==='yellow' ? 'Срок не найден' : r.title;
+  const line=el('div'),title=el('b',titleText);
   title.style.color=({red:'#ba3027',yellow:'#996000',green:'#087648',accepted:'#666'})[r.state];
   line.append(title,el('span',r.reason));
   if(r.quotes.length){const q=el('details');q.append(el('summary','Основание'));for(let l of r.quotes)q.append(el('p',l));line.append(q)}
@@ -23,24 +26,23 @@ function render(x,d){
    const b=el('button',r.n===10?'Номер новый, так и задумано':'Принимаю риск');b.type='button';
    b.onclick=()=>{let reason=r.n===10?'Номер новый, так и задумано':prompt('Причина принятия риска (от 10 символов)');if(!reason)return;if(reason.trim().length<10)return alert('Укажите причину от 10 символов');review(x,{n:r.n,reason,fingerprint:d.fingerprint})};line.append(b)
   }
-  (r.state==='red' ? x : remaining).append(line)
+  reviewDetails.append(line)
  }
- if(remaining.childElementCount>1)x.append(remaining);
  const evidence=el('details');evidence.append(el('summary','Извлечённые данные и цитаты'));
  for(const v of new Set(Object.values(f.evidence||{})))evidence.append(el('p',v));
  for(const p of f.positions||[])evidence.append(el('p',p.quote));
- x.append(evidence);
+ reviewDetails.append(evidence);
  if(n===1){
   let label=el('label','Приложения и графики одним файлом'),input=el('input');
-  input.type='file';input.onchange=()=>{if(input.files[0])review(x,null,false,input.files[0])};label.append(input);x.append(label)
+  input.type='file';input.onchange=()=>{if(input.files[0])review(x,null,false,input.files[0])};label.append(input);reviewDetails.append(label)
  }
  if(d.refer){
-  const b=el('button',d.referred?'Передано юристу · обновить решение':'Запросить решение юриста');b.type='button';b.onclick=()=>review(x,null,!d.referred);x.append(b)
+  const b=el('button',d.referred?'Передано юристу · обновить решение':'Запросить решение юриста');b.type='button';b.onclick=()=>review(x,null,!d.referred);reviewDetails.append(b)
  }
- if(Object.keys(d.retained||{}).length)x.append(el('p','Договор изменён после вашего согласования. Сохранены согласования: '+Object.keys(d.retained).join(', ')));
+ if(Object.keys(d.retained||{}).length)reviewDetails.append(el('p','Договор изменён после вашего согласования. Сохранены согласования: '+Object.keys(d.retained).join(', ')));
  if(d.history.length||d.versions.length){let det=el('details');det.append(el('summary','История согласований и проверок'));
  for(let a of d.history)det.append(el('p',[stepLabel(a.step),a.actor,new Date(a.at).toLocaleString('ru'),a.label].join(' · ')));
- for(let a of d.versions)det.append(el('small',stepLabel(a.step)+' · '+new Date(a.at).toLocaleString('ru')+' · '+(a.issues.join(', ')||'Без блокировок')));x.append(det)}
+ for(let a of d.versions)det.append(el('small',stepLabel(a.step)+' · '+new Date(a.at).toLocaleString('ru')+' · '+(a.issues.join(', ')||'Без блокировок')));reviewDetails.append(det)}
  if(d.blocked.length){
   const note=el('p','Проверка носит рекомендательный характер. Проверьте отмеченные пункты.');
   for(const reason of d.blocked){
@@ -49,7 +51,7 @@ function render(x,d){
   note.className='advisory';
   if(['П7/1','П7/5','П7/6'].includes(d.step))
    note.append(' Можно исправить документы или отправить их и подтвердить продолжение с замечаниями.');
-  x.append(note)
+  reviewDetails.append(note)
  }
 }
 window.p7Render=render;
@@ -65,7 +67,9 @@ async function review(x,decision,refer,annex){
  const chat=typeof S!=='undefined'&&S.slots;
  let files=chat?Object.entries(S.slots[id]||{}):Array.from(box.querySelectorAll('input[data-kind]'),i=>[i.dataset.kind,i.files[0]]);
  files=files.filter(([k,f])=>f&&['sales_contract_draft','sales_spec_draft','sales_our_signed','contract','spec'].includes(k));
- x.hidden=(step==='П7/1'||step==='П7/5'||step==='П7/6')&&!files.length&&!decision&&!annex&&x.dataset.saved!=='true';
+ const required=({'П7/1':['sales_contract_draft','sales_spec_draft'],'П7/5':['sales_our_signed'],'П7/6':['contract','spec']})[step];
+ const missing=required?.some(kind=>!files.some(([selected])=>selected===kind));
+ x.hidden=Boolean(missing&&!decision&&!annex&&x.dataset.saved!=='true');
  if(x.hidden)return;
  let token=JSON.stringify([id,fields,...files.map(([k,f])=>[k,refs.get(f)||refs.set(f,++seq).get(f)])]);
  const draw=d=>{

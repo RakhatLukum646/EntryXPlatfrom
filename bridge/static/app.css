@@ -988,6 +988,11 @@ body{display:flex;flex-direction:column;overflow:hidden}
 .fld-r{display:grid;grid-template-columns:110px 1fr auto;gap:10px;align-items:center;padding:8px 12px;border-top:1px solid var(--line2);font-size:14.5px}
 .fld-r:first-child{border-top:0}
 .fld-r[hidden]{display:none}
+.fld-r input,.fld-r select{box-sizing:border-box;max-width:100%;min-width:0;min-height:38px}
+.fld-l{overflow-wrap:normal;word-break:normal}
+.task-details{padding:8px 0}
+.task-details summary{cursor:pointer;font-weight:600}
+.task .fcard>b{padding:8px 12px 0}
 .fld-l{color:var(--ink);font-weight:600}
 .fld-r input{min-width:0;border:1px solid #C9CCD1;border-radius:8px;background:transparent;font:inherit;color:var(--ink);padding:6px 8px}
 .fld-r input::placeholder{color:#A3A8B0;font-weight:400}
@@ -1051,7 +1056,7 @@ a.btn{text-decoration:none;color:var(--ink)}
   .doc-list .btn.up{min-height:48px;justify-content:center}
   .top{padding:6px 12px}
   .stage.app .hdr{padding-top:4px;padding-bottom:6px}
-  .stage.app .comp{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+  .stage.app .comp{padding-bottom:calc(12px + env(safe-area-inset-bottom))}
 }
 
 /* ---------- заявка на логистику (static/logistics.js) ---------- */

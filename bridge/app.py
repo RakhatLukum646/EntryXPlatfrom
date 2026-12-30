@@ -988,11 +988,16 @@ async def task_draft_api(request: Request) -> dict:
     row = own_task(request, task_id, agent)
     fields = body.get('fields')
     revision = body.get('revision')
-    allowed = {f['key'] for f in (step_of(row) or {}).get('fields') or []}
+    step = step_of(row) or {}
+    allowed = {f['key'] for f in step.get('fields') or []}
     if not isinstance(fields, dict) or set(fields) - allowed or any(
             not isinstance(value, str) or len(value) > 6000 for value in fields.values()) or (
             not isinstance(revision, int) or not 0 < revision < 10**16):
         raise HTTPException(400, 'Некорректные поля черновика.')
+    if step.get("id") == "П1/1" and "gisLink" in fields:
+        link = next(f for f in step["fields"] if f["key"] == "gisLink")
+        if not re.fullmatch(link["pattern"], fields["gisLink"]):
+            raise HTTPException(422, link["pattern_hint"])
     with lock:
         if task_id not in engine.store.open_task_ids():
             raise HTTPException(409, 'Задача уже закрыта.')
@@ -1090,12 +1095,6 @@ async def answer_api(request: Request) -> dict:
             engine.store.log(row[1],'actor',f"{auth.users[request.state.user]['name']} ({request.state.user}): {res['option']['label']}")
             if not res.get("kept"):  # «keep»: задача остаётся у человека, дальше ничего не открываем
                 engine.on_task_done(task_id)
-            if os.getenv('CRM_LOCAL_COMPARE')=='1' and pto.compare and step.get('id') in ('1/6','1/7') and files:
-                for (pending_id,) in engine.store.db.execute("SELECT id FROM task WHERE deal_id=? AND stage='SVERKA' AND done=0",(row[1],)).fetchall():
-                    pending=engine.store.task_row(pending_id)
-                    if pending and (step_of(pending) or {}).get('id')=='1/7':
-                        pto.compare.queue(pending)
-                        pto.compare.watch_manual(pending_id)
             return res
 
     try:
@@ -1475,6 +1474,12 @@ async def pto_api(request: Request) -> dict:
     body = await request.json()
     task_id, agent = body.get("task_id") or "", body.get("agent") or ""
     row = own_task(request, task_id, agent)
+    if body.get("mode") == "manual":
+        try:
+            await run_in_threadpool(pto.manual_compare, row)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"ok": True}
     files = []
     for f in body.get("files") or []:
         try:
@@ -1491,6 +1496,84 @@ async def pto_api(request: Request) -> dict:
     return {"ok": True}
 
 
+def office_preview(name: str, data: bytes, mode: str):
+    if mode == 'word':
+        from io import BytesIO
+        import doc_formats
+        from docx import Document
+        from docx.oxml.table import CT_Tbl
+        from docx.oxml.text.paragraph import CT_P
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+
+        if doc_formats.ext_of(name) not in doc_formats.TEXTS:
+            raise HTTPException(415, "Предпросмотр доступен для документов Word")
+        try:
+            doc_formats.inspect(name, data)
+            _, converted = doc_formats.readable_copy(name, data)
+            document = Document(BytesIO(converted))
+            blocks = []
+            limited = len(document.element.body) > 201
+            for child in list(document.element.body)[:200]:
+                if isinstance(child, CT_P):
+                    paragraph = Paragraph(child, document).text
+                    limited |= len(paragraph) > 4000
+                    blocks.append({"text": paragraph[:4000]})
+                elif isinstance(child, CT_Tbl):
+                    table = Table(child, document)
+                    limited |= len(table.rows) > 100 or len(table.columns) > 24
+                    blocks.append({"rows": [[cell.text[:500] for cell in row.cells[:24]]
+                                            for row in table.rows[:100]]})
+        except Exception as exc:
+            raise HTTPException(422, "Документ Word не открылся") from exc
+        return JSONResponse({"blocks": blocks, "limited": limited}, headers={"Cache-Control": "private, no-store"})
+    from io import BytesIO
+    from openpyxl import load_workbook
+    import doc_formats
+
+    if doc_formats.ext_of(name) not in ('xlsx', 'xls', 'xlsm', 'ods', 'csv'):
+        raise HTTPException(415, "Предпросмотр доступен для таблиц")
+    try:
+        doc_formats.inspect(name, data)
+        _, data = doc_formats.readable_copy(name, data)
+        workbook = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
+        try:
+            sheets = []
+            limited = len(workbook.worksheets) > 10
+            for sheet in workbook.worksheets[:10]:
+                rows = [[str(cell)[:500] if cell is not None else "" for cell in row]
+                        for row in sheet.iter_rows(max_row=min(sheet.max_row or 151, 151),
+                                                   max_col=min(sheet.max_column or 25, 25), values_only=True)]
+                limited |= any(any(row[24:]) for row in rows) or any(any(row) for row in rows[150:])
+                limited |= (sheet.max_row or 0) > 150 or (sheet.max_column or 0) > 24
+                sheets.append({"name": sheet.title, "rows": [row[:24] for row in rows[:150]]})
+        finally:
+            workbook.close()
+    except Exception as exc:
+        detail = str(exc) if isinstance(exc, (doc_formats.Unreadable, ValueError)) else "Таблица не открылась"
+        raise HTTPException(422, detail) from exc
+    return JSONResponse({"sheets": sheets, "limited": limited}, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/api/task-file-preview", include_in_schema=False)
+async def task_file_preview(request: Request):
+    body = await request.json()
+    own_task(request, body.get("task_id") or "", body.get("agent") or "")
+    mode = body.get("mode")
+    if mode not in ("word", "excel"):
+        raise HTTPException(415, "Предпросмотр доступен для Word и Excel")
+    encoded = body.get("data")
+    if not isinstance(encoded, str) or len(encoded) > ((MAX_FILE + 2) // 3) * 4:
+        raise HTTPException(413, "Файл слишком большой для предпросмотра")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise HTTPException(400, "Файл передан с ошибкой") from exc
+    if len(data) > MAX_FILE:
+        raise HTTPException(413, "Файл слишком большой для предпросмотра")
+    return await run_in_threadpool(office_preview, str(body.get("name") or "")[:250], data, mode)
+
+
 @app.get("/files/{doc_id}", include_in_schema=False)
 def file_api(doc_id: str, request: Request, preview: str = ""):
     doc = engine.store.doc(doc_id)
@@ -1505,36 +1588,10 @@ def file_api(doc_id: str, request: Request, preview: str = ""):
         if not installation_switch.ENABLED:
             raise HTTPException(404, 'Файл не найден')
         installation_access(request, engine, doc['deal_id'])
-    if preview == 'excel':
-        from io import BytesIO
-        from openpyxl import load_workbook
-        import doc_formats
-
-        if doc_formats.ext_of(doc['name']) not in ('xlsx', 'xls', 'xlsm', 'ods', 'csv'):
-            raise HTTPException(415, "Предпросмотр доступен для таблиц")
-        try:
-            if path.stat().st_size > MAX_FILE:
-                raise ValueError("Файл слишком большой для предпросмотра")
-            data = path.read_bytes()
-            doc_formats.inspect(doc['name'], data)
-            _, data = doc_formats.readable_copy(doc['name'], data)
-            workbook = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
-            try:
-                sheets = []
-                limited = len(workbook.worksheets) > 10
-                for sheet in workbook.worksheets[:10]:
-                    rows = [[str(cell)[:500] if cell is not None else "" for cell in row]
-                            for row in sheet.iter_rows(max_row=min(sheet.max_row or 151, 151),
-                                                       max_col=min(sheet.max_column or 25, 25), values_only=True)]
-                    limited |= any(any(row[24:]) for row in rows) or any(any(row) for row in rows[150:])
-                    limited |= (sheet.max_row or 0) > 150 or (sheet.max_column or 0) > 24
-                    sheets.append({"name": sheet.title, "rows": [row[:24] for row in rows[:150]]})
-            finally:
-                workbook.close()
-        except Exception as exc:
-            detail = str(exc) if isinstance(exc, (doc_formats.Unreadable, ValueError)) else "Таблица не открылась"
-            raise HTTPException(422, detail) from exc
-        return JSONResponse({"sheets": sheets, "limited": limited}, headers={"Cache-Control": "private, no-store"})
+    if preview in ('excel', 'word'):
+        if path.stat().st_size > MAX_FILE:
+            raise HTTPException(413, "Файл слишком большой для предпросмотра")
+        return office_preview(doc['name'], path.read_bytes(), preview)
     if doc['kind'].startswith('install_'):
         return FileResponse(path, filename=doc["name"], media_type="application/octet-stream",
                             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})

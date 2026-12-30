@@ -182,7 +182,7 @@ class Pto:
         if not 0 <= idx < len(options):
             return
         opt = options[idx]
-        if opt.get("pto_approve") and not self.compare:
+        if opt.get("pto_approve") and not self.compare and (self.last(row[0]) or {}).get("status") != "manual":
             self._approve(row)
         if not opt.get("use_pto"):
             return
@@ -226,6 +226,20 @@ class Pto:
             log.warning("pto approve for deal %s: %s", row[1], exc)
 
     # --- кнопка «…в ПТО» --------------------------------------------------------
+    def manual_compare(self, row: tuple) -> None:
+        from uuid import uuid4
+
+        task, deal, _, _, role = row[:5]
+        store = self.engine.store
+        with self._starting, store.lock, store.db:
+            if (step_of(row) or {}).get("id") != "1/7" or task not in store.open_task_ids():
+                raise ValueError("Ручная сверка доступна только в открытой задаче сверки спецификаций.")
+            store.db.execute("UPDATE pto_run SET status='cancelled' WHERE task_id=? AND status='running'", (task,))
+            if (self.last(task) or {}).get("status") != "manual":
+                store.db.execute("""INSERT INTO pto_run(id,task_id,deal_id,role,status,error,docs,at,kind)
+                    VALUES (?,?,?,?, 'manual','','[]',?,'compare')""",
+                    (str(uuid4()), task, deal, role, datetime.now(timezone.utc).isoformat()))
+
     def start(self, task_id: str, files: list[tuple[str, bytes]]) -> None:
         if self.compare:
             row = self.engine.store.task_row(task_id)
@@ -348,9 +362,12 @@ class Pto:
             if outcome is None:
                 continue
             status, error, results, note = outcome
-            saved = self.engine.save_files(deal_id, "", "pto_result", results, role, self.files_dir,
-                                           self.public_url) if results else []
-            self._finish(run_id, status, error, saved, note)
+            with store.lock:
+                if not store.db.execute("SELECT 1 FROM pto_run WHERE id=? AND status='running'", (run_id,)).fetchone():
+                    continue
+                saved = self.engine.save_files(deal_id, "", "pto_result", results, role, self.files_dir,
+                                               self.public_url) if results else []
+                self._finish(run_id, status, error, saved, note)
             if status == "done" and note:
                 store.log(deal_id, "pto", f"СмартПТО: {note}")
             if status == "done" and kind == "convert":
@@ -409,7 +426,7 @@ class Pto:
 
     def _finish(self, run_id: str, status: str, error: str, docs: list[dict] | None = None, note: str = "") -> None:
         with self.engine.store.lock:
-            self.engine.store.db.execute("update pto_run set status=?, error=?, docs=?, note=? where id=?",
+            self.engine.store.db.execute("update pto_run set status=?, error=?, docs=?, note=? where id=? and status!='cancelled'",
                                          (status, error[:500], json.dumps(docs or [], ensure_ascii=False),
                                           note[:500], run_id))
             self.engine.store.db.commit()
@@ -433,4 +450,4 @@ def card_service(pto: Pto | None, task_id: str, step: dict, deal: dict | None = 
     direct = bool(pto and getattr(pto, "compare", None) and service["kind"] == "specification")
     ready = direct or bool(pto and pto.client)
     return {"label": service["label"], "kind": service["kind"], "url": PROCESS.get("pto_url") or "", "auto": bool(service.get("auto")),
-            "ready": ready, "direct": direct, "accept": ",".join(ALLOWED[service["kind"]]), "run": pto.last(task_id) if ready else None}
+            "ready": ready, "direct": direct, "accept": ",".join(ALLOWED[service["kind"]]), "run": pto.last(task_id) if pto else None}

@@ -214,6 +214,8 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
     shown = {**whole, **suggested}  # в справке карточки — и то, что бот подставил
     show_discount = row[4] in ('manager', 'zhenya') and row[2] in ('SALES_COMPARE', 'SALES_NEGOTIATE', 'SALES_SIGN')
     sales_book = __import__('sales_book').book_of(views.engine) if step.get('sales_workspace') or show_discount else None
+    calculation = sales_book.version(row[1]) if step.get('id') == 'П4/1' else None
+    selection = sales_book.selection(row[1]) if calculation else None
     offer_history = []
     approvals = []
     intake = sales_book.latest(row[1], "intake") if sales_book and step.get("id") in ("П1/1", "П2/1") else None
@@ -256,6 +258,7 @@ def card_of(views: ChatViews, step: dict, deal: dict, row: tuple) -> dict:
         "request_form": views.engine.requests.uses_form(row[0]),
         "sales_workspace": bool(step.get('sales_workspace')),
         "sales_comparison_docs": sales_book.comparison_documents(row[1]) if step.get('id') == 'П4/1' else [],
+        "sales_calculation_ready": bool(selection and calculation.get('quote_revision') == selection['id']),
         "sales_quote_progress": sales_book.quote_progress(row[1]) if step.get('id') == 'П3/1' else None,
         "sales_offer_ready": bool(sales_book.version(row[1])) if step.get('id') == 'П5/1' else False,
         "contract_drafts": {

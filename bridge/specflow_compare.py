@@ -10,7 +10,7 @@ from zipfile import ZipFile, BadZipFile
 from io import BytesIO
 
 import httpx
-from engine import step_of, STAGES
+from engine import STAGES
 
 log = logging.getLogger(__name__)
 
@@ -101,10 +101,6 @@ class Compare:
 
     def work(self):
         try:
-            for task in self.store.open_task_ids():
-                row = self.store.task_row(task)
-                if row and (step_of(row) or {}).get('id')=='1/7' and not STAGES.get(row[2],{}).get('service'):
-                    self.queue(row)
             rows = self.store.db.execute("""SELECT id,task_id,deal_id,role,at,pair,remote_id FROM pto_run
                 WHERE status='running' AND kind='compare'""").fetchall()
             for row in rows:
@@ -168,7 +164,10 @@ class Compare:
         names = {d['id']:d['name'] for d in self.store.docs(deal)}
         customer, factory = json.loads(pair)
         note = summary(data) + f'. Заказчик — {names[customer][:80]}. Завод — {names[factory][:80]}'
-        saved = self.pto.engine.save_files(deal,'','pto_result',[(f'Сверка СмартПТО {run[:8]}.xlsx',report)],
-                                           role,self.pto.files_dir,self.pto.public_url)
-        self.pto._finish(run,'done','',saved,note)
-        self.store.log(deal,'pto','СмартПТО: '+note)
+        with self.store.lock:
+            if not self.store.db.execute("SELECT 1 FROM pto_run WHERE id=? AND status='running'", (run,)).fetchone():
+                return
+            saved = self.pto.engine.save_files(deal,'','pto_result',[(f'Сверка СмартПТО {run[:8]}.xlsx',report)],
+                                               role,self.pto.files_dir,self.pto.public_url)
+            self.pto._finish(run,'done','',saved,note)
+            self.store.log(deal,'pto','СмартПТО: '+note)

@@ -19,7 +19,8 @@
 `;
   style.textContent += `.fv-excel{flex:1;align-self:stretch;min-height:0;min-width:0;overflow:auto;background:#fff;padding:12px}
 .fv-excel select{max-width:100%;font:inherit;margin-bottom:10px}.fv-excel table{border-collapse:collapse;font-size:13px}
-.fv-excel td,.fv-excel th{padding:5px 9px;border:1px solid #ddd;min-width:50px;max-width:440px;overflow-wrap:anywhere}.fv-excel th{background:#f3f3f0;color:#666}.fv-excel p{font-size:13px;color:#666}`;
+.fv-excel td,.fv-excel th{padding:5px 9px;border:1px solid #ddd;min-width:50px;max-width:440px;overflow-wrap:anywhere}.fv-excel th{background:#f3f3f0;color:#666}.fv-excel p{font-size:13px;color:#666}
+.fv-word{flex:1;align-self:stretch;max-width:820px;min-width:0;overflow:auto;padding:16px;background:white;overflow-wrap:anywhere}.fv-word p{white-space:pre-wrap}.fv-word table{border-collapse:collapse}.fv-word td{padding:5px 8px;border:1px solid #ddd}`;
   document.head.appendChild(style);
 
   let open = null;
@@ -39,14 +40,19 @@
     return plain ? plain[1] : fallback;
   };
 
-  async function showExcel(body, href) {
+  async function previewData(href, mode, local) {
+    const preview = new URL(href || location.href, location.href);
+    preview.searchParams.set("preview", mode);
+    const response = local ? await local(mode) : await fetch(preview, {credentials:"same-origin"});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Не удалось открыть документ");
+    return data;
+  }
+
+  async function showExcel(body, href, local) {
     body.innerHTML = '<div class="fv-note">Открываю таблицу…</div>';
     try {
-      const preview = new URL(href, location.href);
-      preview.searchParams.set("preview", "excel");
-      const response = await fetch(preview, {credentials:"same-origin"});
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Не удалось открыть таблицу");
+      const data = await previewData(href, "excel", local);
       body.innerHTML = '<div class="fv-excel"><select aria-label="Лист Excel"></select><div></div></div>';
       const select = body.querySelector("select"), panel = select.nextElementSibling;
       select.replaceChildren(...data.sheets.map((sheet, index) => new Option(sheet.name, index)));
@@ -64,7 +70,19 @@
     }
   }
 
-  async function view(href, label, host = document.body) {
+  async function showWord(body, href, local) {
+    try {
+      const data = await previewData(href, "word", local);
+      const content = data.blocks.map(block => block.rows
+        ? '<table><tbody>' + block.rows.map(row => '<tr>' + row.map(cell => '<td>' + esc(cell) + '</td>').join('') + '</tr>').join('') + '</tbody></table>'
+        : '<p>' + esc(block.text) + '</p>').join('');
+      body.innerHTML = '<div class="fv-word">' + (data.limited ? '<p>Показана часть документа. Полный файл доступен при скачивании.</p>' : '') + (content || '<p>В документе нет текста для просмотра.</p>') + '</div>';
+    } catch (error) {
+      body.innerHTML = '<div class="fv-note">' + esc(error.message) + '</div>';
+    }
+  }
+
+  async function view(href, label, host = document.body, localFile, localPreview) {
     close();
     const root = document.createElement("div");
     root.className = "fv"; root.setAttribute("role", "dialog"); root.setAttribute("aria-label", "Просмотр файла");
@@ -75,22 +93,26 @@
     const body = root.querySelector(".fv-body"), q = k => root.querySelector(`[data-fv="${k}"]`);
     q("close").onclick = close;
     try {
-      const res = await fetch(href, {credentials: "same-origin"});
+      const res = localFile ? new Response(localFile, {headers:{"content-type":localFile.type}}) : await fetch(href, {credentials: "same-origin"});
       if (!res.ok) throw new Error(res.status === 404 ? "Файл не найден" : "Не удалось открыть файл (" + res.status + ")");
       const name = nameOf(res, label || "file");
       if (!open || open.root !== root) return;
       root.querySelector(".fv-name").textContent = name;
       const excel = /\.(xlsx|xls|xlsm|ods|csv)$/i.test(name);
+      const word = /\.(docx|doc|rtf|odt)$/i.test(name);
       const save = address => {
         const a = document.createElement("a");
         a.href = address; a.download = name; document.body.appendChild(a); a.click(); a.remove();
       };
-      if (excel) {
+      if (excel || word) {
         if (res.redirected && res.headers.get("content-type")?.includes("text/html")) throw new Error("Войдите заново и повторите попытку");
-        void showExcel(body, href);
-        q("save").disabled = false;
-        q("save").onclick = () => save(href);
-        if (!navigator.share || !navigator.canShare) {
+        if (excel) void showExcel(body, href, localPreview);
+        else void showWord(body, href, localPreview);
+        if (!localFile) {
+          q("save").disabled = false;
+          q("save").onclick = () => save(href);
+        }
+        if (!localFile && (!navigator.share || !navigator.canShare)) {
           await res.body?.cancel();
           return;
         }
@@ -110,7 +132,7 @@
       const type = !mime || mime === "application/octet-stream" ? known.get(ext) || "application/octet-stream" : mime;
       const file = new File([blob], name, {type});
       open.url = URL.createObjectURL(file);
-      if (!excel) {
+      if (!excel && !word) {
         if (/pdf/i.test(type) || /\.pdf$/i.test(name)) body.innerHTML = `<iframe src="${open.url}#view=FitH" title="${esc(name)}"></iframe>`;
         else if (/^image\//i.test(type)) body.innerHTML = `<img src="${open.url}" alt="${esc(name)}">`;
         else body.innerHTML = `<div class="fv-note"><b>${esc(name)}</b><p>Этот тип файла нельзя показать здесь. Нажмите «Скачать», чтобы открыть файл в другом приложении.</p></div>`;
@@ -138,6 +160,20 @@
     }
   }
 
+  window.EntryxFileViewer = {
+    local(file, context, host) {
+      return view('', file.name, host, file, async mode => {
+        const data = await new Promise((resolve,reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(',')[1]);
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+        return fetch('/api/task-file-preview', {method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({...context, mode, name:file.name, data})});
+      });
+    }
+  };
   // На window в фазе перехвата: раньше старого просмотра из push-client.js (он на document и без «Поделиться»).
   window.addEventListener("click", e => {
     if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
