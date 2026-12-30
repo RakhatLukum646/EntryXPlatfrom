@@ -747,7 +747,7 @@ def step_of(row: tuple) -> dict | None:
                     option["slot"] = True
         elif step_id in ("П4/1", "П5/1"):
             current = STEP_CATALOG[step_id]
-            step.update(ask=current["ask"], docs=current["docs"], options=current["options"], checks=[])
+            step.update(ask=current["ask"], docs=current["docs"], fields=current["fields"], options=current["options"], checks=[])
         elif step_id == "П7/2":
             step["info"] = STEP_CATALOG[step_id]["info"]
         elif step_id == "П7/6":
@@ -1522,7 +1522,8 @@ class Engine:
     def suggested(self, step: dict, deal: dict) -> dict:
         """Чем заполнить пустые поля карточки из сделки и её документов."""
         if step.get("id") == "П5/1":
-            return {"salesOfferDate": datetime.now(BUSINESS_TZ).date().isoformat()}
+            return {"salesOfferDate": datetime.now(BUSINESS_TZ).date().isoformat(),
+                    "salesOfferCompany": deal.get("ourCompany") or ""}
         if step.get("id") in ("П1/1", "П2/1"):
             out = {}
             if not deal.get("salesDoorType"):
@@ -1844,7 +1845,7 @@ class Engine:
 
         if sales_kind == "sales_offer" and opt.get("save") and sales_book:
             issued = datetime.fromisoformat(stored["salesOfferDate"]).date()
-            files = [sales_book.offer_document(deal, sales_book.version(deal_id), issued)]
+            files = [sales_book.offer_document({**deal, **stored}, sales_book.version(deal_id), issued)]
             kinds = [sales_kind]
         if len(kinds) > 1:
             saved = []

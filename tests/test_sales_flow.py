@@ -13,6 +13,9 @@ from sales import sales_fields
 from test_target_flow import MemoryCRM
 from sales_book import book_of
 
+OFFER_TERMS = {'salesOfferCompany': 'Entryx', 'salesOfferDelivery': '45 календарных дней',
+               'salesOfferPayment': 'Предоплата 50%, остаток при отгрузке'}
+
 
 class SalesFlowTests(unittest.TestCase):
     def setUp(self):
@@ -407,7 +410,7 @@ class SalesFlowTests(unittest.TestCase):
         row = self.row('П5/1')
         amount = self.book.version('sale')['contract']
         with self.assertRaisesRegex(ValueError, 'В файле дата КП'):
-            self.engine.answer(row[0], 0, fields={'salesOfferDate': '2026-12-15'},
+            self.engine.answer(row[0], 0, fields={**OFFER_TERMS, 'salesOfferDate': '2026-12-15'},
                 files=[('offer.txt', f'Коммерческое предложение от 14.12.2026. Итого {amount}'.encode(), 'sales_offer')],
                 files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
         self.finish('П5/1'); self.finish('П6/1'); self.finish('П7/1')
@@ -427,7 +430,7 @@ class SalesFlowTests(unittest.TestCase):
         self.assertEqual(step_of(self.row('П5/1'))['checks'], [])
         with self.assertRaisesRegex(ValueError, 'Не нашёл итог КП'):
             self.engine.answer(row[0], 0, checks=[old_check],
-                fields={'salesOfferDate': date.today().isoformat()},
+                fields={**OFFER_TERMS, 'salesOfferDate': date.today().isoformat()},
                 files=[('offer.txt', 'Коммерческое предложение без итоговой суммы'.encode(), 'sales_offer')],
                 files_dir=Path(self.tmp.name) / 'files', public_url='http://test')
         self.finish('П5/1')
@@ -514,7 +517,7 @@ class SalesFlowTests(unittest.TestCase):
     def test_margin_boundary_and_offer_weekends(self):
         out = sales_fields({'sales_rule':'economics'}, {'save':True}, {}, {'salesRevenue':'100','salesCost':'90'}, date.today())
         self.assertFalse(out['salesNeedsMarginApproval'])
-        out = sales_fields({'sales_rule':'offer'}, {'save':True}, {}, {'salesOfferDate':'2026-12-04'}, date(2026,12,4))
+        out = sales_fields({'sales_rule':'offer'}, {'save':True}, {}, {**OFFER_TERMS, 'salesOfferDate':'2026-12-04'}, date(2026,12,4))
         self.assertEqual(out['salesOfferValidUntil'], '2026-12-21')
 
 

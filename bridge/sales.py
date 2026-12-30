@@ -32,6 +32,14 @@ def sales_fields(step, option, deal, values, today):
     elif rule == "offer":
         if deal.get("salesNeedsMarginApproval") and not deal.get("salesMarginApproved"):
             raise ValueError("Низкая маржа ещё не согласована опердиром.")
+        if result.get('salesOfferCompany') not in ('Entryx', 'MCPG'):
+            raise ValueError('Выберите нашу ТОО для КП.')
+        for key, label, limit in (('salesOfferDelivery', 'Срок поставки', 200),
+                                  ('salesOfferPayment', 'Условия оплаты', 1000)):
+            value = (result.get(key) or '').strip()
+            if not value or len(value) > limit:
+                raise ValueError(f'Заполните поле «{label}» (до {limit} символов).')
+            result[key] = value
         issued = date.fromisoformat(values["salesOfferDate"])
         from business_calendar import add_bank_days
         until = add_bank_days(issued, 10)

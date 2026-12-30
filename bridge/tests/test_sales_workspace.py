@@ -369,7 +369,7 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.flow.finish('П4/1')
         task=self.flow.row('П5/1')
         with self.assertRaisesRegex(ValueError,'в последнем расчёте'):
-            self.flow.engine.answer(task[0],0,fields={'salesOfferDate':'2026-12-10'},files=[('bad.txt','Коммерческое предложение. Итого 1'.encode(),'sales_offer')])
+            self.flow.engine.answer(task[0],0,fields={**fixtures.OFFER_TERMS, 'salesOfferDate':'2026-12-10'},files=[('bad.txt','Коммерческое предложение. Итого 1'.encode(),'sales_offer')])
         self.assertIsNotNone(self.flow.row('П5/1'))
         self.flow.finish('П5/1');self.flow.finish('П6/1')
         self.flow.finish('П7/1');self.flow.finish('П7/2');self.flow.finish('П7/3');self.flow.finish('П7/4');self.flow.finish('П7/5')
@@ -418,9 +418,9 @@ class SalesWorkspaceTests(unittest.TestCase):
         task=self.flow.row('П5/1')
         for files in [[('menu.txt','Меню кафе. Итого 116000'.encode(),'other')], [('menu.txt','Меню кафе. Итого 116000'.encode(),'sales_calc')]]:
             with self.assertRaises(ValueError):
-                self.flow.engine.answer(task[0],0,fields={'salesOfferDate':'2026-12-10'},files=files,files_dir=Path(self.flow.tmp.name)/'files')
+                self.flow.engine.answer(task[0],0,fields={**fixtures.OFFER_TERMS, 'salesOfferDate':'2026-12-10'},files=files,files_dir=Path(self.flow.tmp.name)/'files')
         self.flow.engine.save_files('sale',task[0],'other',[('menu.txt',b'menu')],'manager',Path(self.flow.tmp.name)/'files','http://test')
-        self.flow.engine.answer(task[0], 0, files_dir=Path(self.flow.tmp.name) / 'files')
+        self.flow.engine.answer(task[0], 0, fields=fixtures.OFFER_TERMS, files_dir=Path(self.flow.tmp.name) / 'files')
         generated = self.flow.store.docs('sale', 'sales_offer')
         self.assertEqual(len(generated), 1)
         self.assertTrue(generated[0]['name'].endswith('.docx'))
@@ -462,7 +462,11 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.ready()
         self.flow.finish('П4/1')
         task_id = self.flow.row('П5/1')[0]
-        self.flow.engine.answer(task_id, 0, files_dir=Path(self.flow.tmp.name) / 'files', public_url='http://test')
+        directory = Path(self.flow.tmp.name) / 'files'
+        with self.assertRaisesRegex(ValueError, 'Срок поставки'):
+            self.flow.engine.answer(task_id, 0, fields={'salesOfferCompany': 'Entryx'}, files_dir=directory)
+        self.flow.engine.answer(task_id, 0, fields=fixtures.OFFER_TERMS, files_dir=directory, public_url='http://test')
+        self.flow.engine.on_task_done(task_id)
         offer = self.flow.book.latest('sale', 'offer')
         files = self.flow.store.docs('sale', 'sales_offer')
         self.assertEqual(offer['documents'], [files[-1]['id']])
@@ -473,6 +477,24 @@ class SalesWorkspaceTests(unittest.TestCase):
         self.assertIn('Коммерческое предложение', rendered)
         self.assertNotIn('Завод А', rendered)
         self.assertNotIn('Маржа', rendered)
+        self.assertIn('Поставщик: ТОО «ENTRYX»', rendered)
+        self.assertEqual(offer['terms']['Срок поставки'], '45 календарных дней')
+        self.assertIn('Предоплата 50%', rendered)
+
+        url = self.url('/offer', 'П6/1', 'manager')
+        revised = {'issued': offer['date'], 'salesOfferCompany': 'MCPG', 'salesOfferDelivery': '60 календарных дней',
+                   'salesOfferPayment': 'Оплата после приёмки'}
+        response = self.client.post(url, json=revised)
+        self.assertEqual(response.status_code, 200, response.text)
+        latest = self.flow.book.latest('sale', 'offer')
+        document = next((directory / 'sale').glob(latest['documents'][0] + '_*'))
+        text = extract('offer.docx', document.read_bytes())['text']
+        self.assertIn('ТОО «MCPG»', text)
+        self.assertIn('60 календарных дней', text)
+        self.assertIn('Оплата после приёмки', text)
+        self.assertEqual(latest['terms']['Условия оплаты'], 'Оплата после приёмки')
+        self.assertEqual(self.flow.book.records('sale', 'offer')[0], offer)
+        self.assertEqual(extract(files[-1]['name'], path.read_bytes())['text'], rendered)
 
     def test_low_margin_revision_in_p6_has_its_own_approval_and_stale_versions_cannot_pass(self):
         self.ready();self.flow.finish('П4/1');self.flow.finish('П5/1');self.flow.finish('П6/1')

@@ -5,10 +5,11 @@ import os
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -74,6 +75,9 @@ class CalculationDraft(BaseModel):
 class OfferInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     issued: date
+    salesOfferCompany: Literal['Entryx', 'MCPG']
+    salesOfferDelivery: str = Field(max_length=200)
+    salesOfferPayment: str = Field(max_length=1000)
     name: str = Field(default='', max_length=250)
     data: str = Field(default='', max_length=36_000_000)
     confirm_checks: bool = False
@@ -312,11 +316,16 @@ def configure_workspace(app, crm, engine, lock):
                     'draft_login': login if can_calculate or row[4] == 'yulia' else None,
                     'calculation_draft': book.calculation_draft(deal['id'], (latest or {}).get('id')) if can_calculate else None,
                     'can_offer': row[4] == 'manager' and row[2] == 'SALES_NEGOTIATE',
+                    'offer_fields': {key: deal.get(key) or '' for key in
+                                     ('salesOfferCompany', 'salesOfferDelivery', 'salesOfferPayment')} if row[4] == 'manager' else {},
                     'calculator_note': 'Правила из бизнес-прототипа. НДС 16%, двери 10%, замки 20%; технические двери: растаможка 0% по формуле файла. Значения настраиваются на сервере.',
                     'confirmed': book.latest(deal['id'], 'confirmed'), 'register': book.latest(deal['id'], 'contract_register')}
 
     @app.get('/api/sales/workspace/offer-draft')
-    def offer_draft(request: Request, task_id: str, agent: str, issued: date | None = None, preview: bool = False):
+    def offer_draft(request: Request, task_id: str, agent: str, issued: date | None = None, preview: bool = False,
+                    salesOfferCompany: Literal['', 'Entryx', 'MCPG'] | None = None,
+                    salesOfferDelivery: str | None = Query(default=None, max_length=200),
+                    salesOfferPayment: str | None = Query(default=None, max_length=1000)):
         with lock:
             _, _, deal = context(request, task_id, agent)
             version = book.version(deal['id'])
@@ -324,7 +333,10 @@ def configure_workspace(app, crm, engine, lock):
                 raise HTTPException(422, 'Сначала сохраните калькуляцию')
             from urllib.parse import quote
             issued = issued or datetime.now(BUSINESS_TZ).date()
-            name, content = book.offer_document(deal, version, issued)
+            overrides = {key: value.strip() for key, value in (
+                ('salesOfferCompany', salesOfferCompany), ('salesOfferDelivery', salesOfferDelivery),
+                ('salesOfferPayment', salesOfferPayment)) if value is not None}
+            name, content = book.offer_document({**deal, **overrides}, version, issued)
             if preview:
                 from docx import Document
                 from html import escape
@@ -333,7 +345,7 @@ def configure_workspace(app, crm, engine, lock):
                 paragraphs = ''.join(f'<p>{escape(p.text)}</p>' for p in doc.paragraphs if p.text)
                 rows = ''.join('<tr>' + ''.join(f'<td>{escape(cell.text)}</td>' for cell in row.cells) + '</tr>'
                                for row in doc.tables[0].rows)
-                download = '?' + escape(urlencode({'task_id': task_id, 'agent': agent, 'issued': issued.isoformat()}))
+                download = '?' + escape(urlencode({'task_id': task_id, 'agent': agent, 'issued': issued.isoformat(), **overrides}))
                 return HTMLResponse(
                     '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
                     '<title>Коммерческое предложение</title><style>body{font:16px system-ui;margin:24px auto;padding:0 16px;max-width:840px}'
@@ -569,7 +581,9 @@ def configure_workspace(app, crm, engine, lock):
                 if version['needs_approval'] and (not approved or approved['version'] != version['id']):
                     raise ValueError('Калькуляцию с низкой маржой должен согласовать Женя.')
                 fields = sales_fields({'sales_rule': 'offer'}, {'save': True}, {**deal, 'salesNeedsMarginApproval': False},
-                                      {'salesOfferDate': value.issued.isoformat()}, date.today())
+                                      {'salesOfferDate': value.issued.isoformat(), 'salesOfferCompany': value.salesOfferCompany,
+                                       'salesOfferDelivery': value.salesOfferDelivery, 'salesOfferPayment': value.salesOfferPayment},
+                                      datetime.now(BUSINESS_TZ).date())
                 if content:
                     try:
                         read, _ = book.verify('sales_offer', value.name, content, deal, version['contract'])
@@ -582,7 +596,7 @@ def configure_workspace(app, crm, engine, lock):
                             return JSONResponse({'detail': str(exc), 'advisory': True}, status_code=422)
                         engine.store.log(deal['id'], 'doc_check_skipped', f'{login}: {value.name}. {exc}'[:900])
                 directory, public = paths()
-                generated = book.offer_document(deal, version, value.issued)
+                generated = book.offer_document({**deal, **fields}, version, value.issued)
                 saved = engine.save_files(deal['id'], task_id, 'sales_offer', [generated], 'manager', directory, public)
                 crm.update('opportunities', deal['id'], fields)
                 book.after({'id': 'П5/1'}, {'save': True}, {**deal, **fields}, task_id, saved)

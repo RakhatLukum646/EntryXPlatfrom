@@ -86,6 +86,9 @@ fields:
   salesCost: Все плановые затраты, ₸
   salesMargin: Плановая маржа, %
   salesOfferDate: Дата КП
+  salesOfferCompany: Поставщик по КП
+  salesOfferDelivery: Срок поставки по КП
+  salesOfferPayment: Условия оплаты по КП
   salesOfferValidUntil: КП действительно до
   salesContactNote: Результат последнего касания
   salesLastContact: Последнее касание
@@ -548,6 +551,16 @@ stages:
         - key: salesOfferDate
           label: Дата КП
           type: date
+        - key: salesOfferCompany
+          label: Наша ТОО
+          type: select
+          choices: [Entryx, MCPG]
+        - key: salesOfferDelivery
+          label: Срок поставки
+          hint: 45 календарных дней
+        - key: salesOfferPayment
+          label: Условия оплаты
+          hint: Предоплата 50%, остаток при отгрузке
         options:
         - label: КП отправлено заказчику
           save: true

@@ -515,11 +515,14 @@ function documents(d) {
 document.addEventListener('click', event => {
   const preview = event.target.closest('[data-offer-preview]');
   if (!preview) return;
-  const date = preview.closest('[data-task]')?.querySelector('[data-field="salesOfferDate"]');
   const url = new URL(preview.href);
   url.searchParams.set('preview','true');
-  if (date?.value) url.searchParams.set('issued', date.value);
-  else url.searchParams.delete('issued');
+  for (const field of ['salesOfferDate', 'salesOfferCompany', 'salesOfferDelivery', 'salesOfferPayment']) {
+    const input = preview.closest('[data-task]')?.querySelector(`[data-field="${field}"]`);
+    const param = field === 'salesOfferDate' ? 'issued' : field;
+    if (input && (param !== 'issued' || input.value)) url.searchParams.set(param, input.value);
+    else url.searchParams.delete(param);
+  }
   preview.href = url;
 });
 document.addEventListener('change', event => {

@@ -62,7 +62,12 @@
 <div id="calc-actions"><label>Причина расчёта (необязательно)<input id="calc-reason" maxlength="300"></label><div class="actions"><button class="primary" id="save-version">Готово: собрать КП</button></div></div>
 <div class="actions"><a id="calc-file" hidden>Открыть расчёт · внутренний, заказчику не отправлять</a></div><div id="draft-offer"><label>Дата для проекта КП<input type="date" id="draft-date"></label><a id="draft-file">Открыть проект КП</a></div>
 <section id="calculation-history" hidden><h3>История расчётов</h3><div class="versions" id="versions"></div></section></section>
-<section class="panel" id="new-offer" hidden><h2>Обновлённое КП в переговорах</h2><p class="muted">Проверьте КП из последнего сохранённого расчёта и отправьте заказчику.</p><form id="offer-form"><label>Дата КП<input id="offer-date" type="date" required></label><div class="actions"><a id="updated-offer-file" hidden>Открыть КП</a><button>КП передано заказчику</button></div></form></section>
+<section class="panel" id="new-offer" hidden><h2>Обновлённое КП в переговорах</h2><p class="muted">Проверьте КП из последнего сохранённого расчёта и отправьте заказчику.</p>
+<form id="offer-form"><label>Дата КП<input id="offer-date" name="issued" type="date" required></label>
+<label>Наша ТОО<select name="salesOfferCompany" required><option value="">Выберите ТОО</option><option value="Entryx">ТОО «ENTRYX»</option><option value="MCPG">ТОО «MCPG»</option></select></label>
+<label>Срок поставки<input name="salesOfferDelivery" maxlength="200" placeholder="45 календарных дней" required></label>
+<label>Условия оплаты<textarea name="salesOfferPayment" maxlength="1000" rows="2" required></textarea></label>
+<div class="actions"><a id="updated-offer-file" hidden>Открыть КП</a><button>КП передано заказчику</button></div></form></section>
 <section class="panel" id="confirmation" hidden><h2>Подтверждение заказчика</h2><pre id="confirmation-text"></pre></section>
 </main><div id="quote-handoff" hidden><label id="quote-no-alternative" hidden>Почему нет второго просчёта<textarea id="quote-no-alternative-text" rows="2"></textarea></label><p id="quote-handoff-error" class="warning" role="alert" hidden></p><button id="send-quotes" class="primary" type="button">Передать менеджеру</button></div><script src="/form-validation.js?v=2"></script><script>
 (() => {
@@ -516,13 +521,18 @@ function draftLink(){
   const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Almaty'}).format(new Date());
   for(const [input, link] of [['draft-date','draft-file'],['offer-date','updated-offer-file']]){
     if(!$(input).value)$(input).value=today;
-    $(link).href='/api/sales/workspace/offer-draft'+query+'&preview=true&issued='+encodeURIComponent($(input).value);
+    const terms = input === 'offer-date' ? new FormData($('offer-form')) : {issued: $(input).value};
+    $(link).href='/api/sales/workspace/offer-draft'+query+'&preview=true&'+new URLSearchParams(terms);
     $(link).hidden=!state.versions.length;
   }
 }
 $('draft-date').onchange=draftLink;
-$('offer-date').onchange=draftLink;
+$('offer-form').addEventListener('input',draftLink);
 function render(){
+if(state.can_offer && !$('offer-form').dataset.prefilled){
+  for(const [name,value] of Object.entries(state.offer_fields || {})) $('offer-form').elements.namedItem(name).value=value;
+  $('offer-form').dataset.prefilled='true';
+}
 if(!estimate) draftLink();
 $('title').textContent=state.deal.name;
 $('step').textContent=state.task.stage;
@@ -813,8 +823,8 @@ $('offer-form').onsubmit=e=>{
   e.preventDefault();
   action(async()=>{
     if(pendingDraft)throw Error('Сначала завершите обновлённый расчёт.');
-    await api('/offer',{issued:$('offer-date').value});
-    $('offer-form').reset();await load(false);
+    await api('/offer',Object.fromEntries(new FormData($('offer-form'))));
+    await load(false);
   });
 };
 load().catch(e=>notice(e.message,true));

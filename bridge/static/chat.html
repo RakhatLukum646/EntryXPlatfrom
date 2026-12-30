@@ -669,7 +669,7 @@ const fieldInput = (t, f, wait) => f.key === 'salesManagerReviewed'
   ? `<select data-k="fld:${t.id}:${esc(f.key)}"${wait ? " disabled" : ""}><option value="">Выберите</option>${f.choices.map(c => `<option${fieldVal(t, f) === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`
   : f.type === "date"
   ? `<input type="date" data-k="fld:${t.id}:${esc(f.key)}" value="${esc(isoOf(fieldVal(t, f)))}"${wait ? " disabled" : ""}>`
-  : f.key === 'salesContactNote'
+  : ['salesContactNote', 'salesOfferPayment'].includes(f.key)
   ? `<textarea data-k="fld:${t.id}:${esc(f.key)}" rows="3"${wait ? " disabled" : ""}>${esc(fieldVal(t, f))}</textarea>`
   : `<input type="${/Phone$/.test(f.key) ? "tel" : f.type === "number" ? "number" : f.type === "time" ? "time" : "text"}"${/Phone$/.test(f.key) ? " data-phone" : ""}${f.type === "number" ? ` min="${f.min ?? 0}" step="any"` : ""} data-k="fld:${t.id}:${esc(f.key)}" value="${esc(/Phone$/.test(f.key) ? EntryxValidation.phone(fieldVal(t, f)) : fieldVal(t, f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"${wait ? " disabled" : ""}>`;
 // Подпись на кнопке файла: длинное имя обрезается троеточием, расширение остаётся видно.
@@ -1848,11 +1848,14 @@ document.addEventListener("drop", e => {
 document.addEventListener('click', event => {
   const preview = event.target.closest('[data-offer-preview]');
   if (!preview) return;
-  const date = document.querySelector(`[data-k="fld:${CSS.escape(preview.dataset.offerPreview)}:salesOfferDate"]`);
   const url = new URL(preview.href);
   url.searchParams.set('preview','true');
-  if (date?.value) url.searchParams.set('issued', date.value);
-  else url.searchParams.delete('issued');
+  for (const field of ['salesOfferDate', 'salesOfferCompany', 'salesOfferDelivery', 'salesOfferPayment']) {
+    const input = preview.closest('[data-activity]')?.querySelector(`[data-k="fld:${CSS.escape(preview.dataset.offerPreview)}:${field}"]`);
+    const param = field === 'salesOfferDate' ? 'issued' : field;
+    if (input && (param !== 'issued' || input.value)) url.searchParams.set(param, input.value);
+    else url.searchParams.delete(param);
+  }
   preview.href = url;
 });
 document.addEventListener("submit", e => {

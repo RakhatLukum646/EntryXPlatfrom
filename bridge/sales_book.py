@@ -392,7 +392,7 @@ class SalesBook:
         document.add_heading('Коммерческое предложение', 0)
         document.add_paragraph(str(deal.get('name') or deal['id']))
         document.add_paragraph('Дата: ' + issued.strftime('%d.%m.%Y'))
-        for label, value in self.offer_terms(deal):
+        for label, value in self.offer_terms(deal, version):
             document.add_paragraph(f'{label}: {value}')
         table = document.add_table(rows=1, cols=4)
         for cell, text in zip(table.rows[0].cells, ('Наименование', 'Количество', 'Цена за штуку, ₸', 'Сумма, ₸')):
@@ -414,16 +414,19 @@ class SalesBook:
         document.save(stream)
         return 'КП от ' + issued.strftime('%d.%m.%Y') + '.docx', stream.getvalue()
 
-    def offer_terms(self, deal):
+    def offer_terms(self, deal, version):
+        company = deal.get('salesOfferCompany')
+        vat = D(str(version.get('vat_percent') or os.getenv('SALES_VAT_PERCENT', '16')))
         delivery = deal.get('readyDate')
         if delivery and re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(delivery)):
             delivery = datetime.fromisoformat(delivery).strftime('%d.%m.%Y')
         terms = [
             ('Заказчик', deal.get('customerCompany')),
-            ('Поставщик', deal.get('ourCompanyName') or deal.get('ourCompany')),
-            ('НДС', os.getenv('SALES_VAT_PERCENT', '16') + '%'),
-            ('Срок поставки', delivery),
-            ('Условия оплаты', f'В течение {deal["paymentDays"]} дн. после поставки' if deal.get('paymentDays') else None),
+            ('Поставщик', f'ТОО «{company.upper()}»' if company else deal.get('ourCompanyName') or deal.get('ourCompany')),
+            ('НДС', format(vat.normalize(), 'f').replace('.', ',') + '%'),
+            ('Срок поставки', deal.get('salesOfferDelivery') or delivery),
+            ('Условия оплаты', deal.get('salesOfferPayment') or
+             (f'В течение {deal["paymentDays"]} дн. после поставки' if deal.get('paymentDays') else None)),
         ]
         return [(label, value) for label, value in terms if value]
 
@@ -911,8 +914,10 @@ class SalesBook:
         if key in ('П4/2', 'П6/маржа') and not option.get('stage'):
             self.add(deal_id, 'margin_approval', {'version': self.version(deal_id)['id']})
         if key == 'П5/1' and option.get('save'):
-            self.add(deal_id, 'offer', {'version': self.version(deal_id)['id'], 'date': deal['salesOfferDate'],
-                                      'total': self.version(deal_id)['contract'], 'documents': [d['id'] for d in saved]})
+            version = self.version(deal_id)
+            self.add(deal_id, 'offer', {'version': version['id'], 'date': deal['salesOfferDate'],
+                                      'total': version['contract'], 'terms': dict(self.offer_terms(deal, version)),
+                                      'documents': [d['id'] for d in saved]})
         if key == 'П6/1' and not option.get('keep') and not option.get('stage'):
             offer = self.latest(deal_id, 'offer')
             self.add(deal_id, 'confirmed', {'version': self.version(deal_id)['id'], 'offer': offer,
