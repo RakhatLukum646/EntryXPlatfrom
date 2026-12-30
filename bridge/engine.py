@@ -2427,7 +2427,10 @@ class Engine:
             (deal["id"], stage_key, wave, closing),
         ).fetchall()
         if others:
-            return "На этом шаге ещё ждём: " + ", ".join(f"{PROCESS['roles'][r]['person']} ({c})" for r, c in others) + "."
+            people = [PROCESS['roles'][role]['person'] for role, _ in others] if stage_key == 'SALES_SIGN' else [
+                f"{PROCESS['roles'][role]['person']} ({card})" for role, card in others
+            ]
+            return "На этом шаге ещё ждём: " + ", ".join(people) + "."
         stage = STAGES[stage_key]
         for w in stage.get("waves", [])[wave + 1:]:
             steps = [s for s in w if self.needed(deal, s)]

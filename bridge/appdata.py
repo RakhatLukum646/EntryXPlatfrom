@@ -368,6 +368,10 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
         title = step.get("title") or (step.get("task") or "").split(".")[0]  # карточка старого вида — по тексту задачи
         if not title:
             continue
+        reply = a["reply"]
+        if step.get("id") in ("П7/2", "П7/3", "П7/4"):
+            # Старые ответы уже записаны с номерами параллельных согласований.
+            reply = re.sub(r"На этом шаге ещё ждём: [^\r\n]+", lambda m: re.sub(r" \(П7/[234]\)(?=[,.])", "", m[0]), reply)
         out.append({
             "task_id": a["task_id"], "at": a["at"], "title": title,
             "head": re.sub(r"^Продажи · П[1-7]$", "Продажи", step.get("head") or "")
@@ -376,7 +380,7 @@ def answers_of(views: ChatViews, deal: dict, roles: list[str]) -> list[dict]:
                 **views.engine.trucks.view(deal, step),
                 **({"managerName": task_person(views.engine, a["task_id"], a["role"])}
                    if "{managerName" in (step.get("ask") or "") else {})}) or step.get("ask") or "",
-            "label": a["label"], "reply": a["reply"], "files": a["data"].get("files") or [],
+            "label": a["label"], "reply": reply, "files": a["data"].get("files") or [],
             "fields": [{"label": f["label"], "value": fill("{" + f["key"] + "}", a["data"].get("fields", {})) or ""}
                        for f in step.get("fields") or [] if a["data"].get("fields", {}).get(f["key"])],
             "reason": a["data"].get("reason") or "", "checks": a["data"].get("checks") or [],

@@ -143,11 +143,23 @@ class SalesFlowTests(unittest.TestCase):
         self.assertIsNotNone(self.row('П7/3'))
 
     def test_complete_sale_goes_to_existing_sverka_with_same_deal_and_signed_docs(self):
+        from appdata import answers_of
+        from chat_views import ChatViews
+
         self.to_sign()
         self.finish('П7/1')
+        task_id = self.row('П7/2')[0]
+        expected = ['На этом шаге ещё ждём: Женя, Самал.', 'На этом шаге ещё ждём: Самал.']
+        replies = []
         for screen in ('П7/2', 'П7/3'):
-            self.finish(screen)
+            replies.append(self.finish(screen)['reply'])
             self.assertIsNone(self.row('П7/5'))
+        self.assertEqual(replies, expected)
+        self.store.db.execute('UPDATE answer SET reply=? WHERE task_id=?',
+                              ('На этом шаге ещё ждём: Женя (П7/3), Самал (П7/4).', task_id))
+        view = ChatViews(self.crm, self.engine, lambda: None)
+        replies = answers_of(view, self.crm.get('opportunities', 'sale'), ['madina'])
+        self.assertEqual(replies[0]['reply'], expected[0])
         self.finish('П7/4')
         self.finish('П7/5')
         self.finish('П7/6', {"needCustomerAdvance": "Не нужен"})
